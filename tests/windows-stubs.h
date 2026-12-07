@@ -16,6 +16,22 @@ SERVICE_STATUS_HANDLE WINAPI stub_register_handler(const char *name,
     LPHANDLER_FUNCTION_EX handler, void *context);
 BOOL WINAPI stub_set_service_status(SERVICE_STATUS_HANDLE handle, SERVICE_STATUS *status);
 
+__typeof__(RegCreateKeyExA) stub_status_open_key;
+__typeof__(RegSetValueExA) stub_status_write_key;
+__typeof__(RegCloseKey) stub_status_close_key;
+__typeof__(RegisterEventSourceA) stub_status_open_log;
+__typeof__(ReportEventA) stub_status_report_event;
+__typeof__(DeregisterEventSource) stub_status_close_log;
+
+#ifdef STATUS_TEST_APIS
+#define RegCreateKeyExA stub_status_open_key
+#define RegSetValueExA stub_status_write_key
+#define RegCloseKey stub_status_close_key
+#define RegisterEventSourceA stub_status_open_log
+#define ReportEventA stub_status_report_event
+#define DeregisterEventSource stub_status_close_log
+#endif
+
 #define StartServiceCtrlDispatcherA stub_start_dispatcher
 #define RegisterServiceCtrlHandlerExA stub_register_handler
 #define SetServiceStatus stub_set_service_status

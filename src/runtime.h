@@ -21,6 +21,8 @@ struct runtime {
     unsigned long long send_failures;
     DWORD last_send_error;
     DWORD last_error;
+    LSTATUS status_store_error;
+    bool status_store_writing;
 };
 
 bool runtime_stopping(struct runtime *runtime);

@@ -6,6 +6,6 @@
 #define GOODBYEDPI_STATUS_VALUE "ServiceStatusV1"
 
 struct runtime;
-void status_publish(const struct runtime *runtime, const char *phase, int result);
+void status_publish(struct runtime *runtime, const char *phase, int result);
 
 #endif

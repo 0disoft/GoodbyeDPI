@@ -12,12 +12,15 @@
 static unsigned int opens;
 static unsigned int reads;
 static unsigned int fragments_sent;
+static unsigned int status_key_opens;
+static unsigned int status_writes;
 static LPHANDLER_FUNCTION_EX service_control;
 static void *service_context;
 static const char *capture_filter;
 static __typeof__(&WinDivertHelperEvalFilter) eval_filter;
 
 void stub_flush_dns_cache(void);
+void stubbed_status_publish(struct runtime *runtime, const char *phase, int result);
 
 bool stub_divert_load(void) {
     if (!divert_load())
@@ -47,12 +50,65 @@ static void trace(const char *event, unsigned long detail) {
     fprintf(stderr, "stub %s %lu\n", event, detail);
 }
 
-void status_publish(const struct runtime *runtime, const char *phase, int result) {
-    if (!runtime->publish_status || strcmp(scenario(), "service-diagnostics"))
+void status_publish(struct runtime *runtime, const char *phase, int result) {
+    if (!runtime->publish_status)
+        return;
+    if (!strcmp(scenario(), "service-status-storage")) {
+        stubbed_status_publish(runtime, phase, result);
+        return;
+    }
+    if (strcmp(scenario(), "service-diagnostics"))
         return;
     trace(phase, (unsigned long)result);
     if (result)
         trace("last-error", runtime->last_error);
+}
+
+LSTATUS WINAPI stub_status_open_key(HKEY key, LPCSTR subkey, DWORD reserved, LPSTR class_name,
+                                  DWORD options, REGSAM access, LPSECURITY_ATTRIBUTES security,
+                                  PHKEY result, LPDWORD disposition) {
+    if (key != HKEY_LOCAL_MACHINE || strcmp(subkey, GOODBYEDPI_STATUS_KEY) ||
+        reserved || class_name || options || access != (KEY_SET_VALUE | KEY_WOW64_64KEY) ||
+        security || !result || disposition)
+        return ERROR_INVALID_PARAMETER;
+    if (++status_key_opens == 1)
+        return ERROR_ACCESS_DENIED;
+    *result = (HKEY)(uintptr_t)1;
+    return ERROR_SUCCESS;
+}
+
+LSTATUS WINAPI stub_status_write_key(HKEY key, LPCSTR name, DWORD reserved, DWORD type,
+                                    const BYTE *data, DWORD size) {
+    if (key != (HKEY)(uintptr_t)1 || strcmp(name, GOODBYEDPI_STATUS_VALUE) || reserved ||
+        type != REG_SZ || !data || !size || data[size - 1])
+        return ERROR_INVALID_PARAMETER;
+    if (++status_writes <= 2)
+        return ERROR_WRITE_FAULT;
+    trace("status-written", status_writes);
+    return ERROR_SUCCESS;
+}
+
+LSTATUS WINAPI stub_status_close_key(HKEY key) {
+    return key == (HKEY)(uintptr_t)1 ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+}
+
+HANDLE WINAPI stub_status_open_log(LPCSTR server, LPCSTR source) {
+    if (server || strcmp(source, GOODBYEDPI_SERVICE_NAME))
+        return NULL;
+    return (HANDLE)(uintptr_t)2;
+}
+
+BOOL WINAPI stub_status_report_event(HANDLE log, WORD type, WORD category, DWORD event, PSID user,
+                                    WORD count, DWORD size, LPCSTR *strings, LPVOID data) {
+    if (log != (HANDLE)(uintptr_t)2 || type != EVENTLOG_WARNING_TYPE || category || event != 1 ||
+        user || count != 1 || size || !strings || !strings[0] || data)
+        return FALSE;
+    fprintf(stderr, "stub status-event %s\n", strings[0]);
+    return TRUE;
+}
+
+BOOL WINAPI stub_status_close_log(HANDLE log) {
+    return log == (HANDLE)(uintptr_t)2;
 }
 
 void stub_flush_dns_cache(void) {
@@ -289,6 +345,8 @@ BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
         address->IPv6 = reads == 2;
         return capture_fixture(data, size, packet, capacity, length, address);
     }
+    if (reads == 1 && !strcmp(scenario(), "service-status-storage"))
+        return capture_fixture(ipv4, sizeof(ipv4), packet, capacity, length, address);
     SetLastError(ERROR_GEN_FAILURE);
     return FALSE;
 }

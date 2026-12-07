@@ -138,6 +138,11 @@ def main():
     run(["-1"], scenario="service-diagnostics", expected=12,
         trace=["state 2", "starting 0", "open 1", "open 2", "close 1", "failed 12",
                "last-error 5", "state 1", "service-exit 12"])
+    run(["-r"], scenario="service-status-storage", expected=13,
+        trace=["state 2", "status-event Service diagnostics registry open failed during starting (Windows error 5).",
+               "open 1", "status-event Service diagnostics write failed during ready (Windows error 29).",
+               "state 4", "recv 1", "send 40", "recv 2", "close 1", "status-written 3", "state 1",
+               "service-exit 13"])
     run(["-9"], scenario="service-stop",
         trace=["state 2", "open 1", "open 2", "state 4", "state 3", "shutdown 2",
                "close 2", "close 1", "state 1", "service-exit 0"])

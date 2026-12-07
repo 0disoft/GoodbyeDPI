@@ -53,7 +53,7 @@ core-test: goodbyedpi-core-test
 OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
 TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o service.o status.o,$(OBJECTS)) \
-               goodbyedpi-test.o service-test.o windows-stubs.o
+               goodbyedpi-test.o service-test.o status-test.o windows-stubs.o
 
 goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
@@ -70,6 +70,10 @@ goodbyedpi-test.o: goodbyedpi.c $(HEADERS)
 
 service-test.o: service.c ../tests/windows-stubs.h $(HEADERS)
 	$(CC) $(CFLAGS) -include ../tests/windows-stubs.h -c $< -o $@
+
+status-test.o: status.c ../tests/windows-stubs.h $(HEADERS)
+	$(CC) $(CFLAGS) -DSTATUS_TEST_APIS -Dstatus_publish=stubbed_status_publish \
+	      -include ../tests/windows-stubs.h -c $< -o $@
 
 windows-stubs.o: ../tests/windows-stubs.c ../tests/windows-stubs.h $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
