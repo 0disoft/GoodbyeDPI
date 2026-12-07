@@ -108,6 +108,8 @@ static unsigned int http_fixture(unsigned char packet[MAX_FIXTURE], unsigned int
         "GET / HTTP/1.1\r\nHost: exempt.example.test\r\n\r\n",
         "GET / HTTP/1.1\r\nHost: otherexample.test\r\n\r\n",
         "POST / HTTP/1.1\r\nContent-Length: 22\r\n\r\nHost: sub.example.test",
+        "HEAD / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+        "HEAD /x HTTP/1.1\r\nHost: example.test\r\n\r\n",
     };
     const char *request = requests[index];
     unsigned int length = sizeof(ipv4) + (unsigned int)strlen(request);
@@ -116,8 +118,9 @@ static unsigned int http_fixture(unsigned char packet[MAX_FIXTURE], unsigned int
     packet[22] = 0;
     packet[23] = 80;
     memcpy(packet + sizeof(ipv4), request, length - sizeof(ipv4));
-    if (sent && index == 0) {
-        memcpy(packet + sizeof(ipv4) + sizeof("GET / HTTP/1.1\r\n") - 1, "hoSt", 4);
+    if (sent && (index == 0 || index == 4)) {
+        size_t host_offset = strcspn(request, "\r") + 2;
+        memcpy(packet + sizeof(ipv4) + host_offset, "hoSt", 4);
         WINDIVERT_ADDRESS address = {0};
         WinDivertHelperCalcChecksums(packet, length, &address, 0);
     }
@@ -214,6 +217,13 @@ BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
         UINT size = http_fixture(fixture, reads - 1, false);
         return capture_fixture(fixture, size, packet, capacity, length, address);
     }
+    if (reads <= 2 && !strcmp(scenario(), "payload-limit")) {
+        UINT size = http_fixture(fixture, reads + 3, false);
+        if (reads == 1)
+            return capture_fixture(fixture, size, packet, capacity, length, address);
+        if (WinDivertHelperEvalFilter(capture_filter, fixture, size, address))
+            trace("fixture-accepted", reads);
+    }
     unsigned int http_requests = !strcmp(scenario(), "http-persistent") ? 2 : 1;
     if (reads <= http_requests && is_http_fragment_scenario()) {
         fragments_sent = 0;
@@ -246,6 +256,10 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
     } else if (!strcmp(scenario(), "scoped-http")) {
         v6 = false;
         size = http_fixture(fixture, reads - 1, true);
+        expected = fixture;
+    } else if (!strcmp(scenario(), "payload-limit")) {
+        v6 = false;
+        size = http_fixture(fixture, 4, true);
         expected = fixture;
     } else if (is_http_fragment_scenario()) {
         v6 = false;

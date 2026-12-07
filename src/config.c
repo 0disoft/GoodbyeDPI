@@ -533,7 +533,7 @@ int config_validate(struct app_config *config) {
     char payload_clause[256] = "";
     if (config->max_payload_size)
         snprintf(payload_clause, sizeof(payload_clause),
-                 "and (tcp.PayloadLength ? tcp.PayloadLength < %hu or tcp.Payload32[0] == 0x47455420 "
+                 "and (tcp.PayloadLength ? tcp.PayloadLength <= %hu or tcp.Payload32[0] == 0x47455420 "
                  "or tcp.Payload32[0] == 0x504F5354 or (tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03 "
                  "and tcp.Payload[2] <= 0x03): true)", config->max_payload_size);
     if (!replace_filter(&config->filter, IPID_TEMPLATE, "") ||

@@ -155,6 +155,8 @@ def main():
     run(["-k", "8"], scenario="http-persistent", expected=13,
         trace=["open 1", "recv 1", "send 48", "send 78", "recv 2", "send 48", "send 78",
                "recv 3", "close 1"])
+    run(["-r", "--max-payload", "39"], scenario="payload-limit", expected=13,
+        trace=["open 1", "recv 1", "send 79", "recv 2", "close 1"])
 
     print(f"{count} CLI, packet and lifecycle cases passed for {executable.name}.")
     if args.control:
