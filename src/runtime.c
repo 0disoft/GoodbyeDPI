@@ -3,10 +3,6 @@
 #include "runtime.h"
 #include "windows-library.h"
 
-#define FILTER_PASSIVE_BLOCK_QUIC "outbound and !impostor and !loopback and udp " \
-        "and udp.DstPort == 443 and udp.PayloadLength >= 1200 " \
-        "and udp.Payload[0] >= 0xC0 and udp.Payload32[1b] == 0x01"
-
 bool runtime_stopping(struct runtime *runtime) {
     return InterlockedCompareExchange(&runtime->stopping, 0, 0) != 0;
 }
@@ -62,13 +58,13 @@ int runtime_open(struct runtime *runtime, const struct app_config *config) {
     if (runtime_stopping(runtime))
         return 0;
     if (config->do_passivedpi &&
-        !open_filter(runtime, "passive", config->passive_filter, WINDIVERT_FLAG_DROP))
+        !open_filter(runtime, "passive", config->filters.passive, WINDIVERT_FLAG_DROP))
         return ERROR_DRIVER_OPEN;
     if (config->do_block_quic &&
-        !open_filter(runtime, "QUIC", FILTER_PASSIVE_BLOCK_QUIC, WINDIVERT_FLAG_DROP))
+        !open_filter(runtime, "QUIC", capture_quic_drop_filter, WINDIVERT_FLAG_DROP))
         return ERROR_DRIVER_OPEN;
 
-    HANDLE receive = open_filter(runtime, "packet", config->filter, 0);
+    HANDLE receive = open_filter(runtime, "packet", config->filters.packet, 0);
     if (!receive)
         return ERROR_DRIVER_OPEN;
     AcquireSRWLockExclusive(&runtime->lock);

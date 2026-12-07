@@ -6,6 +6,7 @@
 #include <winsock2.h>
 #include <in6addr.h>
 #include "blackwhitelist.h"
+#include "capture-filters.h"
 #include "profile.h"
 
 enum config_command {
@@ -69,8 +70,7 @@ struct app_config {
     uint16_t dnsv4_port;
     uint16_t dnsv6_port;
     bool debug_exit;
-    char *filter;
-    char *passive_filter;
+    struct capture_filters filters;
     enum config_command command;
     struct domain_policy domains;
     char profile[PROFILE_NAME_MAX + 1];

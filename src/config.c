@@ -4,66 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ws2tcpip.h>
-#include "divert.h"
 #include "config.h"
 #include "blackwhitelist.h"
 #include "fakepackets.h"
-#include "utils/repl_str.h"
-
-#define DIVERT_NO_LOCALNETSv4_DST "(" \
-                   "(ip.DstAddr < 127.0.0.1 or ip.DstAddr > 127.255.255.255) and " \
-                   "(ip.DstAddr < 10.0.0.0 or ip.DstAddr > 10.255.255.255) and " \
-                   "(ip.DstAddr < 192.168.0.0 or ip.DstAddr > 192.168.255.255) and " \
-                   "(ip.DstAddr < 172.16.0.0 or ip.DstAddr > 172.31.255.255) and " \
-                   "(ip.DstAddr < 169.254.0.0 or ip.DstAddr > 169.254.255.255)" \
-                   ")"
-#define DIVERT_NO_LOCALNETSv4_SRC "(" \
-                   "(ip.SrcAddr < 127.0.0.1 or ip.SrcAddr > 127.255.255.255) and " \
-                   "(ip.SrcAddr < 10.0.0.0 or ip.SrcAddr > 10.255.255.255) and " \
-                   "(ip.SrcAddr < 192.168.0.0 or ip.SrcAddr > 192.168.255.255) and " \
-                   "(ip.SrcAddr < 172.16.0.0 or ip.SrcAddr > 172.31.255.255) and " \
-                   "(ip.SrcAddr < 169.254.0.0 or ip.SrcAddr > 169.254.255.255)" \
-                   ")"
-
-#define DIVERT_NO_LOCALNETSv6_DST "(" \
-                   "(ipv6.DstAddr > ::1) and " \
-                   "(ipv6.DstAddr < 2001::0 or ipv6.DstAddr > 2001:1::0) and " \
-                   "(ipv6.DstAddr < fc00::0 or ipv6.DstAddr > fe00::0) and " \
-                   "(ipv6.DstAddr < fe80::0 or ipv6.DstAddr > fec0::0) and " \
-                   "(ipv6.DstAddr < ff00::0 or ipv6.DstAddr > ffff::0)" \
-                   ")"
-#define DIVERT_NO_LOCALNETSv6_SRC "(" \
-                   "(ipv6.SrcAddr > ::1) and " \
-                   "(ipv6.SrcAddr < 2001::0 or ipv6.SrcAddr > 2001:1::0) and " \
-                   "(ipv6.SrcAddr < fc00::0 or ipv6.SrcAddr > fe00::0) and " \
-                   "(ipv6.SrcAddr < fe80::0 or ipv6.SrcAddr > fec0::0) and " \
-                   "(ipv6.SrcAddr < ff00::0 or ipv6.SrcAddr > ffff::0)" \
-                   ")"
-
-/* #IPID# is a template to find&replace */
-#define IPID_TEMPLATE "#IPID#"
-#define MAXPAYLOADSIZE_TEMPLATE "#MAXPAYLOADSIZE#"
-#define FILTER_STRING_TEMPLATE \
-        "(tcp and !impostor and !loopback " MAXPAYLOADSIZE_TEMPLATE " and " \
-        "((inbound and (" \
-         "(" \
-          "(" \
-           "(ipv6 or (ip.Id >= 0x0 and ip.Id <= 0xF) " IPID_TEMPLATE \
-           ") and " \
-           "tcp.SrcPort == 80 and tcp.Ack" \
-          ") or " \
-          "((tcp.SrcPort == 80 or tcp.SrcPort == 443) and tcp.Ack and tcp.Syn)" \
-         ")" \
-         " and (" DIVERT_NO_LOCALNETSv4_SRC " or " DIVERT_NO_LOCALNETSv6_SRC "))) or " \
-        "(outbound and " \
-         "(tcp.DstPort == 80 or tcp.DstPort == 443) and tcp.Ack and " \
-         "(" DIVERT_NO_LOCALNETSv4_DST " or " DIVERT_NO_LOCALNETSv6_DST "))" \
-        "))"
-#define FILTER_PASSIVE_STRING_TEMPLATE "inbound and ip and tcp and " \
-        "!impostor and !loopback and " \
-        "(true " IPID_TEMPLATE ") and " \
-        "(tcp.SrcPort == 443 or tcp.SrcPort == 80) and tcp.Rst and " \
-        DIVERT_NO_LOCALNETSv4_SRC
 
 enum { OPTION_INCLUDE = 256, OPTION_EXCLUDE, OPTION_KEEP_QUIC };
 
@@ -100,33 +43,6 @@ static struct option long_options[] = {
     {0,             0,                 0,   0  }
 };
 
-
-static bool replace_filter(char **filter, const char *token, const char *value) {
-    char *updated = repl_str(*filter, token, value);
-    if (!updated)
-        return false;
-    free(*filter);
-    *filter = updated;
-    return true;
-}
-
-static bool append_port(struct app_config *config, int protocol, uint16_t port) {
-    const char *format = protocol == IPPROTO_UDP
-        ? " or (udp and !impostor and !loopback and (udp.SrcPort == %hu or udp.DstPort == %hu))"
-        : " or (tcp and !impostor and !loopback " MAXPAYLOADSIZE_TEMPLATE
-          " and (tcp.SrcPort == %hu or tcp.DstPort == %hu))";
-    char clause[128];
-    int written = snprintf(clause, sizeof(clause), format, port, port);
-    if (written < 0 || (size_t)written >= sizeof(clause))
-        return false;
-    size_t length = strlen(config->filter);
-    char *updated = realloc(config->filter, length + (size_t)written + 1);
-    if (!updated)
-        return false;
-    memcpy(updated + length, clause, (size_t)written + 1);
-    config->filter = updated;
-    return true;
-}
 
 static bool parse_number(const char *text, unsigned long max, unsigned long *value) {
     char *end;
@@ -216,9 +132,7 @@ static void apply_preset(struct app_config *config, int preset) {
 }
 
 static int parse_options(struct app_config *config, int argc, char *argv[]) {
-    config->filter = strdup(FILTER_STRING_TEMPLATE);
-    config->passive_filter = strdup(FILTER_PASSIVE_STRING_TEMPLATE);
-    if (!config->filter || !config->passive_filter)
+    if (!capture_filters_init(&config->filters))
         return ERROR_CONFIG;
 
     bool has_setting = false;
@@ -300,7 +214,7 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                     fputs("Port must be between 1 and 65535.\n", stderr);
                     return ERROR_PORT_BOUNDS;
                 }
-                if (port != 80 && port != 443 && !append_port(config, IPPROTO_TCP, port))
+                if (port != 80 && port != 443 && !capture_filters_add_port(&config->filters, IPPROTO_TCP, port))
                     return ERROR_CONFIG;
                 break;
             }
@@ -308,10 +222,7 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                 uint16_t id;
                 if (!parse_u16(optarg, &id, "IP ID parameter error!"))
                     return ERROR_ATOUSI;
-                char clause[32];
-                snprintf(clause, sizeof(clause), " or ip.Id == %hu", id);
-                if (!replace_filter(&config->filter, IPID_TEMPLATE, clause) ||
-                    !replace_filter(&config->passive_filter, IPID_TEMPLATE, clause))
+                if (!capture_filters_add_ip_id(&config->filters, id))
                     return ERROR_CONFIG;
                 break;
             }
@@ -321,7 +232,7 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                     return ERROR_DNS_V4_ADDR;
                 }
                 config->do_dnsv4_redirect = 1;
-                if (!append_port(config, IPPROTO_UDP, 53))
+                if (!capture_filters_add_port(&config->filters, IPPROTO_UDP, 53))
                     return ERROR_CONFIG;
                 break;
             case '!': // --dnsv6-addr
@@ -330,7 +241,7 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                     return ERROR_DNS_V6_ADDR;
                 }
                 config->do_dnsv6_redirect = 1;
-                if (!append_port(config, IPPROTO_UDP, 53))
+                if (!capture_filters_add_port(&config->filters, IPPROTO_UDP, 53))
                     return ERROR_CONFIG;
                 break;
             case 'g':
@@ -349,7 +260,7 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                     fputs("DNS port must be between 1 and 65535.\n", stderr);
                     return ipv6 ? ERROR_DNS_V6_PORT : ERROR_DNS_V4_PORT;
                 }
-                if (port != 53 && !append_port(config, IPPROTO_UDP, port))
+                if (port != 53 && !capture_filters_add_port(&config->filters, IPPROTO_UDP, port))
                     return ERROR_CONFIG;
                 if (ipv6)
                     config->dnsv6_port = htons(port);
@@ -492,18 +403,6 @@ int config_parse(struct app_config *config, int argc, char *argv[]) {
     return result;
 }
 
-static int validate_filter(const char *name, const char *filter) {
-    const char *message = NULL;
-    UINT offset = 0;
-    if (!divert.compile_filter(filter, WINDIVERT_LAYER_NETWORK, NULL, 0,
-                                      &message, &offset)) {
-        fprintf(stderr, "%s filter is invalid at %u: %s\n", name, offset,
-                message ? message : "unknown error");
-        return ERROR_CONFIG;
-    }
-    return 0;
-}
-
 int config_validate(struct app_config *config) {
     domain_policy_sort(&config->domains);
     if (!config->http_fragment_size)
@@ -530,21 +429,8 @@ int config_validate(struct app_config *config) {
         return ERROR_CONFIG;
     }
 
-    char payload_clause[256] = "";
-    if (config->max_payload_size)
-        snprintf(payload_clause, sizeof(payload_clause),
-                 "and (tcp.PayloadLength ? tcp.PayloadLength <= %hu or tcp.Payload32[0] == 0x47455420 "
-                 "or tcp.Payload32[0] == 0x504F5354 or (tcp.Payload[0] == 0x16 and tcp.Payload[1] == 0x03 "
-                 "and tcp.Payload[2] <= 0x03): true)", config->max_payload_size);
-    if (!replace_filter(&config->filter, IPID_TEMPLATE, "") ||
-        !replace_filter(&config->filter, MAXPAYLOADSIZE_TEMPLATE, payload_clause) ||
-        !replace_filter(&config->passive_filter, IPID_TEMPLATE, ""))
-        return ERROR_CONFIG;
-
-    int result = validate_filter("Packet", config->filter);
-    if (!result && config->do_passivedpi)
-        result = validate_filter("Passive", config->passive_filter);
-    return result;
+    return capture_filters_finalize(&config->filters, config->max_payload_size, config->do_passivedpi)
+        ? 0 : ERROR_CONFIG;
 }
 
 void config_print(const struct app_config *config) {
@@ -611,9 +497,9 @@ void config_print(const struct app_config *config) {
                config->domains.exclude.count);
         puts("Domain lists apply to outbound HTTP and TLS hostname processing.");
         puts("DNS redirection, passive filtering, QUIC and legacy TCP window tuning use independent scopes.");
-        printf("Packet filter: %s\n", config->filter);
+        printf("Packet filter: %s\n", config->filters.packet);
         if (config->do_passivedpi)
-            printf("Passive filter: %s\n", config->passive_filter);
+            printf("Passive filter: %s\n", config->filters.passive);
     }
 }
 
@@ -704,8 +590,7 @@ void config_print_help(void) {
 }
 
 void config_release(struct app_config *config) {
-    free(config->filter);
-    free(config->passive_filter);
+    capture_filters_release(&config->filters);
     domain_policy_clear(&config->domains);
     fake_clear();
 }
