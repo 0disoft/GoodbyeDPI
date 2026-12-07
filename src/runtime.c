@@ -27,6 +27,7 @@ static HANDLE open_filter(struct runtime *runtime, const char *name, const char 
     HANDLE handle = WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, 0, flags);
     if (handle == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
+        runtime->last_error = error;
         fprintf(stderr, "Cannot open the %s filter (Windows error %lu).\n",
                 name, (unsigned long)error);
         switch (error) {
@@ -100,13 +101,17 @@ BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
                   const WINDIVERT_ADDRESS *address) {
     UINT sent = 0;
     BOOL sent_ok = WinDivertSend(runtime->receive, packet, length, &sent, address);
-    if (sent_ok && sent == length)
+    if (sent_ok && sent == length) {
+        if (runtime->publish_status)
+            ++runtime->sent;
         return TRUE;
+    }
     DWORD error = sent_ok ? ERROR_WRITE_FAULT : GetLastError();
     if (!runtime->send_failures)
         fprintf(stderr, "WinDivert send failed (Windows error %lu).\n", (unsigned long)error);
     ++runtime->send_failures;
     runtime->last_send_error = error;
+    runtime->last_error = error;
     return FALSE;
 }
 

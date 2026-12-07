@@ -7,6 +7,7 @@ WINDIVERTLIBS = ../../binary
 MINGWLIB = /usr/x86_64-w64-mingw32/lib/
 
 TARGET = goodbyedpi.exe
+CONTROL = goodbyedpi-control.exe
 # Linking SSP does not work for some reason, the executable doesn't start.
 #LIBS = -L$(WINDIVERTLIBS) -Wl,-Bstatic -lssp -Wl,-Bdynamic -lWinDivert -lws2_32
 LIBS = -L$(WINDIVERTLIBS) -lWinDivert -lws2_32 -l:libssp.a
@@ -36,12 +37,13 @@ else
 	LDFLAGS += -Wl,--pic-executable,-e,_mainCRTStartup -m32
 endif
 
-.PHONY: default all test-exe core-test clean
+.PHONY: default all test-exe core-test packet-benchmark clean
 
-default: $(TARGET)
+default: $(TARGET) $(CONTROL)
 all: default
 
 test-exe: goodbyedpi-test.exe
+packet-benchmark: goodbyedpi-benchmark.exe
 
 HOST_CC ?= cc
 HOST_CFLAGS ?= -O2 -std=c17 -Wall -Wextra -Werror
@@ -50,13 +52,17 @@ CORE_TEST_SOURCES = ../tests/core.c protocol.c dnsredir.c ttltrack.c tracker.c
 core-test: goodbyedpi-core-test
 	./goodbyedpi-core-test
 
-OBJECTS = $(patsubst %.c, %.o, $(wildcard *.c utils/*.c)) goodbyedpi-rc.o
+OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
-TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o runtime.o service.o,$(OBJECTS)) \
+TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o runtime.o service.o status.o,$(OBJECTS)) \
                goodbyedpi-test.o runtime-test.o service-test.o windows-stubs.o
 
 goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
+
+goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c $(HEADERS) \
+                         packet.o fakepackets.o protocol.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o
+	$(CC) $(CFLAGS) -I. $(filter %.c %.o,$^) $(LDFLAGS) $(LIBS) -lpsapi -o $@
 
 %.o: %.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -76,8 +82,14 @@ windows-stubs.o: ../tests/windows-stubs.c ../tests/windows-stubs.h
 goodbyedpi-test.exe: $(TEST_OBJECTS)
 	$(CC) $(TEST_OBJECTS) $(LDFLAGS) $(LIBS) -o $@
 
-goodbyedpi-rc.o: goodbyedpi-rc.rc goodbyedpi.exe.manifest icon.ico
+goodbyedpi-rc.o: goodbyedpi-rc.rc goodbyedpi.exe.manifest version.h icon.ico
 	$(CCWINDRES) goodbyedpi-rc.rc goodbyedpi-rc.o
+
+control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h icon.ico
+	$(CCWINDRES) -D APP_CONTROL goodbyedpi-rc.rc control-rc.o
+
+$(CONTROL): control.o control-rc.o Makefile
+	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -l:libssp.a -s -o $@
 
 .PRECIOUS: $(TARGET) $(OBJECTS)
 
@@ -86,4 +98,4 @@ $(TARGET): $(OBJECTS)
 
 clean:
 	-rm -f *.o utils/*.o
-	-rm -f $(TARGET) goodbyedpi-test.exe goodbyedpi-core-test
+	-rm -f $(TARGET) $(CONTROL) goodbyedpi-test.exe goodbyedpi-core-test goodbyedpi-benchmark.exe

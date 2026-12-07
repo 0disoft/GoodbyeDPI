@@ -2,8 +2,8 @@
 #include "config.h"
 #include "runtime.h"
 #include "service.h"
+#include "status.h"
 
-#define SERVICE_NAME "GoodbyeDPI"
 #define SERVICE_WAIT_MS 10000
 
 struct service_context {
@@ -64,7 +64,7 @@ static void WINAPI service_main(DWORD argc, LPSTR *argv) {
     (void)argc;
     (void)argv;
     struct service_context *service = &process_service;
-    service->handle = RegisterServiceCtrlHandlerExA(SERVICE_NAME, service_control, service);
+    service->handle = RegisterServiceCtrlHandlerExA(GOODBYEDPI_SERVICE_NAME, service_control, service);
     if (!service->handle) {
         fprintf(stderr, "Cannot register service control handler (Windows error %lu).\n",
                 (unsigned long)GetLastError());
@@ -85,11 +85,11 @@ bool service_try_run(int argc, char *argv[], int *result) {
     process_service = (struct service_context){
         .argc = argc,
         .argv = argv,
-        .runtime = { .lock = SRWLOCK_INIT },
+        .runtime = { .lock = SRWLOCK_INIT, .publish_status = true },
         .lock = SRWLOCK_INIT
     };
     SERVICE_TABLE_ENTRYA table[] = {
-        {SERVICE_NAME, service_main},
+        {GOODBYEDPI_SERVICE_NAME, service_main},
         {NULL, NULL}
     };
     // The dispatcher blocks until the service has stopped, so the original argv remains valid.

@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "windows-stubs.h"
+#include "../src/runtime.h"
+#include "../src/status.h"
 
 static unsigned int opens;
 static unsigned int reads;
@@ -20,6 +22,14 @@ static const char *scenario(void) {
 
 static void trace(const char *event, unsigned long detail) {
     fprintf(stderr, "stub %s %lu\n", event, detail);
+}
+
+void status_publish(const struct runtime *runtime, const char *phase, int result) {
+    if (!runtime->publish_status || strcmp(scenario(), "service-diagnostics"))
+        return;
+    trace(phase, (unsigned long)result);
+    if (result)
+        trace("last-error", runtime->last_error);
 }
 
 void stub_flush_dns_cache(void) {
@@ -133,7 +143,7 @@ HANDLE stub_open(const char *filter, WINDIVERT_LAYER layer, INT16 priority, UINT
     (void)layer;
     (void)priority;
     trace("open", ++opens);
-    if (opens == 2 && strstr(scenario(), "partial")) {
+    if (opens == 2 && (strstr(scenario(), "partial") || !strcmp(scenario(), "service-diagnostics"))) {
         SetLastError(ERROR_ACCESS_DENIED);
         return INVALID_HANDLE_VALUE;
     }

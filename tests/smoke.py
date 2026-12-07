@@ -12,6 +12,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--control", type=Path)
     args = parser.parse_args()
     executable = args.executable.resolve(strict=True)
     count = 0
@@ -41,9 +42,11 @@ def main():
         assert summary and summary[0].splitlines() == case["summary"], (case["args"], text)
 
     text = run(["--version"])
-    assert text.strip() == "v0.4.0", text
+    assert text.strip() == "v0.5.0", text
     run(["--help"], output=["Usage:", "--check-config"])
     run(["--check-config", "--debug-exit", "-9"], output=["Configuration is valid."])
+    run(["--check-config", "-1"], scenario="service-diagnostics",
+        output=["Configuration is valid."])
     run(
         ["--check-config", "--dns-addr", "192.0.2.53", "--dns-port", "5353",
          "--dnsv6-addr", "2001:db8::53", "--dnsv6-port", "5354"],
@@ -119,6 +122,9 @@ def main():
         errors=["Cannot open the packet filter"])
     run(["-1"], scenario="service-partial", expected=12,
         trace=["state 2", "open 1", "open 2", "close 1", "state 1", "service-exit 12"])
+    run(["-1"], scenario="service-diagnostics", expected=12,
+        trace=["state 2", "starting 0", "open 1", "open 2", "close 1", "failed 12",
+               "last-error 5", "state 1", "service-exit 12"])
     run(["-9"], scenario="service-stop",
         trace=["state 2", "open 1", "open 2", "state 4", "state 3", "shutdown 2",
                "close 2", "close 1", "state 1", "service-exit 0"])
@@ -140,6 +146,11 @@ def main():
         errors=["WinDivert send failed", "WinDivert send failures: 2"])
 
     print(f"{count} CLI, packet and lifecycle cases passed for {executable.name}.")
+    if args.control:
+        control = args.control.resolve(strict=True)
+        probe = subprocess.run([str(control), "--invalid"], cwd=control.parent, timeout=15)
+        assert probe.returncode == 87, (control, probe.returncode)
+        print(f"Controller startup passed for {control.name}.")
 
 
 if __name__ == "__main__":

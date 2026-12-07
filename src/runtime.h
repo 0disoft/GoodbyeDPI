@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <winsock2.h>
 #include "windivert.h"
+#include "profile.h"
 
 struct app_config;
 
@@ -13,8 +14,14 @@ struct runtime {
     HANDLE receive;
     HANDLE filters[3];
     size_t filter_count;
+    bool publish_status;
+    char profile[PROFILE_NAME_MAX + 1];
+    unsigned long long received;
+    unsigned long long sent;
+    unsigned long long consumed;
     unsigned long long send_failures;
     DWORD last_send_error;
+    DWORD last_error;
 };
 
 bool runtime_stopping(struct runtime *runtime);

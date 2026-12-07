@@ -70,7 +70,7 @@ jobs:
           make -C src -j4 default test-exe "CPREFIX=$TARGET-w64-mingw32-" \
             "WINDIVERTHEADERS=$PWD/$WINDIVERT/include" "WINDIVERTLIBS=$PWD/$WINDIVERT/$ARCH" "${build_options[@]}"
           mkdir smoke
-          cp src/goodbyedpi-test.exe "$WINDIVERT/$ARCH/WinDivert.dll" smoke/
+          cp src/goodbyedpi-test.exe src/goodbyedpi-control.exe "$WINDIVERT/$ARCH/WinDivert.dll" smoke/
           python3 tools/release.py package .windivert src/goodbyedpi.exe "$ARCH" dist
         env:
           TARGET: ${{ matrix.target }}
@@ -103,6 +103,6 @@ jobs:
           path: smoke
       - name: Run the Windows regression suite
         run: |
-          python tests/smoke.py smoke/smoke-x64/goodbyedpi-test.exe
+          python tests/smoke.py smoke/smoke-x64/goodbyedpi-test.exe --control smoke/smoke-x64/goodbyedpi-control.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/smoke.py smoke/smoke-x86/goodbyedpi-test.exe
+          python tests/smoke.py smoke/smoke-x86/goodbyedpi-test.exe --control smoke/smoke-x86/goodbyedpi-control.exe

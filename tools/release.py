@@ -87,6 +87,10 @@ def package(cache, executable, arch, output):
     compiled = executable.read_bytes()
     if pe_machine(compiled) != expected:
         raise ValueError(f"{executable} does not match {arch}")
+    control = executable.with_name("goodbyedpi-control.exe")
+    controller = control.read_bytes()
+    if pe_machine(controller) != expected:
+        raise ValueError(f"{control} does not match {arch}")
 
     binary = dependency(cache, f"{WINDIVERT}.zip")
     source = dependency(cache, "WinDivert-2.2.0-source.tar.gz")
@@ -109,6 +113,8 @@ def package(cache, executable, arch, output):
 
         files = {
             "goodbyedpi.exe": compiled,
+            control.name: controller,
+            "manage.ps1": (ROOT / "packaging/manage.ps1").read_bytes(),
             "WinDivert.dll": library,
             **drivers,
             "start.cmd": (ROOT / "packaging/start.cmd").read_text().replace("\n", "\r\n").encode("ascii"),

@@ -1,2 +1,33 @@
-1 24 "goodbyedpi.exe.manifest" 
-id ICON "icon.ico"
+#include "version.h"
+
+#ifdef APP_CONTROL
+#define APP_FILE "goodbyedpi-control.exe"
+1 24 "control.exe.manifest"
+#else
+#define APP_FILE "goodbyedpi.exe"
+1 24 "goodbyedpi.exe.manifest"
+#endif
+1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION GOODBYEDPI_FILE_VERSION
+PRODUCTVERSION GOODBYEDPI_FILE_VERSION
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "GoodbyeDPI"
+            VALUE "OriginalFilename", APP_FILE
+            VALUE "ProductName", "GoodbyeDPI"
+            VALUE "FileVersion", GOODBYEDPI_FILE_VERSION_TEXT
+            VALUE "ProductVersion", GOODBYEDPI_FILE_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

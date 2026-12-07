@@ -184,7 +184,52 @@ Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exerci
 
 To run the Windows regression suite, build `test-exe` using the same Make variables, copy the matching `WinDivert.dll` beside `goodbyedpi-test.exe`, and run `python tests/smoke.py src/goodbyedpi-test.exe` on Windows. The test executable replaces the driver I/O and service dispatcher with in-process stubs. In a disposable Windows VM with an elevated PowerShell, run `tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged driver and two service start/stop cycles.
 
-# How to install as Windows Service
+Build `packet-benchmark` with the same Make variables and place the matching
+`WinDivert.dll` beside `goodbyedpi-benchmark.exe` for a repeatable Windows
+replay of two million synthetic packets. It reports process CPU and wall time,
+peak working set, sampled p95 processing time, and counts by decision. The replay
+exercises the userspace packet engine and checksum calculation. Driver queue
+loss and kernel I/O latency require a separate live traffic measurement.
+
+# Windows service and tray
+
+The portable ZIP contains the engine, the matching WinDivert files and source, the
+licensing notices, the control tool, and the service management script. Compare
+the ZIP with its SHA-256 file before extracting it. Both executables expose the
+release version in their Windows file properties.
+
+From an elevated Windows PowerShell 5.1 session in the verified, extracted
+directory, run `.\manage.ps1 -Action Install`. If the shell blocks unsigned
+scripts, use `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\manage.ps1 -Action Install`.
+The service starts immediately and uses manual startup. Run
+`goodbyedpi-control.exe` to open the tray. Its Status menu shows
+the service state, selected profile, driver readiness, last error, and aggregate
+packet counters. The status snapshot is refreshed during traffic and on shutdown.
+Packets dropped directly by driver filters do not reach these counters.
+Reading status needs ordinary service query access. Start and Stop use Windows
+service permissions and prompt for elevation if required.
+
+To install with your own profiles, add `-SettingsDirectory PATH -Profile NAME`.
+The settings directory contains `profiles.ini` and its relative `.txt` domain
+lists. The installer copies them into an administrator-owned revision under
+`Program Files\GoodbyeDPI`, where ordinary users have read access.
+
+- Extract the next release and run its `.\manage.ps1 -Action Update`. It
+  validates the new engine against the selected configuration, then switches the
+  service to the staged revision. By default it carries forward the previous
+  profile and list files. Pass `-SettingsDirectory` and `-Profile` to change
+  them. An activation failure attempts to restore the previous running service.
+- Run `.\manage.ps1 -Action Rollback` to restore the previous engine and
+  profile snapshot. Update and rollback preserve a stopped service.
+- Run `.\manage.ps1 -Action Uninstall` to remove the managed service. The
+  installed revisions and profile snapshots stay in `Program Files\GoodbyeDPI`.
+
+In a disposable Windows VM, `tests/live-management.ps1` exercises installation
+from a previous extracted release, upgrade, validation failure, access as a
+standard user, rollback and uninstall. Use `-PreviousPackage` and
+`-CurrentPackage` to supply the two extracted paths.
+
+## Manual service registration
 
 From an administrator Command Prompt, register the executable with an absolute path. Verify any options first using `--check-config`.
 

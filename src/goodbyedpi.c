@@ -1,10 +1,12 @@
 /* GoodbyeDPI application entry point and WinDivert receive loop. */
 #include <stdio.h>
+#include <string.h>
 #include "config.h"
 #include "goodbyedpi.h"
 #include "packet.h"
 #include "runtime.h"
 #include "service.h"
+#include "status.h"
 #include "version.h"
 
 static void emit_packet(void *context, const void *buffer, UINT length, const WINDIVERT_ADDRESS *address) {
@@ -13,6 +15,8 @@ static void emit_packet(void *context, const void *buffer, UINT length, const WI
 
 static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
     const struct packet_sink sink = {.context = runtime, .send = emit_packet};
+    uint64_t next_snapshot = 0;
+    bool timed = engine->dns.capacity || engine->tcp.capacity || runtime->publish_status;
     char packet[MAX_PACKET_SIZE];
     while (!runtime_stopping(runtime)) {
         WINDIVERT_ADDRESS address;
@@ -21,17 +25,26 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
             DWORD error = GetLastError();
             if (runtime_stopping(runtime))
                 break;
+            runtime->last_error = error;
             fprintf(stderr, "WinDivert receive failed (Windows error %lu).\n",
                     (unsigned long)error);
             return ERROR_DRIVER_RECV;
         }
 
-        uint64_t now = (engine->dns.capacity || engine->tcp.capacity) ? GetTickCount64() : 0;
+        uint64_t now = timed ? GetTickCount64() : 0;
         enum packet_decision decision = packet_process(engine, &sink, packet, length, &address, now);
         if (decision == PACKET_FORWARD_UPDATED)
             WinDivertHelperCalcChecksums(packet, length, &address, 0);
         if (decision != PACKET_CONSUMED)
             runtime_send(runtime, packet, length, &address);
+        if (runtime->publish_status) {
+            ++runtime->received;
+            runtime->consumed += decision == PACKET_CONSUMED;
+            if (now >= next_snapshot) {
+                status_publish(runtime, "ready", 0);
+                next_snapshot = now + 1000;
+            }
+        }
     }
     return 0;
 }
@@ -39,7 +52,9 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
 int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void *), void *context) {
     struct app_config config;
     struct packet_engine engine = {0};
+    status_publish(runtime, "starting", 0);
     int code = config_parse(&config, argc, argv);
+    memcpy(runtime->profile, config.profile, sizeof(config.profile));
     if (code)
         goto finished;
     if (config.command == CONFIG_HELP) {
@@ -82,12 +97,14 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
         flush_dns_cache();
 
     puts("Filters active. GoodbyeDPI is running.");
+    status_publish(runtime, "ready", 0);
     if (ready)
         ready(context);
     code = run_packets(runtime, &engine);
 
 finished:
     runtime_close(runtime);
+    status_publish(runtime, code ? "failed" : "stopped", code);
     packet_engine_release(&engine);
     config_release(&config);
     return code;
@@ -105,6 +122,11 @@ static BOOL WINAPI console_control(DWORD event) {
 int main(int argc, char *argv[]) {
     SetDllDirectoryA("");
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+
+    // A staged update must validate while the installed service is still running.
+    if (argc > 1 && (!strcmp(argv[1], "--check-config") || !strcmp(argv[1], "--version") ||
+                     !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")))
+        return app_run(argc, argv, &console_runtime, NULL, NULL);
 
     int code;
     if (service_try_run(argc, argv, &code))
