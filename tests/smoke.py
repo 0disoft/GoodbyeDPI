@@ -166,6 +166,13 @@ def main():
     ):
         run(["-f", "8", mode], scenario=scenario, expected=13,
             trace=["open 1", "recv 1", *(f"send {length}" for length in lengths), "recv 2", "close 1"])
+    for mode, scenario, attempts in (
+        ("--native-frag", "http-fragment-fail-first", ("send 48", "send 86")),
+        ("--reverse-frag", "http-fragment-fail-second", ("send 78", "send 48", "send 86")),
+    ):
+        run(["-f", "8", mode], scenario=scenario, expected=13,
+            trace=["open 1", "recv 1", *attempts, "recv 2", "close 1"],
+            errors=["WinDivert send failed", "WinDivert send failures: 1"])
     run(["-k", "8"], scenario="http-persistent", expected=13,
         trace=["open 1", "recv 1", "send 48", "send 78", "recv 2", "send 48", "send 78",
                "recv 3", "close 1"])

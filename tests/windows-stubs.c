@@ -174,9 +174,17 @@ static unsigned int http_fixture(unsigned char packet[MAX_FIXTURE], unsigned int
 
 enum { HTTP_SPLIT_SIZE = 8 };
 
+static unsigned int failed_http_fragment(void) {
+    if (!strcmp(scenario(), "http-fragment-fail-first"))
+        return 1;
+    if (!strcmp(scenario(), "http-fragment-fail-second"))
+        return 2;
+    return 0;
+}
+
 static bool is_http_fragment_scenario(void) {
     return !strcmp(scenario(), "http-fin") || !strcmp(scenario(), "http-fin-reverse") ||
-           !strcmp(scenario(), "http-persistent");
+           !strcmp(scenario(), "http-persistent") || failed_http_fragment();
 }
 
 static unsigned int http_fragment_request(unsigned char packet[MAX_FIXTURE], unsigned int request_index) {
@@ -192,7 +200,7 @@ static unsigned int http_fragment_request(unsigned char packet[MAX_FIXTURE], uns
 static unsigned int http_fragment_fixture(unsigned char packet[MAX_FIXTURE],
                                           unsigned int request_index, unsigned int fragment_index) {
     unsigned int length = http_fragment_request(packet, request_index);
-    bool reverse = !strcmp(scenario(), "http-fin-reverse");
+    bool reverse = !strcmp(scenario(), "http-fin-reverse") || failed_http_fragment() == 2;
     bool tail = fragment_index == (reverse ? 0u : 1u);
     if (tail) {
         memmove(packet + sizeof(ipv4), packet + sizeof(ipv4) + HTTP_SPLIT_SIZE,
@@ -292,6 +300,7 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
     UINT size = reads == 1 ? sizeof(ipv4) : sizeof(ipv6);
     bool v6 = reads == 2;
     bool outbound = true;
+    unsigned int failed_fragment = failed_http_fragment();
     unsigned char fixture[MAX_FIXTURE];
     if (is_dns_scenario()) {
         v6 = !strcmp(scenario(), "dns6");
@@ -308,7 +317,14 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
         expected = fixture;
     } else if (is_http_fragment_scenario()) {
         v6 = false;
-        size = http_fragment_fixture(fixture, reads - 1, fragments_sent++);
+        ++fragments_sent;
+        if (failed_fragment && fragments_sent == failed_fragment + 1) {
+            size = http_fragment_request(fixture, reads - 1);
+            WINDIVERT_ADDRESS fixture_address = {0};
+            divert.calc_checksums(fixture, size, &fixture_address, 0);
+        } else {
+            size = http_fragment_fixture(fixture, reads - 1, fragments_sent - 1);
+        }
         expected = fixture;
     }
     if (length != size || memcmp(packet, expected, size) || address->IPv6 != v6 ||
@@ -318,6 +334,14 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
         return FALSE;
     }
     trace("send", length);
+    if (failed_fragment && fragments_sent == failed_fragment) {
+        if (failed_fragment == 2 && sent) {
+            *sent = length - 1;
+            return TRUE;
+        }
+        SetLastError(ERROR_NETWORK_UNREACHABLE);
+        return FALSE;
+    }
     if (!strcmp(scenario(), "send-error")) {
         SetLastError(ERROR_NETWORK_UNREACHABLE);
         return FALSE;

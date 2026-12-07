@@ -9,8 +9,8 @@
 #include "status.h"
 #include "version.h"
 
-static void emit_packet(void *context, const void *buffer, UINT length, const WINDIVERT_ADDRESS *address) {
-    runtime_send(context, buffer, length, address);
+static bool emit_packet(void *context, const void *buffer, UINT length, const WINDIVERT_ADDRESS *address) {
+    return runtime_send(context, buffer, length, address);
 }
 
 static int run_packets(struct runtime *runtime, struct packet_engine *engine) {

@@ -145,7 +145,7 @@ static bool change_http(const struct app_config *config, struct packet_view *vie
  * This function cuts off the end of the packet (step=0) or
  * the beginning of the packet (step=1) with fragment_size bytes.
  */
-static void send_native_fragment(const struct packet_sink *sink, WINDIVERT_ADDRESS addr,
+static bool send_native_fragment(const struct packet_sink *sink, WINDIVERT_ADDRESS addr,
                         char *packet, UINT packetLen, PVOID packet_data,
                         UINT packet_dataLen, int packet_v4, int packet_v6,
                         PWINDIVERT_IPHDR ppIpHdr, PWINDIVERT_IPV6HDR ppIpV6Hdr,
@@ -159,7 +159,7 @@ static void send_native_fragment(const struct packet_sink *sink, WINDIVERT_ADDRE
         if (step == 1)
             fragment_size = 0;
         else
-            return;
+            return false;
     }
 
     if (step == 0) {
@@ -200,8 +200,9 @@ static void send_native_fragment(const struct packet_sink *sink, WINDIVERT_ADDRE
     divert.calc_checksums(
         packet, packetLen, &addr, 0
     );
-    sink->send(sink->context, packet, packetLen, &addr);
+    bool sent = sink->send(sink->context, packet, packetLen, &addr);
     memcpy(packet, packet_bak, orig_packetLen);
+    return sent;
 }
 
 
@@ -364,15 +365,17 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
 
     if (changed && config->do_native_frag) {
         unsigned int offset = fragment_offset(config, &view, https, sni);
-        if (offset && offset < view.data_length) {
+        if (offset && offset < view.data_length &&
             send_native_fragment(sink, view.address, view.bytes, view.length, view.data,
                                  view.data_length, !ipv6, ipv6, view.ipv4, view.ipv6, view.tcp,
-                                 offset, config->do_reverse_frag);
+                                 offset, config->do_reverse_frag) &&
             send_native_fragment(sink, view.address, view.bytes, view.length, view.data,
                                  view.data_length, !ipv6, ipv6, view.ipv4, view.ipv6, view.tcp,
-                                 offset, !config->do_reverse_frag);
+                                 offset, !config->do_reverse_frag)) {
             return PACKET_CONSUMED;
         }
+        // Forward the restored packet if a fragment failed to send. Any accepted
+        // fragment has the same bytes and sequence range as part of this packet.
     }
     return changed ? PACKET_FORWARD_UPDATED : PACKET_FORWARD;
 }

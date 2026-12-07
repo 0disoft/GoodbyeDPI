@@ -8,7 +8,7 @@ struct app_config;
 
 struct packet_sink {
     void *context;
-    void (*send)(void *context, const void *buffer, UINT length, const WINDIVERT_ADDRESS *address);
+    bool (*send)(void *context, const void *buffer, UINT length, const WINDIVERT_ADDRESS *address);
 };
 
 enum packet_decision {
