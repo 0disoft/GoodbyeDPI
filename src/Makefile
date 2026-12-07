@@ -50,7 +50,8 @@ CORE_TEST_SOURCES = ../tests/core.c protocol.c dnsredir.c ttltrack.c tracker.c
 core-test: goodbyedpi-core-test
 	./goodbyedpi-core-test
 
-OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
+CONTROL_OBJECTS = control.o managed-profiles.o status-record.o control-rc.o
+OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c managed-profiles.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
 TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o service.o status.o,$(OBJECTS)) \
                goodbyedpi-test.o service-test.o status-test.o windows-stubs.o
@@ -87,7 +88,7 @@ goodbyedpi-rc.o: goodbyedpi-rc.rc goodbyedpi.exe.manifest version.h icon.ico
 control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h icon.ico
 	$(CCWINDRES) -D APP_CONTROL goodbyedpi-rc.rc control-rc.o
 
-$(CONTROL): control.o status-record.o control-rc.o Makefile
+$(CONTROL): $(CONTROL_OBJECTS) Makefile
 	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -l:libssp.a -s -o $@
 
 .PRECIOUS: $(TARGET) $(OBJECTS)

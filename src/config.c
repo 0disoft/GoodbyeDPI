@@ -9,6 +9,25 @@
 
 enum { OPTION_INCLUDE = 256, OPTION_EXCLUDE, OPTION_KEEP_QUIC };
 
+enum preparation_kind {
+    ADD_TCP_PORT, ADD_UDP_PORT, ADD_IP_ID, LOAD_INCLUDE, LOAD_EXCLUDE,
+    LOAD_FAKE_HEX, LOAD_FAKE_SNI, LOAD_FAKE_RANDOM, WARN_HTTP_SIZE, WARN_FAKE_RESEND
+};
+
+struct preparation_step {
+    enum preparation_kind kind;
+    uint16_t number;
+    const char *text;
+    size_t line;
+};
+
+struct config_diagnostic {
+    const char *message;
+    const char *detail;
+    size_t line;
+    size_t native_frag_line;
+};
+
 static struct option long_options[] = {
     {"include-domains", required_argument, 0, OPTION_INCLUDE},
     {"exclude-domains", required_argument, 0, OPTION_EXCLUDE},
@@ -55,22 +74,18 @@ static bool parse_number(const char *text, unsigned long max, unsigned long *val
     return true;
 }
 
-static bool parse_u16(const char *text, uint16_t *value, const char *error) {
+static bool parse_u16(const char *text, uint16_t *value) {
     unsigned long parsed;
-    if (!parse_number(text, UINT16_MAX, &parsed)) {
-        fprintf(stderr, "%s\n", error);
+    if (!parse_number(text, UINT16_MAX, &parsed))
         return false;
-    }
     *value = (uint16_t)parsed;
     return true;
 }
 
-static bool parse_u8(const char *text, uint8_t *value, const char *error) {
+static bool parse_u8(const char *text, uint8_t *value) {
     unsigned long parsed;
-    if (!parse_number(text, UINT8_MAX, &parsed)) {
-        fprintf(stderr, "%s\n", error);
+    if (!parse_number(text, UINT8_MAX, &parsed))
         return false;
-    }
     *value = (uint8_t)parsed;
     return true;
 }
@@ -130,14 +145,23 @@ static void apply_preset(struct app_config *config, int preset) {
         config->do_block_quic = 1;
 }
 
-static int parse_options(struct app_config *config, int argc, char *argv[]) {
-    if (!capture_filters_init(&config->filters))
-        return ERROR_CONFIG;
+static int invalid_setting(struct config_diagnostic *diagnostic, int code, const char *message) {
+    diagnostic->message = message;
+    return code;
+}
 
+static int parse_options(struct app_config *config, struct profile_arguments *options,
+                         struct preparation_step *steps, size_t *step_count,
+                         struct config_diagnostic *diagnostic) {
+    int argc = options->argc;
+    char **argv = options->argv;
     bool has_setting = false;
-    int opt;
     opterr = 0;
-    while ((opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:nh", long_options, NULL)) != -1) {
+    for (;;) {
+        int previous = optind;
+        int opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:nh", long_options, NULL);
+        if (opt == -1)
+            break;
         if (opt >= '1' && opt <= '9') {
             apply_preset(config, opt);
             has_setting = true;
@@ -152,6 +176,12 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
             return 0;
         }
         has_setting = true;
+        /* getopt leaves optind on the current token while reading grouped short flags. */
+        const char *token = argv[optind == previous ? optind : optind - 1];
+        size_t line = profile_argument_line(options, token);
+        if (!line && optarg && optarg == token && optind > 2)
+            line = profile_argument_line(options, argv[optind - 2]);
+        diagnostic->line = line;
         switch (opt) {
             case 'p':
                 config->do_passivedpi = 1;
@@ -175,8 +205,8 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
             case 'f':
             case 'k': {
                 uint16_t size;
-                if (!parse_u16(optarg, &size, "Fragment size should be in range [0 - 65535]"))
-                    return ERROR_ATOUSI;
+                if (!parse_u16(optarg, &size))
+                    return invalid_setting(diagnostic, ERROR_ATOUSI, "Fragment size should be in range [0 - 65535]");
                 config->do_fragment_http = 1;
                 if (opt == 'k') {
                     config->do_fragment_http_persistent = 1;
@@ -185,19 +215,19 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                 if (!config->http_fragment_size)
                     config->http_fragment_size = size;
                 else if (config->http_fragment_size != size)
-                    printf("WARNING: HTTP fragment size is already set to %u, not changing.\n",
-                           config->http_fragment_size);
+                    steps[(*step_count)++] = (struct preparation_step){WARN_HTTP_SIZE, (uint16_t)config->http_fragment_size, NULL, line};
                 break;
             }
             case 'n':
+                diagnostic->native_frag_line = line;
                 config->do_fragment_http_persistent = 1;
                 config->do_fragment_http_persistent_nowait = 1;
                 config->do_native_frag = 1;
                 break;
             case 'e': {
                 uint16_t size;
-                if (!parse_u16(optarg, &size, "Fragment size should be in range [0 - 65535]"))
-                    return ERROR_ATOUSI;
+                if (!parse_u16(optarg, &size))
+                    return invalid_setting(diagnostic, ERROR_ATOUSI, "Fragment size should be in range [0 - 65535]");
                 config->do_fragment_https = 1;
                 config->https_fragment_size = size;
                 break;
@@ -207,60 +237,46 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                 break;
             case 'z': { // --port
                 uint16_t port;
-                if (!parse_u16(optarg, &port, "Port must be between 1 and 65535."))
-                    return ERROR_PORT_BOUNDS;
-                if (!port) {
-                    fputs("Port must be between 1 and 65535.\n", stderr);
-                    return ERROR_PORT_BOUNDS;
-                }
-                if (port != 80 && port != 443 && !capture_filters_add_port(&config->filters, IPPROTO_TCP, port))
-                    return ERROR_CONFIG;
+                if (!parse_u16(optarg, &port) || !port)
+                    return invalid_setting(diagnostic, ERROR_PORT_BOUNDS, "Port must be between 1 and 65535.");
+                if (port != 80 && port != 443)
+                    steps[(*step_count)++] = (struct preparation_step){ADD_TCP_PORT, port, NULL, line};
                 break;
             }
             case 'i': { // --ip-id
                 uint16_t id;
-                if (!parse_u16(optarg, &id, "IP ID parameter error!"))
-                    return ERROR_ATOUSI;
-                if (!capture_filters_add_ip_id(&config->filters, id))
-                    return ERROR_CONFIG;
+                if (!parse_u16(optarg, &id))
+                    return invalid_setting(diagnostic, ERROR_ATOUSI, "IP ID parameter error!");
+                steps[(*step_count)++] = (struct preparation_step){ADD_IP_ID, id, NULL, line};
                 break;
             }
             case 'd': // --dns-addr
-                if (config->do_dnsv4_redirect || inet_pton(AF_INET, optarg, &config->dnsv4_addr) != 1) {
-                    fputs("Invalid or repeated IPv4 DNS address.\n", stderr);
-                    return ERROR_DNS_V4_ADDR;
-                }
+                if (config->do_dnsv4_redirect || inet_pton(AF_INET, optarg, &config->dnsv4_addr) != 1)
+                    return invalid_setting(diagnostic, ERROR_DNS_V4_ADDR, "Invalid or repeated IPv4 DNS address.");
                 config->do_dnsv4_redirect = 1;
-                if (!capture_filters_add_port(&config->filters, IPPROTO_UDP, 53))
-                    return ERROR_CONFIG;
+                steps[(*step_count)++] = (struct preparation_step){ADD_UDP_PORT, 53, NULL, line};
                 break;
             case '!': // --dnsv6-addr
-                if (config->do_dnsv6_redirect || inet_pton(AF_INET6, optarg, &config->dnsv6_addr) != 1) {
-                    fputs("Invalid or repeated IPv6 DNS address.\n", stderr);
-                    return ERROR_DNS_V6_ADDR;
-                }
+                if (config->do_dnsv6_redirect || inet_pton(AF_INET6, optarg, &config->dnsv6_addr) != 1)
+                    return invalid_setting(diagnostic, ERROR_DNS_V6_ADDR, "Invalid or repeated IPv6 DNS address.");
                 config->do_dnsv6_redirect = 1;
-                if (!capture_filters_add_port(&config->filters, IPPROTO_UDP, 53))
-                    return ERROR_CONFIG;
+                steps[(*step_count)++] = (struct preparation_step){ADD_UDP_PORT, 53, NULL, line};
                 break;
             case 'g':
             case '@': {
                 bool ipv6 = opt == '@';
                 int address_set = ipv6 ? config->do_dnsv6_redirect : config->do_dnsv4_redirect;
-                if (!address_set) {
-                    fputs(ipv6 ? "Use --dnsv6-addr before --dnsv6-port.\n"
-                               : "Use --dns-addr before --dns-port.\n", stderr);
-                    return ipv6 ? ERROR_DNS_V6_PORT : ERROR_DNS_V4_PORT;
-                }
+                int port_error = ipv6 ? ERROR_DNS_V6_PORT : ERROR_DNS_V4_PORT;
+                if (!address_set)
+                    return invalid_setting(diagnostic, port_error, ipv6 ? "Use --dnsv6-addr before --dnsv6-port."
+                                                                        : "Use --dns-addr before --dns-port.");
                 uint16_t port;
-                if (!parse_u16(optarg, &port, "DNS port parameter error!"))
-                    return ERROR_ATOUSI;
-                if (!port) {
-                    fputs("DNS port must be between 1 and 65535.\n", stderr);
-                    return ipv6 ? ERROR_DNS_V6_PORT : ERROR_DNS_V4_PORT;
-                }
-                if (port != 53 && !capture_filters_add_port(&config->filters, IPPROTO_UDP, port))
-                    return ERROR_CONFIG;
+                if (!parse_u16(optarg, &port))
+                    return invalid_setting(diagnostic, ERROR_ATOUSI, "DNS port parameter error!");
+                if (!port)
+                    return invalid_setting(diagnostic, port_error, "DNS port must be between 1 and 65535.");
+                if (port != 53)
+                    steps[(*step_count)++] = (struct preparation_step){ADD_UDP_PORT, port, NULL, line};
                 if (ipv6)
                     config->dnsv6_port = htons(port);
                 else
@@ -274,12 +290,8 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
             case 'b': // Legacy spelling for --include-domains.
             case OPTION_INCLUDE:
             case OPTION_EXCLUDE: {
-                struct domain_list *list = opt == OPTION_EXCLUDE
-                    ? &config->domains.exclude : &config->domains.include;
-                if (!domain_list_load(list, optarg)) {
-                    fprintf(stderr, "Cannot load domain list: %s\n", optarg);
-                    return ERROR_BLACKLIST_LOAD;
-                }
+                enum preparation_kind kind = opt == OPTION_EXCLUDE ? LOAD_EXCLUDE : LOAD_INCLUDE;
+                steps[(*step_count)++] = (struct preparation_step){kind, 0, optarg, line};
                 break;
             }
             case OPTION_KEEP_QUIC:
@@ -294,23 +306,23 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
             case '$': // --set-ttl
                 config->do_auto_ttl = config->auto_ttl_1 = config->auto_ttl_2 = config->auto_ttl_max = 0;
                 config->do_fake_packet = 1;
-                if (!parse_u8(optarg, &config->ttl_of_fake_packet, "Set TTL parameter error!"))
-                    return ERROR_AUTOB;
+                if (!parse_u8(optarg, &config->ttl_of_fake_packet))
+                    return invalid_setting(diagnostic, ERROR_AUTOB, "Set TTL parameter error!");
                 break;
             case '[': // --min-ttl
                 config->do_fake_packet = 1;
-                if (!parse_u8(optarg, &config->ttl_min_nhops, "Set minimum TTL parameter error!"))
-                    return ERROR_AUTOB;
+                if (!parse_u8(optarg, &config->ttl_min_nhops))
+                    return invalid_setting(diagnostic, ERROR_AUTOB, "Set minimum TTL parameter error!");
                 break;
             case '+': { // --auto-ttl
                 config->do_fake_packet = 1;
                 config->do_auto_ttl = 1;
-                if (!optarg && argv[optind] && argv[optind][0] != '-')
+                if (!optarg && argv[optind] && argv[optind][0] != '-') {
                     optarg = argv[optind++];
-                if (optarg && !parse_auto_ttl(config, optarg)) {
-                    fputs("Invalid auto TTL: expected a value or A1-A2-M (0-255).\n", stderr);
-                    return ERROR_AUTOTTL;
+                    diagnostic->line = profile_argument_line(options, optarg);
                 }
+                if (optarg && !parse_auto_ttl(config, optarg))
+                    return invalid_setting(diagnostic, ERROR_AUTOTTL, "Invalid auto TTL: expected a value or A1-A2-M (0-255).");
                 break;
             }
             case '%': // --wrong-chksum
@@ -322,75 +334,148 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                 config->do_wrong_seq = 1;
                 break;
             case '*': // --native-frag
+                diagnostic->native_frag_line = line;
                 config->do_native_frag = 1;
                 config->do_fragment_http_persistent = 1;
                 config->do_fragment_http_persistent_nowait = 1;
                 break;
             case '(': // --reverse-frag
+                diagnostic->native_frag_line = line;
                 config->do_reverse_frag = 1;
                 config->do_native_frag = 1;
                 config->do_fragment_http_persistent = 1;
                 config->do_fragment_http_persistent_nowait = 1;
                 break;
             case '|': // --max-payload
-                if (!optarg && argv[optind] && argv[optind][0] != '-')
+                if (!optarg && argv[optind] && argv[optind][0] != '-') {
                     optarg = argv[optind++];
+                    diagnostic->line = profile_argument_line(options, optarg);
+                }
                 if (!optarg)
                     config->max_payload_size = 1200;
-                else if (!parse_u16(optarg, &config->max_payload_size, "Max payload size parameter error!"))
-                    return ERROR_ATOUSI;
+                else if (!parse_u16(optarg, &config->max_payload_size))
+                    return invalid_setting(diagnostic, ERROR_ATOUSI, "Max payload size parameter error!");
                 break;
             case 'u': // --fake-from-hex
-                if (fake_load_from_hex(&config->fakes, optarg)) {
-                    fputs("Invalid or unavailable custom HEX payload.\n", stderr);
-                    return ERROR_CONFIG;
-                }
+                steps[(*step_count)++] = (struct preparation_step){LOAD_FAKE_HEX, 0, optarg, line};
                 break;
             case '}': // --fake-with-sni
-                if (fake_load_from_sni(&config->fakes, optarg)) {
-                    fputs("Invalid domain or unavailable custom SNI payload.\n", stderr);
-                    return ERROR_CONFIG;
-                }
+                steps[(*step_count)++] = (struct preparation_step){LOAD_FAKE_SNI, 0, optarg, line};
                 break;
             case 'j': { // --fake-gen
                 uint8_t count;
-                if (!parse_u8(optarg, &count, "Fake generator parameter error!"))
-                    return ERROR_AUTOB;
-                if (fake_load_random(&config->fakes, count, 200)) {
-                    fputs("Could not generate the requested payloads.\n", stderr);
-                    return ERROR_CONFIG;
-                }
+                if (!parse_u8(optarg, &count))
+                    return invalid_setting(diagnostic, ERROR_AUTOB, "Fake generator parameter error!");
+                steps[(*step_count)++] = (struct preparation_step){LOAD_FAKE_RANDOM, count, NULL, line};
                 break;
             }
             case 't': { // --fake-resend
                 uint8_t count;
-                if (!parse_u8(optarg, &count, "Fake resend parameter error!"))
-                    return ERROR_AUTOB;
+                if (!parse_u8(optarg, &count))
+                    return invalid_setting(diagnostic, ERROR_AUTOB, "Fake resend parameter error!");
                 config->fakes.resend = count;
-                if (count == 0)
-                    puts("WARNING: fake-resend is 0, fake packet mode is disabled.");
-                else if (count > 100)
-                    puts("WARNING: fake-resend is greater than 100.");
+                if (count == 0 || count > 100)
+                    steps[(*step_count)++] = (struct preparation_step){WARN_FAKE_RESEND, count, NULL, line};
                 break;
             }
             case 'x': // --debug-exit
                 config->debug_exit = true;
                 break;
             default:
-                fprintf(stderr, "Invalid option: %s. See --help.\n", argv[optind - 1]);
-                return ERROR_DEFAULT;
+                diagnostic->detail = line ? token : argv[optind - 1];
+                return invalid_setting(diagnostic, ERROR_DEFAULT, "Invalid option");
         }
     }
     if (optind < argc) {
-        fprintf(stderr, "Unexpected argument: %s. See --help.\n", argv[optind]);
-        return ERROR_DEFAULT;
+        diagnostic->detail = argv[optind];
+        diagnostic->line = profile_argument_line(options, argv[optind]);
+        return invalid_setting(diagnostic, ERROR_DEFAULT, "Unexpected argument");
     }
     if (!has_setting && !config->profile[0])
         apply_preset(config, '9');
     return 0;
 }
 
-int config_parse(struct app_config *config, int argc, char *argv[]) {
+static void print_profile_location(const struct profile_arguments *options, size_t line) {
+    if (line)
+        fprintf(stderr, "Profile '%s' at %s:%zu.\n", options->name, options->filename, line);
+}
+
+static int prepare_step(struct app_config *config, const struct preparation_step *step) {
+    switch (step->kind) {
+        case ADD_TCP_PORT:
+        case ADD_UDP_PORT:
+            return capture_filters_add_port(&config->filters, step->kind == ADD_TCP_PORT ? IPPROTO_TCP : IPPROTO_UDP,
+                                            step->number) ? 0 : ERROR_CONFIG;
+        case ADD_IP_ID:
+            return capture_filters_add_ip_id(&config->filters, step->number) ? 0 : ERROR_CONFIG;
+        case LOAD_INCLUDE:
+        case LOAD_EXCLUDE: {
+            struct domain_list *list = step->kind == LOAD_EXCLUDE ? &config->domains.exclude : &config->domains.include;
+            if (domain_list_load(list, step->text))
+                return 0;
+            fprintf(stderr, "Cannot load domain list: %s\n", step->text);
+            return ERROR_BLACKLIST_LOAD;
+        }
+        case LOAD_FAKE_HEX:
+            if (!fake_load_from_hex(&config->fakes, step->text))
+                return 0;
+            fputs("Invalid or unavailable custom HEX payload.\n", stderr);
+            return ERROR_CONFIG;
+        case LOAD_FAKE_SNI:
+            if (!fake_load_from_sni(&config->fakes, step->text))
+                return 0;
+            fputs("Invalid domain or unavailable custom SNI payload.\n", stderr);
+            return ERROR_CONFIG;
+        case LOAD_FAKE_RANDOM:
+            if (!fake_load_random(&config->fakes, step->number, 200))
+                return 0;
+            fputs("Could not generate the requested payloads.\n", stderr);
+            return ERROR_CONFIG;
+        case WARN_HTTP_SIZE:
+            printf("WARNING: HTTP fragment size is already set to %u, not changing.\n", (unsigned int)step->number);
+            return 0;
+        case WARN_FAKE_RESEND:
+            puts(step->number ? "WARNING: fake-resend is greater than 100."
+                              : "WARNING: fake-resend is 0, fake packet mode is disabled.");
+            return 0;
+    }
+    return ERROR_CONFIG;
+}
+
+static int validate_config(struct app_config *config, const struct profile_arguments *options, size_t native_frag_line);
+
+static int prepare_options(struct app_config *config, struct profile_arguments *options) {
+    /* Each queued option consumes at least one argument, including options grouped with short flags. */
+    struct preparation_step *steps = calloc((size_t)options->argc, sizeof(*steps));
+    if (!steps)
+        return ERROR_CONFIG;
+    struct config_diagnostic diagnostic = {0};
+    size_t count = 0;
+    int parse_result = parse_options(config, options, steps, &count, &diagnostic);
+    int result = capture_filters_init(&config->filters) ? 0 : ERROR_CONFIG;
+    /* Replay preceding steps first to preserve the first failure and warning order. */
+    for (size_t i = 0; !result && i < count; ++i) {
+        result = prepare_step(config, &steps[i]);
+        if (result)
+            print_profile_location(options, steps[i].line);
+    }
+    free(steps);
+    if (result)
+        return result;
+    if (parse_result) {
+        if (diagnostic.detail)
+            fprintf(stderr, "%s: %s. See --help.\n", diagnostic.message, diagnostic.detail);
+        else
+            fprintf(stderr, "%s\n", diagnostic.message);
+        print_profile_location(options, diagnostic.line);
+        return parse_result;
+    }
+    return config->command == CONFIG_HELP || config->command == CONFIG_VERSION
+        ? 0 : validate_config(config, options, diagnostic.native_frag_line);
+}
+
+int config_load(struct app_config *config, int argc, char *argv[]) {
     *config = (struct app_config){
         .dnsv4_port = htons(53), .dnsv6_port = htons(53),
         .fakes = {.resend = FAKE_DEFAULT_RESEND}
@@ -399,13 +484,20 @@ int config_parse(struct app_config *config, int argc, char *argv[]) {
     int result = ERROR_CONFIG;
     if (profile_arguments_prepare(&options, argc, argv)) {
         memcpy(config->profile, options.name, sizeof(config->profile));
-        result = parse_options(config, options.argc, options.argv);
+        if (options.list) {
+            config->command = CONFIG_LIST_PROFILES;
+            for (size_t i = 0; i < options.section_count; ++i)
+                puts(options.sections[i]);
+            result = 0;
+        } else {
+            result = prepare_options(config, &options);
+        }
     }
     profile_arguments_release(&options);
     return result;
 }
 
-int config_validate(struct app_config *config) {
+static int validate_config(struct app_config *config, const struct profile_arguments *options, size_t native_frag_line) {
     domain_policy_sort(&config->domains);
     if (!config->http_fragment_size)
         config->http_fragment_size = 2;
@@ -428,6 +520,7 @@ int config_validate(struct app_config *config) {
               stderr);
     if (config->do_native_frag && !(config->do_fragment_http || config->do_fragment_https)) {
         fputs("Native fragmentation requires an HTTP or HTTPS fragment size.\n", stderr);
+        print_profile_location(options, native_frag_line);
         return ERROR_CONFIG;
     }
 
@@ -512,6 +605,7 @@ void config_print_help(void) {
     " --check-config             validate and print settings without opening the driver\n"
     " --config FILE             read named profiles from a local file\n"
     " --profile NAME            select a profile (default: default)\n"
+    " --list-profiles            show the names in --config FILE\n"
     " --include-domains FILE    apply hostname-based changes to listed domains\n"
     " --exclude-domains FILE    skip listed domains before checking includes\n"
     " --keep-quic               disable the separate QUIC blocking rule\n"

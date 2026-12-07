@@ -101,6 +101,11 @@ def main():
             errors=["--profile requires --config FILE"])
         run(["--check-config", "--config", str(profile), "--include-domains", str(exclusion)],
             output=["Domains included: 2; excluded: 1"])
+        assert run(["--list-profiles", "--managed", "--config", str(profile)]).splitlines() == ["default", "http", "empty"]
+        run(["--check-config", "--managed", "--config", str(profile)],
+            output=["Profile: default", "Domains included: 1; excluded: 1"])
+        run(["--check-config", "--managed", "--config", str(profile), "--include-domains", str(exclusion)],
+            expected=11, errors=["Use --managed"])
         run(["--config", str(profile), "--profile", "http"], scenario="scoped-http", expected=13,
             trace=["open 1", "recv 1", "send 86", "recv 2", "send 85", "recv 3", "send 83",
                    "recv 4", "send 101", "recv 5", "close 1"])
@@ -122,6 +127,30 @@ def main():
             profile.write_text(invalid, encoding="ascii")
             run(["--check-config", "--config", str(profile)], expected=11,
                 errors=["Invalid profile file"])
+        profile.write_text("version = 1\n[profile first]\narg = -r\n[profile second]\narg = --port=0\n", encoding="ascii")
+        assert run(["--list-profiles", "--config", str(profile)]).splitlines() == ["first", "second"]
+        run(["--check-config", "--config", str(profile), "--profile", "second"], expected=2,
+            errors=["Port must", "Profile 'second'", f"{profile}:5"])
+        for leaf in ("../outside.txt", "missing.txt", "C:\\outside.txt"):
+            profile.write_text(f"version = 1\n[profile first]\narg = -r\n[profile second]\nexclude = {leaf}\n", encoding="ascii")
+            run(["--check-config", "--config", str(profile), "--profile", "first"], output=["Configuration is valid."])
+            run(["--check-config", "--managed", "--config", str(profile), "--profile", "first"], expected=11,
+                errors=["a managed domain list must be a local .txt file", "profile 'second'", f"{profile}:5"])
+        profile.write_text("version = 1\n[profile default]\ninclude = missing.txt\narg = --port=0\n", encoding="ascii")
+        run(["--check-config", "--config", str(profile)], expected=7,
+            errors=["Cannot load domain list", "Profile 'default'", f"{profile}:3"])
+        profile.write_text("version = 1\n[profile default]\narg = --fake-with-sni\narg = " + "x" * 254 + "\n", encoding="ascii")
+        run(["--check-config", "--config", str(profile)], expected=11,
+            errors=["custom SNI", "Profile 'default'", f"{profile}:4"])
+        profile.write_text("version = 1\n[profile default]\narg = -m\narg = -Zr\n", encoding="ascii")
+        run(["--check-config", "--config", str(profile)], expected=1,
+            errors=[f"Invalid option: -Zr. See --help.\nProfile 'default' at {profile}:4."])
+        profile.write_text("version = 1\n[profile default]\narg = -rn\n", encoding="ascii")
+        run(["--check-config", "--config", str(profile)], expected=11,
+            errors=["requires an HTTP or HTTPS", "Profile 'default'", f"{profile}:3"])
+        profile.write_text("version = 1\n[profile default]\narg = --auto-ttl\narg = nope\n", encoding="ascii")
+        run(["--check-config", "--config", str(profile)], expected=8,
+            errors=["Invalid auto TTL", "Profile 'default'", f"{profile}:4"])
         domain_list.write_text("valid.test\ninvalid..test\n", encoding="ascii")
         run(["--check-config", "--exclude-domains", str(domain_list)], expected=7,
             errors=["Invalid domain or list limit reached", ":2."])

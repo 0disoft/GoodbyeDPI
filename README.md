@@ -49,6 +49,7 @@ Usage: goodbyedpi.exe [OPTION...]
                           This option can be supplied multiple times.
  --config FILE            load a local versioned profile file.
  --profile NAME           choose a profile from that file (default: default).
+ --list-profiles          list names from the profile file without opening the driver.
  --include-domains FILE   apply HTTP Host/TLS SNI handling to listed domains.
  --exclude-domains FILE   skip listed domains before checking includes.
  --keep-quic              disable the separate QUIC blocking rule.
@@ -234,13 +235,23 @@ The settings directory contains `profiles.ini` and its relative `.txt` domain
 lists. The installer copies them into an administrator-owned revision under
 `Program Files\GoodbyeDPI`, where ordinary users have read access.
 
+- Open **Profiles** in the tray to see the active profile and preview a switch.
+  Windows prompts for elevation to apply the selection. A running service
+  restarts and a stopped service stays stopped. A failed validation leaves the
+  current revision active. The profiles and binaries come from the installed revision.
+- In scripts, use `goodbyedpi-control.exe --list-profiles` (`*` marks the active
+  profile) and `goodbyedpi-control.exe --switch-profile NAME`. To preview effective
+  settings, run `goodbyedpi.exe --check-config --config FILE --profile NAME` with
+  the installed `settings\profiles.ini`. In an elevated shell you can apply a
+  selection with `manage.ps1 -Action SwitchProfile -Profile NAME`.
 - Extract the next release and run its `.\manage.ps1 -Action Update`. It
   validates the new engine against the selected configuration, then switches the
   service to the staged revision. By default it carries forward the previous
   profile and list files. Pass `-SettingsDirectory` and `-Profile` to change
   them. An activation failure attempts to restore the previous running service.
 - Run `.\manage.ps1 -Action Rollback` to restore the previous engine and
-  profile snapshot. Update and rollback preserve a stopped service.
+  profile snapshot, including the one before a profile switch. Update and rollback
+  preserve a stopped service.
 - Run `.\manage.ps1 -Action Uninstall` to remove the managed service. The
   installed revisions and profile snapshots stay in `Program Files\GoodbyeDPI`.
 

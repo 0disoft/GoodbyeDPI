@@ -2,25 +2,18 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'Update', 'Rollback', 'Uninstall')]
+    [ValidateSet('Install', 'Update', 'SwitchProfile', 'Rollback', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory = $PSScriptRoot,
     [string] $SettingsDirectory,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,63}$')]
-    [string] $Profile
+    [string] $Profile,
+    [ValidatePattern('^[a-f0-9]{32}$')]
+    [string] $ExpectedRevision
 )
 
 $ErrorActionPreference = 'Stop'
 $serviceName = 'GoodbyeDPI'
-$registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
-    [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-$windows = $registry.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion')
-try { $programFiles = $windows.GetValue('ProgramFilesDir') } finally { $windows.Dispose() }
-if (!$programFiles -or !(Test-Path -LiteralPath $programFiles -PathType Container)) {
-    throw 'Cannot locate the machine Program Files directory.'
-}
-$root = Join-Path $programFiles 'GoodbyeDPI'
-$revisions = Join-Path $root 'revisions'
 
 function Assert-Directory([string] $Path) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -78,6 +71,7 @@ function Get-Paths([string] $Revision) {
         Config = Join-Path $directory 'settings\profiles.ini'
         Parent = Join-Path $directory 'previous.txt'
         Profile = Join-Path $directory 'profile.txt'
+        Catalog = Join-Path $directory 'profiles.txt'
     }
 }
 
@@ -96,6 +90,7 @@ function Get-ActiveRevision($Service) {
     }
     Assert-Directory $paths.Directory
     Assert-Directory $paths.Settings
+    $paths.Name = $match.Groups[3].Value
     return $paths
 }
 
@@ -106,21 +101,15 @@ function Copy-RegularFile($Source, [string] $Destination) {
     [IO.File]::Copy($Source.FullName, $Destination, $false)
 }
 
-function Test-Profile($Paths, [string] $Name) {
-    Assert-Directory $Paths.Directory
-    Assert-Directory $Paths.Settings
-    foreach ($line in Get-Content -LiteralPath $Paths.Config) {
-        if ($line -match '^\s*(include|exclude)\s*=\s*(.+?)\s*$') {
-            $leaf = $Matches[2]
-            if ($leaf -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_. -]*\.txt$' -or
-                !(Test-Path -LiteralPath (Join-Path $Paths.Settings $leaf) -PathType Leaf)) {
-                throw "A managed domain list must be a local .txt file in settings. Found '$leaf'."
-            }
-        }
-    }
+function Supports-ManagedProfiles($Paths) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Paths.Engine)
+    return [version]::new($info.FileMajorPart, $info.FileMinorPart) -ge [version]'0.8'
+}
+
+function Invoke-ProfileCommand($Paths, [string] $Arguments, [string] $Context) {
     $launch = New-Object Diagnostics.ProcessStartInfo
     $launch.FileName = $Paths.Engine
-    $launch.Arguments = '--check-config --config "{0}" --profile {1}' -f $Paths.Config, $Name
+    $launch.Arguments = $Arguments
     $launch.WorkingDirectory = $Paths.Directory
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
@@ -129,21 +118,43 @@ function Test-Profile($Paths, [string] $Name) {
     $process = New-Object Diagnostics.Process
     $process.StartInfo = $launch
     try {
-        if (!$process.Start()) { throw "Unable to validate profile '$Name'." }
+        if (!$process.Start()) { throw "Could not run $Context." }
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit(45000)) {
             $process.Kill()
-            throw "Profile '$Name' timed out during --check-config."
+            throw "$Context timed out."
         }
-        $output.GetAwaiter().GetResult() | Out-Null
+        $result = $output.GetAwaiter().GetResult()
         $detail = $errors.GetAwaiter().GetResult().Trim()
         if ($process.ExitCode -ne 0) {
-            throw "Profile '$Name' failed --check-config (exit $($process.ExitCode)). $detail"
+            throw "$Context (exit $($process.ExitCode)). $detail"
         }
+        return $result
     } finally {
         $process.Dispose()
     }
+}
+
+function Test-Profile($Paths, [string] $Name) {
+    Assert-Directory $Paths.Directory
+    Assert-Directory $Paths.Settings
+    $arguments = '--check-config --config "{0}" --profile {1}' -f $Paths.Config, $Name
+    if (Supports-ManagedProfiles $Paths) {
+        $arguments += ' --managed'
+    } else {
+        # Older engine revisions depend on the installer for the local-list rule.
+        foreach ($line in Get-Content -LiteralPath $Paths.Config) {
+            if ($line -match '^\s*(include|exclude)\s*=\s*(.+?)\s*$') {
+                $leaf = $Matches[2]
+                if ($leaf -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_. -]*\.txt$' -or
+                    !(Test-Path -LiteralPath (Join-Path $Paths.Settings $leaf) -PathType Leaf)) {
+                    throw "A managed domain list must be a local .txt file in settings. Found '$leaf'."
+                }
+            }
+        }
+    }
+    Invoke-ProfileCommand $Paths $arguments "Profile '$Name' failed --check-config" | Out-Null
 }
 
 function Wait-ServiceState([string[]] $States) {
@@ -257,14 +268,14 @@ function Switch-Revision($Service, $Paths, [string] $Name) {
     Write-Output "Active revision: $($Paths.Id)  Profile: $Name"
 }
 
-function New-Revision($Previous, [string] $Name) {
+function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $PackageDirectory) {
     $paths = Get-Paths ([Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $paths.Directory,$paths.Settings | Out-Null
     $required = @('goodbyedpi.exe','WinDivert.dll','WinDivert64.sys','LICENSE',
         'WinDivert-LICENSE.txt','THIRD_PARTY_NOTICES.txt','WinDivert-2.2.0-source.tar.gz')
     $optional = @('goodbyedpi-control.exe','WinDivert32.sys','README.md','start.cmd','manage.ps1')
     foreach ($file in $required + $optional) {
-        $source = Get-Item -LiteralPath (Join-Path $PackageDirectory $file) -ErrorAction SilentlyContinue
+        $source = Get-Item -LiteralPath (Join-Path $SourceDirectory $file) -ErrorAction SilentlyContinue
         if ($source) { Copy-RegularFile $source (Join-Path $paths.Directory $file) }
         elseif ($file -in $required) { throw "The extracted package is missing $file." }
     }
@@ -284,20 +295,39 @@ function New-Revision($Previous, [string] $Name) {
     }
     Set-Content -LiteralPath $paths.Profile -Value $Name -Encoding ASCII
     if ($Previous) { Set-Content -LiteralPath $paths.Parent -Value $Previous.Id -Encoding ASCII }
+    if (Supports-ManagedProfiles $paths) {
+        $arguments = '--list-profiles --managed --config "{0}"' -f $paths.Config
+        $names = Invoke-ProfileCommand $paths $arguments 'Could not list installed profiles'
+        [IO.File]::WriteAllText($paths.Catalog, $names, [Text.Encoding]::ASCII)
+    }
     return $paths
 }
 
-if (!(Test-Path -LiteralPath $root)) {
-    if ($Action -ne 'Install') { throw 'The managed GoodbyeDPI service is not installed.' }
-    New-Item -ItemType Directory -Path $root | Out-Null
-    Protect-Root
-}
-Assert-Directory $root
-Assert-ProtectedRoot $root
-if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
-Assert-Directory $revisions
-$lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+$modulePath = $env:PSModulePath
+$registry = $null
+$lock = $null
 try {
+    # The controller can launch this action across an elevation boundary.
+    if ($Action -eq 'SwitchProfile') { $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') }
+    $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+        [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+    $windows = $registry.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion')
+    try { $programFiles = $windows.GetValue('ProgramFilesDir') } finally { $windows.Dispose() }
+    if (!$programFiles -or !(Test-Path -LiteralPath $programFiles -PathType Container)) {
+        throw 'Cannot locate the machine Program Files directory.'
+    }
+    $root = Join-Path $programFiles 'GoodbyeDPI'
+    $revisions = Join-Path $root 'revisions'
+    if (!(Test-Path -LiteralPath $root)) {
+        if ($Action -ne 'Install') { throw 'The managed GoodbyeDPI service is not installed.' }
+        New-Item -ItemType Directory -Path $root | Out-Null
+        Protect-Root
+    }
+    Assert-Directory $root
+    Assert-ProtectedRoot $root
+    if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
+    Assert-Directory $revisions
+    $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     $service = Get-ManagedService
     if ($Action -eq 'Install') {
         if ($service) { throw 'GoodbyeDPI already has a service. Use Update for a managed installation.' }
@@ -310,6 +340,22 @@ try {
                 if (!$Profile) { $Profile = (Get-Content -LiteralPath $active.Profile -Raw).Trim() }
                 if ($Profile -notmatch '^[a-zA-Z0-9_-]{1,63}$') { throw 'Invalid stored profile name.' }
                 Switch-Revision $service (New-Revision $active $Profile) $Profile
+            }
+            'SwitchProfile' {
+                if (!$Profile -or $SettingsDirectory -or $PSBoundParameters.ContainsKey('PackageDirectory')) {
+                    throw 'SwitchProfile requires -Profile and uses the installed settings and files.'
+                }
+                if ($ExpectedRevision -and $ExpectedRevision -cne $active.Id) {
+                    throw 'The active revision changed. Refresh the profile list and try again.'
+                }
+                if ($Profile -ceq $active.Name) {
+                    Write-Output "Profile '$Profile' is already active."
+                } elseif (!(Supports-ManagedProfiles $active) -or
+                    $Profile -cnotin (Get-Content -LiteralPath $active.Catalog)) {
+                    throw "Profile '$Profile' is not available in the active revision."
+                } else {
+                    Switch-Revision $service (New-Revision $active $Profile $active.Directory) $Profile
+                }
             }
             'Rollback' {
                 if (!(Test-Path -LiteralPath $active.Parent)) { throw 'There is no previous revision to restore.' }
@@ -326,6 +372,7 @@ try {
         }
     }
 } finally {
-    $lock.Dispose()
-    $registry.Dispose()
+    if ($lock) { $lock.Dispose() }
+    if ($registry) { $registry.Dispose() }
+    if ($Action -eq 'SwitchProfile') { $env:PSModulePath = $modulePath }
 }

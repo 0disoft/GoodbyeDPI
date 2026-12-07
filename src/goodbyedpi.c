@@ -54,7 +54,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     struct app_config config;
     struct packet_engine engine = {0};
     status_publish(runtime, STATUS_STARTING, 0);
-    int code = config_parse(&config, argc, argv);
+    int code = config_load(&config, argc, argv);
     memcpy(runtime->profile, config.profile, sizeof(config.profile));
     if (code) {
         runtime->error_stage = STATUS_ERROR_CONFIG;
@@ -68,12 +68,8 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
         puts(GOODBYEDPI_VERSION);
         goto finished;
     }
-
-    code = config_validate(&config);
-    if (code) {
-        runtime->error_stage = STATUS_ERROR_CONFIG;
+    if (config.command == CONFIG_LIST_PROFILES)
         goto finished;
-    }
 
     printf("GoodbyeDPI " GOODBYEDPI_VERSION "\n");
     config_print(&config);
@@ -136,7 +132,7 @@ int main(int argc, char *argv[]) {
     }
 
     // A staged update must validate while the installed service is still running.
-    if (argc > 1 && (!strcmp(argv[1], "--check-config") || !strcmp(argv[1], "--version") ||
+    if (argc > 1 && (!strcmp(argv[1], "--check-config") || !strcmp(argv[1], "--list-profiles") || !strcmp(argv[1], "--version") ||
                      !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")))
         return app_run(argc, argv, &console_runtime, NULL, NULL);
 

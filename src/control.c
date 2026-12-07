@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include "managed-profiles.h"
 #include "status.h"
 
 enum {
@@ -10,10 +11,13 @@ enum {
     MENU_STATUS = 1,
     MENU_START,
     MENU_STOP,
-    MENU_EXIT
+    MENU_EXIT,
+    MENU_PROFILE_FIRST,
+    PROFILE_SWITCH_TIMER = 1
 };
 
 static UINT taskbar_created;
+static HANDLE profile_switch;
 
 static const char *service_state(DWORD state) {
     switch (state) {
@@ -222,6 +226,54 @@ static void show_status(HWND window) {
     MessageBoxA(window, text, "GoodbyeDPI status", MB_OK | (view.error ? MB_ICONWARNING : MB_ICONINFORMATION));
 }
 
+static void profile_error(HWND window, DWORD error) {
+    char text[160];
+    snprintf(text, sizeof(text), "Could not switch profiles (error %lu). Refresh the profile list or check the settings.",
+             (unsigned long)error);
+    MessageBoxA(window, text, "GoodbyeDPI", MB_OK | MB_ICONERROR);
+}
+
+static void switch_from_tray(HWND window, const struct managed_profiles *profiles, size_t index) {
+    struct control_status status;
+    read_status(&status);
+    if (status.error) {
+        profile_error(window, status.error);
+        return;
+    }
+    if (status.service.dwCurrentState != SERVICE_RUNNING && status.service.dwCurrentState != SERVICE_STOPPED) {
+        MessageBoxA(window, "Wait for the service to finish changing state before switching profiles.",
+                    "GoodbyeDPI", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const char *effect = status.service.dwCurrentState == SERVICE_RUNNING
+        ? "The service will restart briefly to apply the profile."
+        : "A stopped service stays stopped.";
+    char text[272];
+    snprintf(text, sizeof(text), "Current profile: %s\r\nNew profile: %s\r\n\r\n%s",
+             profiles->active, profiles->names[index], effect);
+    if (MessageBoxA(window, text, "Switch GoodbyeDPI profile", MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDOK)
+        return;
+    if (!SetTimer(window, PROFILE_SWITCH_TIMER, 250, NULL)) {
+        profile_error(window, ERROR_NO_SYSTEM_RESOURCES);
+        return;
+    }
+    DWORD result = managed_profile_launch(window, profiles, index, &profile_switch);
+    if (result) {
+        KillTimer(window, PROFILE_SWITCH_TIMER);
+        if (result != ERROR_CANCELLED)
+            profile_error(window, result);
+    }
+}
+
+static DWORD profile_switch_result(HANDLE process, DWORD timeout) {
+    DWORD wait = WaitForSingleObject(process, timeout), result;
+    if (wait == WAIT_TIMEOUT)
+        return WAIT_TIMEOUT;
+    if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process, &result))
+        result = GetLastError();
+    return result;
+}
+
 static void tray_menu(HWND window) {
     HMENU menu = CreatePopupMenu();
     if (!menu)
@@ -229,6 +281,19 @@ static void tray_menu(HWND window) {
     AppendMenuA(menu, MF_STRING, MENU_STATUS, "Status");
     AppendMenuA(menu, MF_STRING, MENU_START, "Start service");
     AppendMenuA(menu, MF_STRING, MENU_STOP, "Stop service");
+    struct managed_profiles profiles;
+    DWORD profile_status = profile_switch ? ERROR_BUSY : managed_profiles_read(&profiles);
+    HMENU choices = profile_status ? NULL : CreatePopupMenu();
+    if (choices) {
+        for (size_t i = 0; i < profiles.count; ++i) {
+            bool active = !strcmp(profiles.names[i], profiles.active);
+            AppendMenuA(choices, MF_STRING | (active ? MF_CHECKED | MF_GRAYED : 0), MENU_PROFILE_FIRST + i, profiles.names[i]);
+        }
+        if (!AppendMenuA(menu, MF_POPUP, (UINT_PTR)choices, "Profiles"))
+            DestroyMenu(choices);
+    } else {
+        AppendMenuA(menu, MF_STRING | MF_GRAYED, 0, profile_switch ? "Switching profile..." : "Profiles unavailable");
+    }
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, MENU_EXIT, "Exit tray");
     POINT point;
@@ -242,6 +307,10 @@ static void tray_menu(HWND window) {
         case MENU_START: control_from_tray(window, true, true); break;
         case MENU_STOP: control_from_tray(window, false, true); break;
         case MENU_EXIT: DestroyWindow(window); break;
+        default:
+            if (!profile_status && command >= MENU_PROFILE_FIRST && command - MENU_PROFILE_FIRST < profiles.count)
+                switch_from_tray(window, &profiles, command - MENU_PROFILE_FIRST);
+            break;
     }
 }
 
@@ -258,13 +327,59 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
                 case WM_CONTEXTMENU: tray_menu(window); break;
             }
             return 0;
+        case WM_TIMER:
+            if (wparam == PROFILE_SWITCH_TIMER && profile_switch &&
+                WaitForSingleObject(profile_switch, 0) != WAIT_TIMEOUT) {
+                DWORD result = profile_switch_result(profile_switch, 0);
+                CloseHandle(profile_switch);
+                profile_switch = NULL;
+                KillTimer(window, PROFILE_SWITCH_TIMER);
+                if (result)
+                    profile_error(window, result);
+            }
+            return 0;
         case WM_DESTROY:
+            if (profile_switch)
+                CloseHandle(profile_switch);
             set_icon(window, false);
             PostQuitMessage(0);
             return 0;
         default:
             return DefWindowProcA(window, message, wparam, lparam);
     }
+}
+
+static int profile_command(const char *target) {
+    struct managed_profiles profiles;
+    DWORD result = managed_profiles_read(&profiles);
+    if (result) {
+        fprintf(stderr, "Installed profiles are unavailable (Windows error %lu).\n", (unsigned long)result);
+        return (int)result;
+    }
+    if (!target) {
+        for (size_t i = 0; i < profiles.count; ++i)
+            printf("%s %s\n", !strcmp(profiles.names[i], profiles.active) ? "*" : " ", profiles.names[i]);
+        return 0;
+    }
+
+    size_t index = 0;
+    while (index < profiles.count && strcmp(profiles.names[index], target))
+        ++index;
+    if (index == profiles.count) {
+        fputs("Profile is not available in the active revision.\n", stderr);
+        return ERROR_NOT_FOUND;
+    }
+    if (!strcmp(target, profiles.active))
+        return 0;
+    HANDLE process;
+    result = managed_profile_launch(NULL, &profiles, index, &process);
+    if (!result) {
+        result = profile_switch_result(process, INFINITE);
+        CloseHandle(process);
+    }
+    if (result)
+        fprintf(stderr, "Could not switch profiles (error %lu).\n", (unsigned long)result);
+    return (int)result;
 }
 
 int main(int argc, char **argv) {
@@ -283,6 +398,8 @@ int main(int argc, char **argv) {
         return (int)view.error;
     }
     if (argc == 2) {
+        if (!strcmp(argv[1], "--list-profiles"))
+            return profile_command(NULL);
         if (!strcmp(argv[1], "--start") || !strcmp(argv[1], "--stop")) {
             DWORD result = control_service(!strcmp(argv[1], "--start"));
             if (result)
@@ -294,6 +411,8 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+    if (argc == 3 && !strcmp(argv[1], "--switch-profile"))
+        return profile_command(argv[2]);
     if (argc != 1)
         return ERROR_INVALID_PARAMETER;
 

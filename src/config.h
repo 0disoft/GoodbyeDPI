@@ -14,7 +14,8 @@ enum config_command {
     CONFIG_RUN,
     CONFIG_CHECK,
     CONFIG_HELP,
-    CONFIG_VERSION
+    CONFIG_VERSION,
+    CONFIG_LIST_PROFILES
 };
 
 enum error_code {
@@ -78,8 +79,7 @@ struct app_config {
     char profile[PROFILE_NAME_MAX + 1];
 };
 
-int config_parse(struct app_config *config, int argc, char *argv[]);
-int config_validate(struct app_config *config);
+int config_load(struct app_config *config, int argc, char *argv[]);
 void config_print(const struct app_config *config);
 void config_print_help(void);
 void config_release(struct app_config *config);

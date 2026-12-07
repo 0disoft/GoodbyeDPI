@@ -18,6 +18,8 @@ foreach ($name in 'before','after') {
         Set-Content -LiteralPath (Join-Path $directory 'profiles.ini') -Encoding ASCII
     "$name.example.test" | Set-Content -LiteralPath (Join-Path $directory 'hosts.txt') -Encoding ASCII
 }
+@('[profile alternate]','arg = -1','include = hosts.txt','[profile broken]','arg = --port=0') |
+    Add-Content -LiteralPath (Join-Path $after 'profiles.ini') -Encoding ASCII
 
 function Read-Service { Get-CimInstance -ClassName Win32_Service -Filter "Name = 'GoodbyeDPI'" }
 function Get-InstalledFile([string] $Leaf) {
@@ -58,21 +60,26 @@ function Test-StandardUser([string] $ExpectedProfile) {
         if ($LASTEXITCODE) { throw 'Could not prepare the standard-user test directory.' }
         $test = Join-Path $standard 'read.ps1'
         @'
-param([string] $Control,[string] $Config,[string] $Output)
+param([string] $Control,[string] $Config,[string] $Catalog,[string] $Output)
 $ErrorActionPreference = 'Stop'
 $read = Start-Process -FilePath $Control -ArgumentList '--status --json' -RedirectStandardOutput "$Output\status.json" -PassThru -Wait
 if ($read.ExitCode -ne 0) { exit 20 }
+$profiles = Start-Process -FilePath $Control -ArgumentList '--list-profiles' -RedirectStandardOutput "$Output\profiles.txt" -PassThru -Wait
+if ($profiles.ExitCode -ne 0) { exit 23 }
 $stop = Start-Process -FilePath $Control -ArgumentList '--stop' -RedirectStandardError "$Output\stop.txt" -PassThru -Wait
 if ($stop.ExitCode -ne 5) { exit 21 }
 try { $handle = [IO.File]::Open($Config, 'Open', 'Write'); $handle.Dispose(); exit 22 }
+catch [System.UnauthorizedAccessException] {}
+try { $handle = [IO.File]::Open($Catalog, 'Open', 'Write'); $handle.Dispose(); exit 24 }
 catch [System.UnauthorizedAccessException] {}
 exit 0
 '@ | Set-Content -LiteralPath $test -Encoding ASCII
         $app = Get-InstalledFile 'goodbyedpi-control.exe'
         $config = Get-InstalledFile 'settings\profiles.ini'
+        $catalog = Get-InstalledFile 'profiles.txt'
         $launch = New-Object Diagnostics.ProcessStartInfo
         $launch.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-        $launch.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Control "{1}" -Config "{2}" -Output "{3}"' -f $test,$app,$config,$standard
+        $launch.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Control "{1}" -Config "{2}" -Catalog "{3}" -Output "{4}"' -f $test,$app,$config,$catalog,$standard
         $launch.WorkingDirectory = $standard
         $launch.UseShellExecute = $false
         $launch.CreateNoWindow = $true
@@ -93,7 +100,10 @@ exit 0
         if ($status.diagnostics_source -ne 'v2' -or $status.engine.profile -ne $ExpectedProfile) {
             throw 'The standard user could not read engine diagnostics.'
         }
-        Write-Output 'Standard user could read status. Service stop and profile writes were denied.'
+        if ((Get-Content -LiteralPath (Join-Path $standard 'profiles.txt') -Raw).Trim() -cne "* $ExpectedProfile") {
+            throw 'The standard user could not list the active profile.'
+        }
+        Write-Output 'Standard user could read status and profiles. Service stop and profile writes were denied.'
     } finally {
         Remove-LocalUser -Name $account
     }
@@ -157,6 +167,42 @@ try {
     if ((Get-Content (Get-InstalledFile 'settings\hosts.txt') -Raw).Trim() -ne 'after.example.test') {
         throw 'The updated settings were not loaded.'
     }
+    $updatedImage = (Read-Service).PathName
+    $newHash = (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash
+    $profiles = (Invoke-Control '--list-profiles').TrimEnd() -split '\r?\n'
+    if (($profiles -join '|') -cne '* after|  alternate|  broken') { throw 'Unexpected installed profile list.' }
+    Invoke-Control '--switch-profile missing' 1168 | Out-Null
+    Invoke-Control '--switch-profile after' | Out-Null
+    $invalid = $false
+    try { & $manager SwitchProfile -Profile broken }
+    catch {
+        if ($_.Exception.Message -notmatch "(?s)failed --check-config.*Profile 'broken'.*:9") { throw }
+        $invalid = $true
+    }
+    if (!$invalid -or (Read-Service).PathName -ne $updatedImage -or (Read-Service).ProcessId -ne $live.service_pid) {
+        throw 'A rejected or same-profile switch changed the running installation.'
+    }
+    $oldRevision = '0' * 32
+    $stale = $false
+    try { & $manager SwitchProfile -Profile alternate -ExpectedRevision $oldRevision }
+    catch {
+        if ($_.Exception.Message -notmatch 'active revision changed') { throw }
+        $stale = $true
+    }
+    if (!$stale -or (Read-Service).PathName -ne $updatedImage) { throw 'A stale switch changed the service.' }
+    Invoke-Control '--switch-profile alternate' | Out-Null
+    $switched = Invoke-Control '--status --json' | ConvertFrom-Json
+    if ($switched.service_state -ne 'running' -or $switched.engine.profile -ne 'alternate' -or
+        $switched.engine.run_id -eq $live.engine.run_id -or (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash -ne $newHash -or
+        (Invoke-Control '--list-profiles') -notmatch '(?m)^\* alternate\r?$') {
+        throw 'The controller did not switch the running service with the installed binary.'
+    }
+    & $manager Rollback
+    $live = Invoke-Control '--status --json' | ConvertFrom-Json
+    if ($live.service_state -ne 'running' -or $live.engine.profile -ne 'after' -or (Read-Service).PathName -ne $updatedImage) {
+        throw 'Rollback did not restore the prior running profile.'
+    }
+    Write-Output 'Profile listing, rejected switches, running switch and rollback passed.'
     $tray = Start-Process -FilePath $control -PassThru
     try {
         Start-Sleep -Milliseconds 800
@@ -175,6 +221,15 @@ try {
         $last.engine.run_id -ne $live.engine.run_id -or $last.engine.phase -ne 'stopped') {
         throw 'The final snapshot does not identify the previous running instance.'
     }
+    & $manager SwitchProfile -Profile alternate
+    if ((Read-Service).State -ne 'Stopped' -or (Invoke-Control '--list-profiles') -notmatch '(?m)^\* alternate\r?$') {
+        throw 'Switching profiles started a stopped service or failed to update its selection.'
+    }
+    & $manager Rollback
+    if ((Read-Service).State -ne 'Stopped' -or (Read-Service).PathName -ne $updatedImage) {
+        throw 'Profile rollback did not restore the stopped service.'
+    }
+    Write-Output 'Profile switch and rollback preserved the stopped service.'
     & $manager Rollback
     if ((Read-Service).State -ne 'Stopped' -or (Read-Service).PathName -ne $oldImage -or
         (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash -ne $oldHash -or
