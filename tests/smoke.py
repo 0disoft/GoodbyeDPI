@@ -147,6 +147,10 @@ def main():
         trace=["state 2", "open 1", "open 2", "state 4", "recv-wait 2", "state 3", "shutdown 2",
                "recv-released 2", "close 2", "close 1", "state 1", "service-exit 0"])
     run(["-9", "--debug-exit"], trace=["open 1", "open 2", "close 2", "close 1"])
+    run(["-9", "--debug-exit"], scenario="quic-filter",
+        trace=["open 1", "quic-filter-cases 9", "open 2", "close 2", "close 1"])
+    run(["-9", "--keep-quic", "--debug-exit"], scenario="quic-filter",
+        trace=["open 1", "close 1"])
     run(["--dns-addr", "192.0.2.53", "--dnsv6-addr", "2001:db8::53"],
         expected=13, trace=["open 1", "dns-flush 0", "recv 1", "close 1"])
     run(["--dns-addr", "192.0.2.53"], scenario="dns-library", expected=13,

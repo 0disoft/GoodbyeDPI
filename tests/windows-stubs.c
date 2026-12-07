@@ -290,10 +290,75 @@ static BOOL capture_fixture(const unsigned char *data, UINT size, void *packet, 
     return TRUE;
 }
 
+static bool check_quic_drop_filter(const char *filter) {
+    enum { OUTBOUND, INBOUND, LOOPBACK, IMPOSTOR };
+    static const struct {
+        unsigned int payload_length;
+        unsigned int port;
+        uint8_t first_byte;
+        uint8_t version;
+        int direction;
+        bool ipv6;
+        bool dropped;
+    } cases[] = {
+        {1200, 443, 0xc0, 1, OUTBOUND, false, true},
+        {1200, 443, 0xc0, 1, OUTBOUND, true,  true},
+        {1199, 443, 0xc0, 1, OUTBOUND, false, false},
+        {1200,  53, 0xc0, 1, OUTBOUND, false, false},
+        {1200, 443, 0x40, 1, OUTBOUND, false, false},
+        {1200, 443, 0xc0, 2, OUTBOUND, false, false},
+        {1200, 443, 0xc0, 1, INBOUND,  false, false},
+        {1200, 443, 0xc0, 1, LOOPBACK, false, false},
+        {1200, 443, 0xc0, 1, IMPOSTOR, false, false},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        unsigned char packet[40 + 8 + 1200] = {0};
+        unsigned int ip_length = cases[i].ipv6 ? 40 : 20;
+        unsigned int udp_length = 8 + cases[i].payload_length;
+        unsigned int length = ip_length + udp_length;
+        if (cases[i].ipv6) {
+            memcpy(packet, ipv6, ip_length);
+            packet[4] = (unsigned char)(udp_length >> 8);
+            packet[5] = (unsigned char)udp_length;
+            packet[6] = 17;
+        } else {
+            memcpy(packet, ipv4, ip_length);
+            packet[2] = (unsigned char)(length >> 8);
+            packet[3] = (unsigned char)length;
+            packet[9] = 17;
+        }
+        unsigned char *udp = packet + ip_length;
+        udp[0] = 0xc0;
+        udp[2] = (unsigned char)(cases[i].port >> 8);
+        udp[3] = (unsigned char)cases[i].port;
+        udp[4] = (unsigned char)(udp_length >> 8);
+        udp[5] = (unsigned char)udp_length;
+        udp[8] = cases[i].first_byte;
+        udp[12] = cases[i].version;
+        const WINDIVERT_ADDRESS address = {
+            .Layer = WINDIVERT_LAYER_NETWORK,
+            .Outbound = cases[i].direction != INBOUND,
+            .Loopback = cases[i].direction == LOOPBACK,
+            .Impostor = cases[i].direction == IMPOSTOR,
+            .IPv6 = cases[i].ipv6,
+        };
+        if ((eval_filter(filter, packet, length, &address) != FALSE) != cases[i].dropped) {
+            trace("quic-filter-case-failed", (unsigned long)(i + 1));
+            return false;
+        }
+    }
+    trace("quic-filter-cases", sizeof(cases) / sizeof(*cases));
+    return true;
+}
+
 HANDLE stub_open(const char *filter, WINDIVERT_LAYER layer, INT16 priority, UINT64 flags) {
-    (void)layer;
-    (void)priority;
     trace("open", ++opens);
+    if (flags && !strcmp(scenario(), "quic-filter") &&
+        (layer != WINDIVERT_LAYER_NETWORK || priority != 0 || flags != WINDIVERT_FLAG_DROP ||
+         !check_quic_drop_filter(filter))) {
+        SetLastError(ERROR_INVALID_DATA);
+        return INVALID_HANDLE_VALUE;
+    }
     if (opens == 2 && (strstr(scenario(), "partial") || !strcmp(scenario(), "service-diagnostics"))) {
         SetLastError(ERROR_ACCESS_DENIED);
         return INVALID_HANDLE_VALUE;
