@@ -274,6 +274,60 @@ static unsigned int http_fragment_fixture(unsigned char packet[MAX_FIXTURE],
     return length;
 }
 
+enum tls_packet_part { TLS_PACKET_WHOLE, TLS_PACKET_FIRST, TLS_PACKET_LAST };
+enum { TLS_EMPTY_HELLO_LENGTH = 50, TLS_HOST_OFFSET = 61, TLS_FIXED_SPLIT = 7 };
+
+static void fixture_set_u16(unsigned char *field, unsigned int value) {
+    field[0] = (unsigned char)(value >> 8);
+    field[1] = (unsigned char)value;
+}
+
+static unsigned int tls_ipv6_fixture(unsigned char packet[MAX_FIXTURE], const char *hostname,
+                                     enum tls_packet_part part) {
+    unsigned char hello[96] = {
+        [0] = 22, [1] = 3, [2] = 3, [5] = 1, [9] = 3, [10] = 3,
+        [45] = 2, [46] = 0x13, [47] = 1, [48] = 1,
+    };
+    unsigned int length = TLS_EMPTY_HELLO_LENGTH;
+    if (hostname) {
+        unsigned int host_length = (unsigned int)strlen(hostname);
+        length = TLS_HOST_OFFSET + host_length;
+        fixture_set_u16(hello + 50, 9 + host_length);
+        fixture_set_u16(hello + 54, 5 + host_length);
+        fixture_set_u16(hello + 56, 3 + host_length);
+        fixture_set_u16(hello + 59, host_length);
+        memcpy(hello + TLS_HOST_OFFSET, hostname, host_length);
+    }
+    fixture_set_u16(hello + 3, length - 5);
+    fixture_set_u16(hello + 7, length - 9);
+
+    unsigned int offset = hostname ? TLS_HOST_OFFSET : TLS_FIXED_SPLIT;
+    unsigned int start = part == TLS_PACKET_LAST ? offset : 0;
+    unsigned int end = part == TLS_PACKET_FIRST ? offset : length;
+    unsigned int data_length = end - start;
+    unsigned int packet_length = sizeof(ipv6) + data_length;
+    memcpy(packet, ipv6, sizeof(ipv6));
+    fixture_set_u16(packet + 4, 20 + data_length);
+    packet[47] += (unsigned char)start; // Low byte of the TCP sequence.
+    memcpy(packet + sizeof(ipv6), hello + start, data_length);
+    if (part != TLS_PACKET_WHOLE) {
+        WINDIVERT_ADDRESS address = {.IPv6 = 1};
+        divert.calc_checksums(packet, packet_length, &address, 0);
+    }
+    return packet_length;
+}
+
+static const char *tls_fixture_hostname(unsigned int request) {
+    static const char *const hosts[] = {"Sub.Example.Test", "exempt.example.test", "otherexample.test", NULL};
+    return !strcmp(scenario(), "tls-ipv6-scope") ? hosts[request] : NULL;
+}
+
+static unsigned int tls_fixture_count(void) {
+    if (!strcmp(scenario(), "tls-ipv6-scope"))
+        return 4;
+    return !strcmp(scenario(), "tls-ipv6-no-sni") || !strcmp(scenario(), "tls-ipv6-allow-no-sni");
+}
+
 static bool is_dns_scenario(void) {
     return !strcmp(scenario(), "dns4") || !strcmp(scenario(), "dns6");
 }
@@ -413,6 +467,12 @@ BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
     address->Layer = WINDIVERT_LAYER_NETWORK;
     address->Outbound = 1;
     unsigned char fixture[MAX_FIXTURE];
+    if (reads <= tls_fixture_count()) {
+        address->IPv6 = 1;
+        fragments_sent = 0;
+        UINT size = tls_ipv6_fixture(fixture, tls_fixture_hostname(reads - 1), TLS_PACKET_WHOLE);
+        return capture_fixture(fixture, size, packet, capacity, length, address);
+    }
     if (reads <= 5 && is_dns_scenario()) {
         address->Outbound = reads <= 2;
         address->IPv6 = !strcmp(scenario(), "dns6");
@@ -457,7 +517,16 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
     bool outbound = true;
     unsigned int failed_fragment = failed_http_fragment();
     unsigned char fixture[MAX_FIXTURE];
-    if (is_dns_scenario()) {
+    if (reads <= tls_fixture_count()) {
+        v6 = true;
+        bool split = (reads == 1 && !strcmp(scenario(), "tls-ipv6-scope")) ||
+                     !strcmp(scenario(), "tls-ipv6-allow-no-sni");
+        enum tls_packet_part part = TLS_PACKET_WHOLE;
+        if (split)
+            part = fragments_sent++ == 0 ? TLS_PACKET_FIRST : TLS_PACKET_LAST;
+        size = tls_ipv6_fixture(fixture, tls_fixture_hostname(reads - 1), part);
+        expected = fixture;
+    } else if (is_dns_scenario()) {
         v6 = !strcmp(scenario(), "dns6");
         outbound = reads <= 2;
         size = dns_fixture(fixture, v6, reads - 1, true);

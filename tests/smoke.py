@@ -102,6 +102,15 @@ def main():
         run(["--config", str(profile), "--profile", "http"], scenario="scoped-http", expected=13,
             trace=["open 1", "recv 1", "send 86", "recv 2", "send 85", "recv 3", "send 83",
                    "recv 4", "send 101", "recv 5", "close 1"])
+        tls_options = ["-e", "7", "--native-frag", "--frag-by-sni", "--include-domains", str(domain_list)]
+        run([*tls_options, "--exclude-domains", str(exclusion), "--allow-no-sni"],
+            scenario="tls-ipv6-scope", expected=13,
+            trace=["open 1", "recv 1", "send 121", "send 76", "recv 2", "send 140",
+                   "recv 3", "send 138", "recv 4", "send 110", "recv 5", "close 1"])
+        run(tls_options, scenario="tls-ipv6-no-sni", expected=13,
+            trace=["open 1", "recv 1", "send 110", "recv 2", "close 1"])
+        run([*tls_options, "--allow-no-sni"], scenario="tls-ipv6-allow-no-sni", expected=13,
+            trace=["open 1", "recv 1", "send 67", "send 103", "recv 2", "close 1"])
         invalid_profiles = (
             "version = 2\n[profile default]\n",
             "version = 1\n[profile default]\n[profile default]\n",
