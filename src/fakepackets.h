@@ -1,11 +1,11 @@
 #ifndef GOODBYEDPI_FAKEPACKETS_H
 #define GOODBYEDPI_FAKEPACKETS_H
 
-#include "runtime.h"
+#include "packet.h"
 
 extern int fakes_count;
 extern int fakes_resend;
-int send_fake_http_request(struct runtime *runtime,
+int send_fake_http_request(const struct packet_sink *sink,
                                   const PWINDIVERT_ADDRESS addr,
                                   const char *pkt,
                                   const UINT packetLen,
@@ -14,7 +14,7 @@ int send_fake_http_request(struct runtime *runtime,
                                   const BYTE set_checksum,
                                   const BYTE set_seq
                                  );
-int send_fake_https_request(struct runtime *runtime,
+int send_fake_https_request(const struct packet_sink *sink,
                                    const PWINDIVERT_ADDRESS addr,
                                    const char *pkt,
                                    const UINT packetLen,

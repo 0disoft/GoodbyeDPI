@@ -44,6 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test protocol parsers and trackers
+        if: matrix.arch == 'x64'
+        run: make -C src core-test
+
       - name: Install the MinGW-w64 toolchain
         run: |
           sudo apt-get update

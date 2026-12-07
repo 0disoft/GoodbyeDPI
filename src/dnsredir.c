@@ -1,243 +1,78 @@
-/*
- * DNS UDP Connection Tracker for GoodbyeDPI
- *
- * This is a simple connection tracker for DNS UDP data.
- * It's not a proper one. The caveats as follows:
- *    * Uses only source IP address and port as a hash key;
- *    * One-shot only. Removes conntrack record as soon as gets the reply;
- *    * Does not properly parse DNS request and response, only checks some bytes;
- *
- * But anyway, it works fine for DNS.
- */
-
-#include <windows.h>
-#include <time.h>
-#include <stdio.h>
-#include "goodbyedpi.h"
 #include "dnsredir.h"
-#include "utils/uthash.h"
 
-/* key ('4' for IPv4 or '6' for IPv6 + srcip[16] + srcport[2]) */
-#define UDP_CONNRECORD_KEY_LEN 19
+enum { DNS_HEADER_SIZE = 12, DNS_NAME_MAX = 255, DNS_KEY_MAX = FLOW_KEY_SIZE + 2 + DNS_NAME_MAX + 4 };
+enum { DNS_LIFETIME_MS = 30000 };
 
-#define DNS_CLEANUP_INTERVAL_SEC 30
+struct dns_mapping {
+    struct endpoint original;
+    bool ambiguous;
+};
 
-/* HACK!
- * uthash uses strlen() for HASH_FIND_STR.
- * We have null bytes in our key, so we can't use strlen()
- * And since it's always UDP_CONNRECORD_KEY_LEN bytes long,
- * we don't need to use any string function to determine length.
- */
-#undef uthash_strlen
-#define uthash_strlen(s) UDP_CONNRECORD_KEY_LEN
+static size_t dns_key(uint8_t key[DNS_KEY_MAX], bool ipv6, const struct endpoint *client,
+                      const struct endpoint *resolver, const uint8_t *message, size_t length,
+                      bool reply) {
+    if (length < DNS_HEADER_SIZE || (message[2] & 0xf8) != (reply ? 0x80 : 0) ||
+        message[4] != 0 || message[5] != 1)
+        return 0;
 
-typedef struct udp_connrecord {
-    /* key ('4' for IPv4 or '6' for IPv6 + srcip[16] + srcport[2]) */
-    char key[UDP_CONNRECORD_KEY_LEN];
-    time_t time;         /* time when this record was added */
-    uint32_t dstip[4];
-    uint16_t dstport;
-    UT_hash_handle hh;   /* makes this structure hashable */
-} udp_connrecord_t;
-
-static time_t last_cleanup = 0;
-static udp_connrecord_t *conntrack = NULL;
-
-void flush_dns_cache(void) {
-    HMODULE dnsapi = LoadLibraryA("dnsapi.dll");
-    if (!dnsapi) {
-        fputs("Cannot load dnsapi.dll to flush the DNS cache.\n", stderr);
-        return;
-    }
-    typedef BOOL (WINAPI *flush_cache_fn)(void);
-    FARPROC procedure = GetProcAddress(dnsapi, "DnsFlushResolverCache");
-    // FARPROC is the generic function-pointer type returned by GetProcAddress.
-    flush_cache_fn flush = (flush_cache_fn)(void (*)(void))procedure;
-    if (!flush || !flush())
-        fputs("Cannot flush the DNS cache.\n", stderr);
-    FreeLibrary(dnsapi);
-}
-
-inline static void fill_key_data(char *key, const uint8_t is_ipv6, const uint32_t srcip[4],
-                          const uint16_t srcport)
-{
-    if (is_ipv6) {
-        *(uint8_t*)(key) = '6';
-        ipv6_copy_addr((uint32_t*)(key + sizeof(uint8_t)), srcip);
-    }
-    else {
-        *(uint8_t*)(key) = '4';
-        ipv4_copy_addr((uint32_t*)(key + sizeof(uint8_t)), srcip);
-    }
-
-    *(uint16_t*)(key + sizeof(uint8_t) + sizeof(uint32_t) * 4) = srcport;
-}
-
-inline static void fill_data_from_key(uint8_t *is_ipv6, uint32_t srcip[4], uint16_t *srcport,
-                                      const char *key)
-{
-    if (key[0] == '6') {
-        *is_ipv6 = 1;
-        ipv6_copy_addr(srcip, (uint32_t*)(key + sizeof(uint8_t)));
-    }
-    else {
-        *is_ipv6 = 0;
-        ipv4_copy_addr(srcip, (uint32_t*)(key + sizeof(uint8_t)));
-    }
-    *srcport = *(uint16_t*)(key + sizeof(uint8_t) + sizeof(uint32_t) * 4);
-}
-
-inline static void construct_key(const uint32_t srcip[4], const uint16_t srcport,
-                                 char *key, const uint8_t is_ipv6)
-{
-    debug("Construct key enter\n");
-    if (key) {
-        debug("Constructing key\n");
-        fill_key_data(key, is_ipv6, srcip, srcport);
-    }
-    debug("Construct key end\n");
-}
-
-inline static void deconstruct_key(const char *key, const udp_connrecord_t *connrecord,
-                                   conntrack_info_t *conn_info)
-{
-    debug("Deconstruct key enter\n");
-    if (key && conn_info) {
-        debug("Deconstructing key\n");
-        fill_data_from_key(&conn_info->is_ipv6, conn_info->srcip,
-                           &conn_info->srcport, key);
-
-        if (conn_info->is_ipv6)
-            ipv6_copy_addr(conn_info->dstip, connrecord->dstip);
-        else
-            ipv4_copy_addr(conn_info->dstip, connrecord->dstip);
-
-        conn_info->dstport = connrecord->dstport;
-    }
-    debug("Deconstruct key end\n");
-}
-
-static int check_get_udp_conntrack_key(const char *key, udp_connrecord_t **connrecord) {
-    udp_connrecord_t *tmp_connrecord = NULL;
-    if (!conntrack) return FALSE;
-
-    HASH_FIND_STR(conntrack, key, tmp_connrecord);
-    if (tmp_connrecord) {
-        if (connrecord)
-            *connrecord = tmp_connrecord;
-        debug("check_get_udp_conntrack_key found key\n");
-        return TRUE;
-    }
-    debug("check_get_udp_conntrack_key key not found\n");
-    return FALSE;
-}
-
-static int add_udp_conntrack(const uint32_t srcip[4], const uint16_t srcport,
-                             const uint32_t dstip[4], const uint16_t dstport,
-                             const uint8_t is_ipv6
-                            )
-{
-    if (!(srcip && srcport && dstip && dstport))
-        return FALSE;
-
-    udp_connrecord_t *tmp_connrecord = malloc(sizeof(udp_connrecord_t));
-    construct_key(srcip, srcport, tmp_connrecord->key, is_ipv6);
-
-    if (!check_get_udp_conntrack_key(tmp_connrecord->key, NULL)) {
-        tmp_connrecord->time = time(NULL);
-
-        if (is_ipv6) {
-            ipv6_copy_addr(tmp_connrecord->dstip, dstip);
-        }
-        else {
-            ipv4_copy_addr(tmp_connrecord->dstip, dstip);
-        }
-        tmp_connrecord->dstport = dstport;
-        HASH_ADD_STR(conntrack, key, tmp_connrecord);
-        debug("Added UDP conntrack\n");
-        return TRUE;
-    }
-    debug("Not added UDP conntrack\n");
-    free(tmp_connrecord);
-    return FALSE;
-}
-
-static void dns_cleanup() {
-    udp_connrecord_t *tmp_connrecord, *tmp_connrecord2 = NULL;
-
-    if (last_cleanup == 0) {
-        last_cleanup = time(NULL);
-        return;
-    }
-
-    if (difftime(time(NULL), last_cleanup) >= DNS_CLEANUP_INTERVAL_SEC) {
-        last_cleanup = time(NULL);
-
-        HASH_ITER(hh, conntrack, tmp_connrecord, tmp_connrecord2) {
-            if (difftime(last_cleanup, tmp_connrecord->time) >= DNS_CLEANUP_INTERVAL_SEC) {
-                HASH_DEL(conntrack, tmp_connrecord);
-                free(tmp_connrecord);
-            }
+    flow_key(key, ipv6, client, resolver);
+    memcpy(key + FLOW_KEY_SIZE, message, 2); // Transaction ID.
+    uint8_t *name = key + FLOW_KEY_SIZE + 2;
+    size_t cursor = DNS_HEADER_SIZE;
+    size_t written = 0;
+    for (;;) {
+        if (cursor == length || written == DNS_NAME_MAX)
+            return 0;
+        uint8_t label = message[cursor++];
+        name[written++] = label;
+        if (!label)
+            break;
+        // The first question is eligible only when its name is available in full.
+        if (label > 63 || label > length - cursor || label > DNS_NAME_MAX - written)
+            return 0;
+        for (uint8_t i = 0; i < label; ++i) {
+            uint8_t byte = message[cursor++];
+            name[written++] = byte >= 'A' && byte <= 'Z' ? (uint8_t)(byte + ('a' - 'A')) : byte;
         }
     }
+    if (length - cursor < 4)
+        return 0;
+    memcpy(name + written, message + cursor, 4); // QTYPE and QCLASS.
+    return FLOW_KEY_SIZE + 2 + written + 4;
 }
 
-int dns_is_dns_packet(const char *packet_data, const UINT packet_dataLen, const int outgoing) {
-    if (packet_dataLen < 16) return FALSE;
-
-    if (outgoing && (ntohs(*(const uint16_t*)(packet_data + 2)) & 0xFA00) == 0 &&
-        (ntohs(*(const uint32_t*)(packet_data + 6))) == 0) {
-        return TRUE;
-    }
-    else if (!outgoing &&
-        (ntohs(*(const uint16_t*)(packet_data + 2)) & 0xF800) == 0x8000) {
-        return TRUE;
-    }
-    return FALSE;
+bool dns_tracker_init(struct tracker *table, size_t capacity) {
+    return tracker_init(table, capacity, DNS_KEY_MAX, sizeof(struct dns_mapping));
 }
 
-int dns_handle_outgoing(const uint32_t srcip[4], const uint16_t srcport,
-                        const uint32_t dstip[4], const uint16_t dstport,
-                        const char *packet_data, const UINT packet_dataLen,
-                        const uint8_t is_ipv6)
-{
-    if (packet_dataLen < 16)
-        return FALSE;
+enum dns_route dns_track_query(struct tracker *table, bool ipv6, const struct endpoint *client,
+                               const struct endpoint *destination, const struct endpoint *resolver,
+                               const void *message, size_t length, uint64_t now) {
+    uint8_t key[DNS_KEY_MAX];
+    size_t size = dns_key(key, ipv6, client, resolver, message, length, false);
+    if (!size)
+        return DNS_FORWARD;
 
-    dns_cleanup();
-
-    if (dns_is_dns_packet(packet_data, packet_dataLen, 1)) {
-        /* Looks like DNS request */
-        debug("trying to add srcport = %hu, dstport = %hu\n", ntohs(srcport), ntohs(dstport));
-        return add_udp_conntrack(srcip, srcport, dstip, dstport, is_ipv6);
-    }
-    debug("____dns_handle_outgoing FALSE: srcport = %hu, dstport = %hu\n", ntohs(srcport), ntohs(dstport));
-    return FALSE;
+    struct dns_mapping mapping = {.original = *destination};
+    if (tracker_lookup(table, key, size, now, &mapping, false) &&
+        !endpoint_equal(&mapping.original, destination))
+        mapping.ambiguous = true;
+    if (!tracker_store(table, key, size, now, DNS_LIFETIME_MS, &mapping) || mapping.ambiguous)
+        return DNS_UNTRACKED;
+    return endpoint_equal(destination, resolver) ? DNS_FORWARD : DNS_REDIRECT;
 }
 
-int dns_handle_incoming(const uint32_t srcip[4], const uint16_t srcport,
-                        const char *packet_data, const UINT packet_dataLen,
-                        conntrack_info_t *conn_info, const uint8_t is_ipv6)
-{
-    char key[UDP_CONNRECORD_KEY_LEN];
-    udp_connrecord_t *tmp_connrecord = NULL;
-
-    if (packet_dataLen < 16 || !conn_info)
-        return FALSE;
-
-    dns_cleanup();
-
-    if (dns_is_dns_packet(packet_data, packet_dataLen, 0)) {
-        /* Looks like DNS response */
-        construct_key(srcip, srcport, key, is_ipv6);
-        if (check_get_udp_conntrack_key(key, &tmp_connrecord) && tmp_connrecord) {
-            /* Connection exists in conntrack, moving on */
-            deconstruct_key(key, tmp_connrecord, conn_info);
-            HASH_DEL(conntrack, tmp_connrecord);
-            free(tmp_connrecord);
-            return TRUE;
-        }
-    }
-    debug("____dns_handle_incoming FALSE: srcport = %hu\n", ntohs(srcport));
-    return FALSE;
+bool dns_track_reply(struct tracker *table, bool ipv6, const struct endpoint *client,
+                     const struct endpoint *sender, const struct endpoint *resolver,
+                     const void *message, size_t length, uint64_t now, struct endpoint *original) {
+    if (!endpoint_equal(sender, resolver))
+        return false;
+    uint8_t key[DNS_KEY_MAX];
+    size_t size = dns_key(key, ipv6, client, resolver, message, length, true);
+    struct dns_mapping mapping;
+    if (!size || !tracker_lookup(table, key, size, now, &mapping, false) || mapping.ambiguous)
+        return false;
+    tracker_lookup(table, key, size, now, &mapping, true);
+    *original = mapping.original;
+    return !endpoint_equal(original, resolver);
 }

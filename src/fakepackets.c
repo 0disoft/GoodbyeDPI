@@ -8,7 +8,7 @@
 #include <ws2tcpip.h>
 #include "windivert.h"
 #include "goodbyedpi.h"
-#include "runtime.h"
+#include "packet.h"
 #include "fakepackets.h"
 
 struct fake_t {
@@ -144,7 +144,7 @@ static const unsigned char fake_clienthello_part1[] = { // 523 bytes
 // JA3 Fullstring: 771,4865-4867-4866-49195-49199-52393-52392-49196-49200-49162-49161-49171-49172-156-157-47-53,0-23-65281-10-11-35-16-5-34-51-43-13-45-28-65037,29-23-24-25-256-257,0
 // JA3: b5001237acdf006056b409cc433726b0
 
-static int send_fake_data(struct runtime *runtime,
+static int send_fake_data(const struct packet_sink *sink,
                           const PWINDIVERT_ADDRESS addr,
                           const char *pkt,
                           const UINT packetLen,
@@ -233,13 +233,13 @@ static int send_fake_data(struct runtime *runtime,
     }
     //printf("Pseudo checksum: %d\n", addr_new.TCPChecksum);
 
-    runtime_send(runtime, packet_fake, packetLen_new, &addr_new);
+    sink->send(sink->context, packet_fake, packetLen_new, &addr_new);
     debug("Fake packet: OK");
 
     return 0;
 }
 
-static int send_fake_request(struct runtime *runtime,
+static int send_fake_request(const struct packet_sink *sink,
                                   const PWINDIVERT_ADDRESS addr,
                                   const char *pkt,
                                   const UINT packetLen,
@@ -251,19 +251,19 @@ static int send_fake_request(struct runtime *runtime,
                                   const struct fake_t *fake_data
                                  ) {
     if (set_ttl) {
-        send_fake_data(runtime, addr, pkt, packetLen,
+        send_fake_data(sink, addr, pkt, packetLen,
                           is_ipv6, is_https,
                           set_ttl, FALSE, FALSE,
                           fake_data);
     }
     if (set_checksum) {
-        send_fake_data(runtime, addr, pkt, packetLen,
+        send_fake_data(sink, addr, pkt, packetLen,
                           is_ipv6, is_https,
                           FALSE, set_checksum, FALSE,
                           fake_data);
     }
     if (set_seq) {
-        send_fake_data(runtime, addr, pkt, packetLen,
+        send_fake_data(sink, addr, pkt, packetLen,
                           is_ipv6, is_https,
                           FALSE, FALSE, set_seq,
                           fake_data);
@@ -271,7 +271,7 @@ static int send_fake_request(struct runtime *runtime,
     return 0;
 }
 
-int send_fake_http_request(struct runtime *runtime,
+int send_fake_http_request(const struct packet_sink *sink,
                                   const PWINDIVERT_ADDRESS addr,
                                   const char *pkt,
                                   const UINT packetLen,
@@ -283,7 +283,7 @@ int send_fake_http_request(struct runtime *runtime,
     int ret = 0;
     for (int i=0; i<fakes_count || i == 0; i++) {
         for (int j=0; j<fakes_resend; j++)
-            if (send_fake_request(runtime, addr, pkt, packetLen,
+            if (send_fake_request(sink, addr, pkt, packetLen,
                             is_ipv6, FALSE,
                             set_ttl, set_checksum, set_seq,
                             (i < fakes_count ? &fakes[i] : NULL)))
@@ -294,7 +294,7 @@ int send_fake_http_request(struct runtime *runtime,
     return ret;
 }
 
-int send_fake_https_request(struct runtime *runtime,
+int send_fake_https_request(const struct packet_sink *sink,
                                    const PWINDIVERT_ADDRESS addr,
                                    const char *pkt,
                                    const UINT packetLen,
@@ -306,7 +306,7 @@ int send_fake_https_request(struct runtime *runtime,
     int ret = 0;
     for (int i=0; i<fakes_count || i == 0; i++) {
         for (int j=0; j<fakes_resend; j++)
-            if (send_fake_request(runtime, addr, pkt, packetLen,
+            if (send_fake_request(sink, addr, pkt, packetLen,
                           is_ipv6, TRUE,
                           set_ttl, set_checksum, set_seq,
                           (i < fakes_count ? &fakes[i] : NULL)))

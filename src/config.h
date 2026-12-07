@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <winsock2.h>
 #include <in6addr.h>
+#include "blackwhitelist.h"
+#include "profile.h"
 
 enum config_command {
     CONFIG_RUN,
@@ -46,7 +48,6 @@ struct app_config {
     int do_dnsv6_redirect;
     int do_dns_verb;
     int do_tcp_verb;
-    int do_blacklist;
     int do_allow_no_sni;
     int do_fragment_by_sni;
     int do_fake_packet;
@@ -71,6 +72,8 @@ struct app_config {
     char *filter;
     char *passive_filter;
     enum config_command command;
+    struct domain_policy domains;
+    char profile[PROFILE_NAME_MAX + 1];
 };
 
 int config_parse(struct app_config *config, int argc, char *argv[]);

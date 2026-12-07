@@ -109,3 +109,18 @@ BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
     runtime->last_send_error = error;
     return FALSE;
 }
+
+void flush_dns_cache(void) {
+    HMODULE dnsapi = LoadLibraryA("dnsapi.dll");
+    if (!dnsapi) {
+        fputs("Cannot load dnsapi.dll to flush the DNS cache.\n", stderr);
+        return;
+    }
+    typedef BOOL (WINAPI *flush_cache_fn)(void);
+    FARPROC procedure = GetProcAddress(dnsapi, "DnsFlushResolverCache");
+    // FARPROC is the generic function-pointer type returned by GetProcAddress.
+    flush_cache_fn flush = (flush_cache_fn)(void (*)(void))procedure;
+    if (!flush || !flush())
+        fputs("Cannot flush the DNS cache.\n", stderr);
+    FreeLibrary(dnsapi);
+}

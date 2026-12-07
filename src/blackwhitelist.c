@@ -1,124 +1,202 @@
-/*
- * Blacklist for GoodbyeDPI HTTP DPI circumvention tricks
- *
- * This is a simple domain hash table.
- * Domain records are added from a text file, where every
- * domain is separated with a new line.
- */
-#include <windows.h>
 #include <stdio.h>
-#include <stdbool.h>
-#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include "blackwhitelist.h"
 #include "goodbyedpi.h"
-#include "utils/uthash.h"
-#include "utils/getline.h"
 
-typedef struct blackwhitelist_record {
-    char *host;
-    UT_hash_handle hh;   /* makes this structure hashable */
-} blackwhitelist_record_t;
+enum { MAX_DOMAINS = 65536, MAX_DOMAIN_LINE = 1024 };
 
-static blackwhitelist_record_t *blackwhitelist = NULL;
-
-static int check_get_hostname(const char *host) {
-    blackwhitelist_record_t *tmp_record = NULL;
-    if (!blackwhitelist) return FALSE;
-
-    HASH_FIND_STR(blackwhitelist, host, tmp_record);
-    if (tmp_record) {
-        debug("check_get_hostname found host\n");
-        return TRUE;
-    }
-    debug("check_get_hostname host not found\n");
-    return FALSE;
+static bool space(char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
 }
 
-static int add_hostname(const char *host) {
-    if (check_get_hostname(host))
-        return 0;
-
-    blackwhitelist_record_t *record = malloc(sizeof(*record));
-    char *name = strdup(host);
-    if (!record || !name) {
-        free(record);
-        free(name);
-        return -1;
+static bool normalize(struct text_span host, bool authority, char name[HOST_MAXLEN + 1]) {
+    if (!host.data || !host.length)
+        return false;
+    while (host.length && space(host.data[0])) {
+        ++host.data;
+        --host.length;
     }
+    while (host.length && space(host.data[host.length - 1]))
+        --host.length;
+    if (authority && host.length) {
+        const char *colon = memchr(host.data, ':', host.length);
+        if (colon) {
+            const char *end = host.data + host.length;
+            unsigned int port = 0;
+            if (colon + 1 == end || end - (colon + 1) > 5)
+                return false;
+            for (const char *digit = colon + 1; digit != end; ++digit) {
+                if (*digit < '0' || *digit > '9')
+                    return false;
+                port = port * 10 + (unsigned int)(*digit - '0');
+            }
+            if (port > 65535)
+                return false;
+            host.length = (size_t)(colon - host.data);
+        }
+    }
+    if (host.length && host.data[host.length - 1] == '.')
+        --host.length;
+    if (!host.length || host.length > HOST_MAXLEN)
+        return false;
 
-    record->host = name;
-    HASH_ADD_KEYPTR(hh, blackwhitelist, name, strlen(name), record);
-    return 1;
+    size_t label = 0;
+    for (size_t i = 0; i < host.length; ++i) {
+        char ch = host.data[i];
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch + ('a' - 'A'));
+        if (ch == '.') {
+            if (!label || name[i - 1] == '-')
+                return false;
+            label = 0;
+        } else {
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+                  (ch == '-' && label)))
+                return false;
+            if (++label > 63)
+                return false;
+        }
+        name[i] = ch;
+    }
+    if (!label || name[host.length - 1] == '-')
+        return false;
+    name[host.length] = '\0';
+    return true;
 }
 
-int blackwhitelist_load_list(const char *filename) {
-    FILE *fp = fopen(filename, "r");
-    if (!fp)
-        return FALSE;
+bool domain_hostname_valid(struct text_span host) {
+    char name[HOST_MAXLEN + 1];
+    return normalize(host, false, name);
+}
 
-    char *line = NULL;
-    size_t linelen = 0;
-    int cnt = 0;
-    bool failed = false;
+static bool add_name(struct domain_list *list, const char *name) {
+    if (list->count == MAX_DOMAINS)
+        return false;
+    if (list->count == list->capacity) {
+        size_t capacity = list->capacity ? list->capacity * 2 : 32;
+        char **names = realloc(list->names, capacity * sizeof(*names));
+        if (!names)
+            return false;
+        list->names = names;
+        list->capacity = capacity;
+    }
+    size_t length = strlen(name) + 1;
+    char *copy = malloc(length);
+    if (!copy)
+        return false;
+    memcpy(copy, name, length);
+    list->names[list->count++] = copy;
+    return true;
+}
+
+bool domain_list_load(struct domain_list *list, const char *filename) {
+    FILE *file = fopen(filename, "rb");
+    if (!file)
+        return false;
+    size_t initial = list->count, row = 0, length = 0;
+    char line[MAX_DOMAIN_LINE];
+    bool ok = true;
     for (;;) {
-        errno = 0;
-        if (getline(&line, &linelen, fp) < 0) {
-            failed = ferror(fp) || errno == ENOMEM;
+        int ch = fgetc(file);
+        if (ch == EOF && !length)
             break;
-        }
-        /* works with both \n and \r\n */
-        line[strcspn(line, "\r\n")] = '\0';
-        if (strlen(line) > HOST_MAXLEN) {
-            printf("WARNING: host %s exceeds maximum host length and has not been added\n",
-                line);
+        if (ch != '\n' && ch != EOF) {
+            if (!ch || length == sizeof(line)) {
+                fprintf(stderr, "Invalid domain list line at %s:%zu.\n", filename, row + 1);
+                ok = false;
+                break;
+            }
+            line[length++] = (char)ch;
             continue;
         }
-        if (strlen(line) < 2) {
-            printf("WARNING: host %s is less than 2 characters, skipping\n", line);
-            continue;
+        ++row;
+        size_t start = 0;
+        if (row == 1 && length >= 3 && !memcmp(line, "\xef\xbb\xbf", 3))
+            start = 3;
+        while (start < length && space(line[start]))
+            ++start;
+        if (start < length && line[start] != '#') {
+            char name[HOST_MAXLEN + 1];
+            if (!normalize((struct text_span){line + start, length - start}, false, name) ||
+                !add_name(list, name)) {
+                fprintf(stderr, "Invalid domain or list limit reached at %s:%zu.\n", filename, row);
+                ok = false;
+                break;
+            }
         }
-        int added = add_hostname(line);
-        if (added < 0) {
-            failed = true;
+        length = 0;
+        if (ch == EOF)
             break;
-        }
-        cnt += added;
     }
-    free(line);
-    fclose(fp);
-    if (failed || !blackwhitelist)
-        return FALSE;
-    printf("Loaded %d hosts from file %s\n", cnt, filename);
-    return TRUE;
+    ok = ok && !ferror(file) && list->count > initial;
+    fclose(file);
+    return ok;
 }
 
-void blackwhitelist_clear(void) {
-    blackwhitelist_record_t *record, *next;
-    HASH_ITER(hh, blackwhitelist, record, next) {
-        HASH_DEL(blackwhitelist, record);
-        free(record->host);
-        free(record);
+static int compare_names(const void *left, const void *right) {
+    const char *const *first = left;
+    const char *const *second = right;
+    return strcmp(*first, *second);
+}
+
+static void sort_list(struct domain_list *list) {
+    if (list->count < 2)
+        return;
+    qsort(list->names, list->count, sizeof(*list->names), compare_names);
+    size_t unique = 1;
+    for (size_t i = 1; i < list->count; ++i) {
+        if (!strcmp(list->names[unique - 1], list->names[i]))
+            free(list->names[i]);
+        else
+            list->names[unique++] = list->names[i];
+    }
+    list->count = unique;
+}
+
+void domain_policy_sort(struct domain_policy *policy) {
+    sort_list(&policy->include);
+    sort_list(&policy->exclude);
+}
+
+static void clear_list(struct domain_list *list) {
+    for (size_t i = 0; i < list->count; ++i)
+        free(list->names[i]);
+    free(list->names);
+    *list = (struct domain_list){0};
+}
+
+void domain_policy_clear(struct domain_policy *policy) {
+    clear_list(&policy->include);
+    clear_list(&policy->exclude);
+}
+
+bool domain_policy_active(const struct domain_policy *policy) {
+    return policy->include.count || policy->exclude.count;
+}
+
+static bool list_matches(const struct domain_list *list, const char *name) {
+    if (!list->count)
+        return false;
+    const char *suffix = name;
+    for (;;) {
+        if (bsearch(&suffix, list->names, list->count, sizeof(*list->names), compare_names))
+            return true;
+        const char *dot = strchr(suffix, '.');
+        if (!dot)
+            return false;
+        suffix = dot + 1;
     }
 }
 
-int blackwhitelist_check_hostname(const char *host_addr, size_t host_len) {
-    char current_host[HOST_MAXLEN + 1];
-    char *tokenized_host = NULL;
-
-    if (!host_addr || !host_len || host_len > HOST_MAXLEN)
-        return FALSE;
-    memcpy(current_host, host_addr, host_len);
-    current_host[host_len] = '\0';
-
-    if (check_get_hostname(current_host))
-            return TRUE;
-
-    tokenized_host = strchr(current_host, '.');
-    while (tokenized_host != NULL && tokenized_host < (current_host + HOST_MAXLEN)) {
-        if (check_get_hostname(tokenized_host + 1))
-            return TRUE;
-        tokenized_host = strchr(tokenized_host + 1, '.');
-    }
-
-    debug("____blackwhitelist_check_hostname FALSE: host %s\n", current_host);
-    return FALSE;
+bool domain_policy_matches(const struct domain_policy *policy, struct text_span host,
+                           bool http_authority, bool allow_unknown) {
+    if (!domain_policy_active(policy))
+        return true;
+    char name[HOST_MAXLEN + 1];
+    if (!normalize(host, http_authority, name))
+        return !policy->exclude.count && allow_unknown;
+    if (list_matches(&policy->exclude, name))
+        return false;
+    return !policy->include.count || list_matches(&policy->include, name);
 }

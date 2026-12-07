@@ -36,17 +36,27 @@ else
 	LDFLAGS += -Wl,--pic-executable,-e,_mainCRTStartup -m32
 endif
 
-.PHONY: default all test-exe clean
+.PHONY: default all test-exe core-test clean
 
 default: $(TARGET)
 all: default
 
 test-exe: goodbyedpi-test.exe
 
+HOST_CC ?= cc
+HOST_CFLAGS ?= -O2 -std=c17 -Wall -Wextra -Werror
+CORE_TEST_SOURCES = ../tests/core.c protocol.c dnsredir.c ttltrack.c tracker.c
+
+core-test: goodbyedpi-core-test
+	./goodbyedpi-core-test
+
 OBJECTS = $(patsubst %.c, %.o, $(wildcard *.c utils/*.c)) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
 TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o runtime.o service.o,$(OBJECTS)) \
                goodbyedpi-test.o runtime-test.o service-test.o windows-stubs.o
+
+goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
+	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
 
 %.o: %.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -76,4 +86,4 @@ $(TARGET): $(OBJECTS)
 
 clean:
 	-rm -f *.o utils/*.o
-	-rm -f $(TARGET) goodbyedpi-test.exe
+	-rm -f $(TARGET) goodbyedpi-test.exe goodbyedpi-core-test

@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,96 @@ static const unsigned char ipv6[] = {
     0xc0, 0, 1, 0xbb, 0, 0, 0, 1, 0, 0, 0, 1, 0x50, 0x10, 0x20, 0, 0, 0, 0, 0
 };
 
+enum { MAX_FIXTURE = 160 };
+
+static unsigned int dns_fixture(unsigned char packet[MAX_FIXTURE], bool v6,
+                                unsigned int index, bool sent) {
+    static const struct {
+        unsigned char id;
+        unsigned char original_address;
+        bool reply;
+    } packets[] = {
+        {1, 11, false}, {2, 12, false}, {3, 0, true}, {2, 12, true}, {1, 11, true},
+    };
+    bool reply = packets[index].reply;
+    bool mapped = packets[index].original_address != 0;
+    bool redirected = reply ? !sent || !mapped : sent;
+    unsigned char remote = redirected ? 53 : packets[index].original_address;
+    unsigned char dns[] = {0x12, packets[index].id, reply ? 0x81 : 0x01, reply ? 0x80 : 0,
+        0, 1, 0, 0, 0, 0, 0, 0, 1, 'a', 4, 't', 'e', 's', 't', 0, 0, 1, 0, 1};
+    unsigned int udp_length = 8 + sizeof(dns);
+    unsigned int ip_length = v6 ? 40 : 20;
+    unsigned int length = ip_length + udp_length;
+
+    memset(packet, 0, length);
+    if (v6) {
+        memcpy(packet, ipv6, ip_length);
+        packet[5] = (unsigned char)udp_length;
+        packet[6] = 17;
+        packet[23] = reply ? remote : 1;
+        packet[39] = reply ? 1 : remote;
+    } else {
+        memcpy(packet, ipv4, ip_length);
+        packet[3] = (unsigned char)length;
+        packet[9] = 17;
+        packet[15] = reply ? remote : 1;
+        packet[19] = reply ? 1 : remote;
+        memcpy(packet + 16, packet + 12, 3);
+    }
+    static const unsigned char client_port[] = {0xc0, 0};
+    static const unsigned char original_port[] = {0, 53};
+    static const unsigned char resolver_port[] = {0x14, 0xe9}; // 5353
+    const unsigned char *remote_port = redirected ? resolver_port : original_port;
+    unsigned char *udp = packet + ip_length;
+    memcpy(udp, reply ? remote_port : client_port, 2);
+    memcpy(udp + 2, reply ? client_port : remote_port, 2);
+    udp[5] = (unsigned char)udp_length;
+    memcpy(udp + 8, dns, sizeof(dns));
+    if (sent && mapped) {
+        WINDIVERT_ADDRESS address = {0};
+        WinDivertHelperCalcChecksums(packet, length, &address, 0);
+    }
+    return length;
+}
+
+static unsigned int http_fixture(unsigned char packet[MAX_FIXTURE], unsigned int index, bool sent) {
+    static const char *const requests[] = {
+        "GET / HTTP/1.1\r\nHost: Sub.Example.Test.:80\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: exempt.example.test\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: otherexample.test\r\n\r\n",
+        "POST / HTTP/1.1\r\nContent-Length: 22\r\n\r\nHost: sub.example.test",
+    };
+    const char *request = requests[index];
+    unsigned int length = sizeof(ipv4) + (unsigned int)strlen(request);
+    memcpy(packet, ipv4, sizeof(ipv4));
+    packet[3] = (unsigned char)length;
+    packet[22] = 0;
+    packet[23] = 80;
+    memcpy(packet + sizeof(ipv4), request, length - sizeof(ipv4));
+    if (sent && index == 0) {
+        memcpy(packet + sizeof(ipv4) + sizeof("GET / HTTP/1.1\r\n") - 1, "hoSt", 4);
+        WINDIVERT_ADDRESS address = {0};
+        WinDivertHelperCalcChecksums(packet, length, &address, 0);
+    }
+    return length;
+}
+
+static bool is_dns_scenario(void) {
+    return !strcmp(scenario(), "dns4") || !strcmp(scenario(), "dns6");
+}
+
+static BOOL capture_fixture(const unsigned char *data, UINT size, void *packet, UINT capacity,
+                            UINT *length, const WINDIVERT_ADDRESS *address) {
+    if (size > capacity || !WinDivertHelperEvalFilter(capture_filter, data, size, address)) {
+        trace("fixture-rejected", reads);
+        SetLastError(ERROR_INVALID_DATA);
+        return FALSE;
+    }
+    memcpy(packet, data, size);
+    *length = size;
+    return TRUE;
+}
+
 HANDLE stub_open(const char *filter, WINDIVERT_LAYER layer, INT16 priority, UINT64 flags) {
     (void)layer;
     (void)priority;
@@ -61,22 +152,25 @@ BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
     }
 
     trace("recv", ++reads);
+    memset(address, 0, sizeof(*address));
+    address->Layer = WINDIVERT_LAYER_NETWORK;
+    address->Outbound = 1;
+    unsigned char fixture[MAX_FIXTURE];
+    if (reads <= 5 && is_dns_scenario()) {
+        address->Outbound = reads <= 2;
+        address->IPv6 = !strcmp(scenario(), "dns6");
+        UINT size = dns_fixture(fixture, address->IPv6, reads - 1, false);
+        return capture_fixture(fixture, size, packet, capacity, length, address);
+    }
+    if (reads <= 4 && !strcmp(scenario(), "scoped-http")) {
+        UINT size = http_fixture(fixture, reads - 1, false);
+        return capture_fixture(fixture, size, packet, capacity, length, address);
+    }
     if (reads <= 2 && (!strcmp(scenario(), "packets") || !strcmp(scenario(), "send-error"))) {
         const unsigned char *data = reads == 1 ? ipv4 : ipv6;
         UINT size = reads == 1 ? sizeof(ipv4) : sizeof(ipv6);
-        memset(address, 0, sizeof(*address));
-        address->Layer = WINDIVERT_LAYER_NETWORK;
-        address->Outbound = 1;
         address->IPv6 = reads == 2;
-        if (size > capacity ||
-            !WinDivertHelperEvalFilter(capture_filter, data, size, address)) {
-            trace("fixture-rejected", reads);
-            SetLastError(ERROR_INVALID_DATA);
-            return FALSE;
-        }
-        memcpy(packet, data, size);
-        *length = size;
-        return TRUE;
+        return capture_fixture(data, size, packet, capacity, length, address);
     }
     SetLastError(ERROR_GEN_FAILURE);
     return FALSE;
@@ -87,7 +181,21 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
     (void)handle;
     const unsigned char *expected = reads == 1 ? ipv4 : ipv6;
     UINT size = reads == 1 ? sizeof(ipv4) : sizeof(ipv6);
-    if (length != size || memcmp(packet, expected, size) || address->IPv6 != (reads == 2)) {
+    bool v6 = reads == 2;
+    bool outbound = true;
+    unsigned char fixture[MAX_FIXTURE];
+    if (is_dns_scenario()) {
+        v6 = !strcmp(scenario(), "dns6");
+        outbound = reads <= 2;
+        size = dns_fixture(fixture, v6, reads - 1, true);
+        expected = fixture;
+    } else if (!strcmp(scenario(), "scoped-http")) {
+        v6 = false;
+        size = http_fixture(fixture, reads - 1, true);
+        expected = fixture;
+    }
+    if (length != size || memcmp(packet, expected, size) || address->IPv6 != v6 ||
+        address->Outbound != outbound) {
         trace("packet-changed", reads);
         SetLastError(ERROR_INVALID_DATA);
         return FALSE;

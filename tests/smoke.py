@@ -41,7 +41,7 @@ def main():
         assert summary and summary[0].splitlines() == case["summary"], (case["args"], text)
 
     text = run(["--version"])
-    assert text.strip() == "v0.3.0", text
+    assert text.strip() == "v0.4.0", text
     run(["--help"], output=["Usage:", "--check-config"])
     run(["--check-config", "--debug-exit", "-9"], output=["Configuration is valid."])
     run(
@@ -62,6 +62,43 @@ def main():
         run(["--check-config", "--blacklist", str(domain_list)], output=["Domain list: enabled"])
         run(["--check-config", "--blacklist", str(domain_list) + ".missing"], expected=7,
             errors=["Cannot load domain list"])
+        domain_list.write_bytes(b"\xef\xbb\xbf# domains\r\nExample.TEST.\r\nexample.test\r\n")
+        exclusion = Path(temporary) / "exceptions.txt"
+        exclusion.write_text("exempt.example.test\n", encoding="ascii")
+        profile = Path(temporary) / "profiles.ini"
+        profile.write_text(
+            "version = 1\n[profile default]\narg = -9\ninclude = example domains.txt\n"
+            "exclude = exceptions.txt\n[profile http]\narg = -r\ninclude = example domains.txt\n"
+            "exclude = exceptions.txt\n[profile empty]\n",
+            encoding="utf-8-sig",
+        )
+        run(["--check-config", "--config", str(profile)],
+            output=["Profile: default", "Block QUIC/HTTP3: 1", "Domains included: 1; excluded: 1"])
+        run(["--config", str(profile), "--keep-quic", "--check-config"],
+            output=["Profile: default", "Block QUIC/HTTP3: 0"])
+        run(["--check-config", f"--config={profile}", "--profile=empty"],
+            output=["Profile: empty", "Block QUIC/HTTP3: 0", "Domain list: disabled"])
+        run(["--check-config", "--config", str(profile), "--profile", "missing"], expected=11,
+            errors=["Profile 'missing' was not found"])
+        run(["--check-config", "--profile", "http"], expected=11,
+            errors=["--profile requires --config FILE"])
+        run(["--check-config", "--config", str(profile), "--include-domains", str(exclusion)],
+            output=["Domains included: 2; excluded: 1"])
+        run(["--config", str(profile), "--profile", "http"], scenario="scoped-http", expected=13,
+            trace=["open 1", "recv 1", "send 86", "recv 2", "send 85", "recv 3", "send 83",
+                   "recv 4", "send 101", "recv 5", "close 1"])
+        invalid_profiles = (
+            "version = 2\n[profile default]\n",
+            "version = 1\n[profile default]\n[profile default]\n",
+            "version = 1\n[profile default]\narg = --config=child.ini\n",
+        )
+        for invalid in invalid_profiles:
+            profile.write_text(invalid, encoding="ascii")
+            run(["--check-config", "--config", str(profile)], expected=11,
+                errors=["Invalid profile file"])
+        domain_list.write_text("valid.test\ninvalid..test\n", encoding="ascii")
+        run(["--check-config", "--exclude-domains", str(domain_list)], expected=7,
+            errors=["Invalid domain or list limit reached", ":2."])
 
     run(["--check-config", "--port", "1x"], expected=2, errors=["Port must"])
     run(["--check-config", "--port", "0"], expected=2, errors=["Port must"])
@@ -88,6 +125,13 @@ def main():
     run(["-9", "--debug-exit"], trace=["open 1", "open 2", "close 2", "close 1"])
     run(["--dns-addr", "192.0.2.53", "--dnsv6-addr", "2001:db8::53"],
         expected=13, trace=["open 1", "dns-flush 0", "recv 1", "close 1"])
+    for resolver, options, length in (
+        ("dns4", ["--dns-addr", "192.0.2.53", "--dns-port", "5353"], 52),
+        ("dns6", ["--dnsv6-addr", "2001:db8::35", "--dnsv6-port", "5353"], 72),
+    ):
+        packets = [entry for n in range(1, 6) for entry in (f"recv {n}", f"send {length}")]
+        run(options, scenario=resolver, expected=13,
+            trace=["open 1", "dns-flush 0", *packets, "recv 6", "close 1"])
     both_packets = ["open 1", "open 2", "recv 1", "send 40", "recv 2", "send 60",
                     "recv 3", "close 2", "close 1"]
     run(["-4"], scenario="packets", expected=13, trace=both_packets,

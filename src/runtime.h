@@ -25,6 +25,7 @@ BOOL runtime_recv(struct runtime *runtime, void *packet, UINT capacity, UINT *le
                   WINDIVERT_ADDRESS *address);
 BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
                   const WINDIVERT_ADDRESS *address);
+void flush_dns_cache(void);
 int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void *), void *context);
 
 #endif

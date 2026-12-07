@@ -1,27 +1,14 @@
-#ifndef _TTLTRACK_H
-#define _TTLTRACK_H
-#include <stdint.h>
-#include "dnsredir.h"
+#ifndef GOODBYEDPI_TTLTRACK_H
+#define GOODBYEDPI_TTLTRACK_H
 
-typedef struct tcp_conntrack_info {
-    uint8_t  is_ipv6;
-    uint8_t  ttl;
-    uint32_t srcip[4];
-    uint16_t srcport;
-    uint32_t dstip[4];
-    uint16_t dstport;
-} tcp_conntrack_info_t;
+#include "endpoints.h"
+#include "tracker.h"
 
-int tcp_handle_incoming(uint32_t srcip[4], uint32_t dstip[4],
-                        uint16_t srcport, uint16_t dstport,
-                        uint8_t is_ipv6, uint8_t ttl);
+bool tcp_tracker_init(struct tracker *table, size_t capacity);
+bool tcp_track_synack(struct tracker *table, bool ipv6, const struct endpoint *server,
+                      const struct endpoint *client, uint8_t ttl, uint64_t now);
+bool tcp_track_take(struct tracker *table, bool ipv6, const struct endpoint *client,
+                    const struct endpoint *server, uint64_t now, uint8_t *ttl);
+int tcp_get_auto_ttl(uint8_t ttl, uint8_t autottl1, uint8_t autottl2, uint8_t minhops, uint8_t maxttl);
 
-int tcp_handle_outgoing(uint32_t srcip[4], uint32_t dstip[4],
-                        uint16_t srcport, uint16_t dstport,
-                        tcp_conntrack_info_t *conn_info,
-                        uint8_t is_ipv6);
-
-int tcp_get_auto_ttl(const uint8_t ttl, const uint8_t autottl1,
-                     const uint8_t autottl2, const uint8_t minhops,
-                     const uint8_t maxttl);
 #endif

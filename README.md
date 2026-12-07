@@ -47,7 +47,12 @@ Usage: goodbyedpi.exe [OPTION...]
  --blacklist   <txtfile>  perform circumvention tricks only to host names and subdomains from
                           supplied text file (HTTP Host/TLS SNI).
                           This option can be supplied multiple times.
- --allow-no-sni           perform circumvention if TLS SNI can't be detected with --blacklist enabled.
+ --config FILE            load a local versioned profile file.
+ --profile NAME           choose a profile from that file (default: default).
+ --include-domains FILE   apply HTTP Host/TLS SNI handling to listed domains.
+ --exclude-domains FILE   skip listed domains before checking includes.
+ --keep-quic              disable the separate QUIC blocking rule.
+ --allow-no-sni           process TLS without a usable SNI if includes are set and excludes are empty.
  --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.
  --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.
                           DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).
@@ -101,6 +106,30 @@ Modern modesets (more stable, more compatible, faster):
 
  Note: combination of --wrong-seq and --wrong-chksum generates two different fake packets.
 ```
+## Local profiles
+
+A profile file starts with ``version = 1``. Each ``[profile NAME]`` section can contain one CLI argument per ``arg`` line and one path per ``include`` or ``exclude`` line. Use ``arg = --option=value`` or two ``arg`` lines for an option and its value. Spaces inside a path are accepted without quotes in the file. Relative include and exclude paths are resolved from the profile file's directory.
+
+```ini
+version = 1
+
+[profile default]
+arg = -8
+include = domains.txt
+exclude = exceptions.txt
+
+[profile legacy]
+arg = -4
+```
+
+Run ``goodbyedpi.exe --check-config --config profiles.ini --profile default`` to see the selected profile and effective settings. Start it with the same arguments omitting ``--check-config``. The profile is loaded at startup and its arguments are applied before CLI arguments. Repeatable settings such as domain files accumulate. Options that accept one value still reject duplicates, and flags such as ``--keep-quic`` follow argument order. An empty profile supplies no preset.
+
+Domain files contain one ASCII domain per line with optional blank lines and ``#`` comment lines. Both file types accept a UTF-8 BOM. Matching is case-insensitive, ignores a trailing dot and covers subdomains. An exclude match takes precedence. With excludes only, other identified hosts are eligible. For a scoped configuration without a usable HTTP Host or TLS SNI, the payload is forwarded as received. ``--allow-no-sni`` allows TLS without a usable SNI when no exclusions are configured. ``--blacklist`` remains an alias for an include file.
+
+Domain scope applies when the packet contains a readable HTTP Host or TLS ClientHello SNI. DNS redirection, passive filtering, QUIC and legacy TCP window tuning apply independently. TLS SNI parsing reads a ClientHello contained in one complete TLS record and does not reassemble TCP streams or TLS records.
+
+UDP DNS redirection tracks single-question requests by the client, configured resolver, transaction ID and full DNS question. Each tracker has 4,096 slots with at most eight entries per bucket. Entries expire after 30 seconds. Malformed or untrackable queries and unmatched replies pass through unchanged.
+
 ## How to check
 To check if your ISP's DPI could be circumvented, first make sure that your provider does not poison DNS answers by enabling "Secure DNS (DNS over HTTPS)" option in your browser.
 
@@ -151,7 +180,9 @@ And for x86_64:
 
 Run `python3 tools/release.py prepare .windivert` to fetch and validate the Windows driver distribution and its corresponding source. Build with the commands above using the extracted `.windivert/WinDivert-2.2.0-D` headers and libraries. Create the portable ZIP and SHA-256 file with `python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist`. Replace `x64` with `x86` for the 32-bit build.
 
-To run the regression suite, build `test-exe` using the same Make variables, copy the matching `WinDivert.dll` beside `goodbyedpi-test.exe`, and run `python tests/smoke.py src/goodbyedpi-test.exe` on Windows. The test executable replaces the driver I/O and service dispatcher with in-process stubs. In a disposable Windows VM with an elevated PowerShell, run `tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged driver and two service start/stop cycles.
+Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exercise the parsers and connection tracking without WinDivert.
+
+To run the Windows regression suite, build `test-exe` using the same Make variables, copy the matching `WinDivert.dll` beside `goodbyedpi-test.exe`, and run `python tests/smoke.py src/goodbyedpi-test.exe` on Windows. The test executable replaces the driver I/O and service dispatcher with in-process stubs. In a disposable Windows VM with an elevated PowerShell, run `tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged driver and two service start/stop cycles.
 
 # How to install as Windows Service
 

@@ -2,3 +2,4 @@
 *.exe
 .windivert/
 dist/
+src/goodbyedpi-core-test

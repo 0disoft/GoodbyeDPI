@@ -65,7 +65,12 @@
         "(tcp.SrcPort == 443 or tcp.SrcPort == 80) and tcp.Rst and " \
         DIVERT_NO_LOCALNETSv4_SRC
 
+enum { OPTION_INCLUDE = 256, OPTION_EXCLUDE, OPTION_KEEP_QUIC };
+
 static struct option long_options[] = {
+    {"include-domains", required_argument, 0, OPTION_INCLUDE},
+    {"exclude-domains", required_argument, 0, OPTION_EXCLUDE},
+    {"keep-quic", no_argument, 0, OPTION_KEEP_QUIC},
     {"port",        required_argument, 0,  'z' },
     {"dns-addr",    required_argument, 0,  'd' },
     {"dns-port",    required_argument, 0,  'g' },
@@ -210,8 +215,7 @@ static void apply_preset(struct app_config *config, int preset) {
         config->do_block_quic = 1;
 }
 
-int config_parse(struct app_config *config, int argc, char *argv[]) {
-    *config = (struct app_config){ .dnsv4_port = htons(53), .dnsv6_port = htons(53) };
+static int parse_options(struct app_config *config, int argc, char *argv[]) {
     config->filter = strdup(FILTER_STRING_TEMPLATE);
     config->passive_filter = strdup(FILTER_PASSIVE_STRING_TEMPLATE);
     if (!config->filter || !config->passive_filter)
@@ -358,12 +362,19 @@ int config_parse(struct app_config *config, int argc, char *argv[]) {
                 config->do_dns_verb = 1;
                 config->do_tcp_verb = 1;
                 break;
-            case 'b': // --blacklist
-                config->do_blacklist = 1;
-                if (!blackwhitelist_load_list(optarg)) {
+            case 'b': // Legacy spelling for --include-domains.
+            case OPTION_INCLUDE:
+            case OPTION_EXCLUDE: {
+                struct domain_list *list = opt == OPTION_EXCLUDE
+                    ? &config->domains.exclude : &config->domains.include;
+                if (!domain_list_load(list, optarg)) {
                     fprintf(stderr, "Cannot load domain list: %s\n", optarg);
                     return ERROR_BLACKLIST_LOAD;
                 }
+                break;
+            }
+            case OPTION_KEEP_QUIC:
+                config->do_block_quic = 0;
                 break;
             case ']': // --allow-no-sni
                 config->do_allow_no_sni = 1;
@@ -465,9 +476,21 @@ int config_parse(struct app_config *config, int argc, char *argv[]) {
         fprintf(stderr, "Unexpected argument: %s. See --help.\n", argv[optind]);
         return ERROR_DEFAULT;
     }
-    if (!has_setting)
+    if (!has_setting && !config->profile[0])
         apply_preset(config, '9');
     return 0;
+}
+
+int config_parse(struct app_config *config, int argc, char *argv[]) {
+    *config = (struct app_config){ .dnsv4_port = htons(53), .dnsv6_port = htons(53) };
+    struct profile_arguments options;
+    int result = ERROR_CONFIG;
+    if (profile_arguments_prepare(&options, argc, argv)) {
+        memcpy(config->profile, options.name, sizeof(config->profile));
+        result = parse_options(config, options.argc, options.argv);
+    }
+    profile_arguments_release(&options);
+    return result;
 }
 
 static int validate_filter(const char *name, const char *filter) {
@@ -483,6 +506,7 @@ static int validate_filter(const char *name, const char *filter) {
 }
 
 int config_validate(struct app_config *config) {
+    domain_policy_sort(&config->domains);
     if (!config->http_fragment_size)
         config->http_fragment_size = 2;
     if (!config->https_fragment_size)
@@ -582,7 +606,12 @@ void config_print(const struct app_config *config) {
         if (config->do_dnsv6_redirect &&
             inet_ntop(AF_INET6, &config->dnsv6_addr, address, sizeof(address)))
             printf("IPv6 DNS resolver: %s port %hu\n", address, ntohs(config->dnsv6_port));
-        printf("Domain list: %s\n", config->do_blacklist ? "enabled" : "disabled");
+        printf("Profile: %s\n", config->profile[0] ? config->profile : "(none)");
+        printf("Domain list: %s\n", domain_policy_active(&config->domains) ? "enabled" : "disabled");
+        printf("Domains included: %zu; excluded: %zu\n", config->domains.include.count,
+               config->domains.exclude.count);
+        puts("Domain lists apply to outbound HTTP and TLS hostname processing.");
+        puts("DNS redirection, passive filtering, QUIC and legacy TCP window tuning use independent scopes.");
         printf("Packet filter: %s\n", config->filter);
         if (config->do_passivedpi)
             printf("Passive filter: %s\n", config->passive_filter);
@@ -590,10 +619,15 @@ void config_print(const struct app_config *config) {
 }
 
 void config_print_help(void) {
-    puts("Usage: goodbyedpi.exe [OPTION...]\n"
+    fputs("Usage: goodbyedpi.exe [OPTION...]\n"
     " -h, --help                 show usage\n"
     " --version                  show the program version\n"
     " --check-config             validate and print settings without opening the driver\n"
+    " --config FILE             read named profiles from a local file\n"
+    " --profile NAME            select a profile (default: default)\n"
+    " --include-domains FILE    apply hostname-based changes to listed domains\n"
+    " --exclude-domains FILE    skip listed domains before checking includes\n"
+    " --keep-quic               disable the separate QUIC blocking rule\n"
     " -p          block passive DPI\n"
     " -q          block QUIC/HTTP3\n"
     " -r          replace Host with hoSt\n"
@@ -612,10 +646,10 @@ void config_print_help(void) {
     " --dnsv6-addr  <value>    redirect UDPv6 DNS requests to the supplied IPv6 address (experimental)\n"
     " --dnsv6-port  <value>    redirect UDPv6 DNS requests to the supplied port (53 by default)\n"
     " --dns-verb               print verbose DNS redirection messages\n"
-    " --blacklist   <txtfile>  perform circumvention tricks only to host names and subdomains from\n"
-    "                          supplied text file (HTTP Host/TLS SNI).\n"
-    "                          This option can be supplied multiple times.\n"
-    " --allow-no-sni           perform circumvention if TLS SNI can't be detected with --blacklist enabled.\n"
+    " --blacklist FILE         alias for --include-domains (repeatable)\n"
+    " --allow-no-sni           allow TLS without a usable SNI when no exclusions are configured.\n",
+          stdout);
+    puts(
     " --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.\n"
     " --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.\n"
     "                          DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).\n"
@@ -673,6 +707,6 @@ void config_print_help(void) {
 void config_release(struct app_config *config) {
     free(config->filter);
     free(config->passive_filter);
-    blackwhitelist_clear();
+    domain_policy_clear(&config->domains);
     fake_clear();
 }
