@@ -6,7 +6,6 @@
 #include <ws2tcpip.h>
 #include "config.h"
 #include "blackwhitelist.h"
-#include "fakepackets.h"
 
 enum { OPTION_INCLUDE = 256, OPTION_EXCLUDE, OPTION_KEEP_QUIC };
 
@@ -342,13 +341,13 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                     return ERROR_ATOUSI;
                 break;
             case 'u': // --fake-from-hex
-                if (fake_load_from_hex(optarg)) {
+                if (fake_load_from_hex(&config->fakes, optarg)) {
                     fputs("Invalid or unavailable custom HEX payload.\n", stderr);
                     return ERROR_CONFIG;
                 }
                 break;
             case '}': // --fake-with-sni
-                if (fake_load_from_sni(optarg)) {
+                if (fake_load_from_sni(&config->fakes, optarg)) {
                     fputs("Invalid domain or unavailable custom SNI payload.\n", stderr);
                     return ERROR_CONFIG;
                 }
@@ -357,7 +356,7 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                 uint8_t count;
                 if (!parse_u8(optarg, &count, "Fake generator parameter error!"))
                     return ERROR_AUTOB;
-                if (fake_load_random(count, 200)) {
+                if (fake_load_random(&config->fakes, count, 200)) {
                     fputs("Could not generate the requested payloads.\n", stderr);
                     return ERROR_CONFIG;
                 }
@@ -367,7 +366,7 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                 uint8_t count;
                 if (!parse_u8(optarg, &count, "Fake resend parameter error!"))
                     return ERROR_AUTOB;
-                fakes_resend = count;
+                config->fakes.resend = count;
                 if (count == 0)
                     puts("WARNING: fake-resend is 0, fake packet mode is disabled.");
                 else if (count > 100)
@@ -392,7 +391,10 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
 }
 
 int config_parse(struct app_config *config, int argc, char *argv[]) {
-    *config = (struct app_config){ .dnsv4_port = htons(53), .dnsv6_port = htons(53) };
+    *config = (struct app_config){
+        .dnsv4_port = htons(53), .dnsv6_port = htons(53),
+        .fakes = {.resend = FAKE_DEFAULT_RESEND}
+    };
     struct profile_arguments options;
     int result = ERROR_CONFIG;
     if (profile_arguments_prepare(&options, argc, argv)) {
@@ -478,8 +480,8 @@ void config_print(const struct app_config *config) {
                config->do_auto_ttl ? config->auto_ttl_max : 0, config->ttl_min_nhops,
            config->do_wrong_chksum,
            config->do_wrong_seq,
-           fakes_count,
-           fakes_resend,
+           config->fakes.count,
+           config->fakes.resend,
            config->max_payload_size
           );
 
@@ -592,5 +594,5 @@ void config_print_help(void) {
 void config_release(struct app_config *config) {
     capture_filters_release(&config->filters);
     domain_policy_clear(&config->domains);
-    fake_clear();
+    fake_clear(&config->fakes);
 }

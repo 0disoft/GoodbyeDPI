@@ -50,14 +50,9 @@ static void maybe_send_payload(struct packet_engine *engine, const struct packet
         }
     }
 
-    if (https)
-        send_fake_https_request(sink, &view->address, view->bytes, view->length,
-                               view->ipv6 != NULL, ttl, (BYTE)config->do_wrong_chksum,
-                               (BYTE)config->do_wrong_seq);
-    else
-        send_fake_http_request(sink, &view->address, view->bytes, view->length,
-                              view->ipv6 != NULL, ttl, (BYTE)config->do_wrong_chksum,
-                              (BYTE)config->do_wrong_seq);
+    send_fake_requests(&config->fakes, sink, &view->address, view->bytes, view->length,
+                       view->ipv6 != NULL, https, ttl, (BYTE)config->do_wrong_chksum,
+                       (BYTE)config->do_wrong_seq);
 }
 
 static bool is_passive_redirect(const char *data, size_t length) {

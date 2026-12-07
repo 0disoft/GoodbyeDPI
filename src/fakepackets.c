@@ -10,15 +10,6 @@
 #include "packet.h"
 #include "fakepackets.h"
 
-struct fake_t {
-    unsigned char *data;
-    size_t size;
-};
-
-static struct fake_t fakes[30];
-int fakes_count = 0;
-int fakes_resend = 1;
-
 static const unsigned char fake_http_request[] = "GET / HTTP/1.1\r\nHost: www.w3.org\r\n"
                                                  "User-Agent: curl/7.65.3\r\nAccept: */*\r\n"
                                                  "Accept-Encoding: deflate, gzip, br\r\n\r\n";
@@ -152,7 +143,7 @@ static int send_fake_data(const struct packet_sink *sink,
                           const BYTE set_ttl,
                           const BYTE set_checksum,
                           const BYTE set_seq,
-                          const struct fake_t *fake_data
+                          const struct fake_payload *fake_data
                          ) {
     char packet_fake[MAX_PACKET_SIZE];
     WINDIVERT_ADDRESS addr_new;
@@ -238,7 +229,7 @@ static int send_fake_data(const struct packet_sink *sink,
     return 0;
 }
 
-static int send_fake_request(const struct packet_sink *sink,
+static void send_fake_request(const struct packet_sink *sink,
                                   const PWINDIVERT_ADDRESS addr,
                                   const char *pkt,
                                   const UINT packetLen,
@@ -247,7 +238,7 @@ static int send_fake_request(const struct packet_sink *sink,
                                   const BYTE set_ttl,
                                   const BYTE set_checksum,
                                   const BYTE set_seq,
-                                  const struct fake_t *fake_data
+                                  const struct fake_payload *fake_data
                                  ) {
     if (set_ttl) {
         send_fake_data(sink, addr, pkt, packetLen,
@@ -267,72 +258,35 @@ static int send_fake_request(const struct packet_sink *sink,
                           FALSE, FALSE, set_seq,
                           fake_data);
     }
-    return 0;
 }
 
-int send_fake_http_request(const struct packet_sink *sink,
-                                  const PWINDIVERT_ADDRESS addr,
-                                  const char *pkt,
-                                  const UINT packetLen,
-                                  const BOOL is_ipv6,
-                                  const BYTE set_ttl,
-                                  const BYTE set_checksum,
-                                  const BYTE set_seq
-                                 ) {
-    int ret = 0;
-    for (int i=0; i<fakes_count || i == 0; i++) {
-        for (int j=0; j<fakes_resend; j++)
-            if (send_fake_request(sink, addr, pkt, packetLen,
-                            is_ipv6, FALSE,
-                            set_ttl, set_checksum, set_seq,
-                            (i < fakes_count ? &fakes[i] : NULL)))
-            {
-                ret++;
-            }
+void send_fake_requests(const struct fake_payloads *fakes, const struct packet_sink *sink,
+                        PWINDIVERT_ADDRESS address, const char *packet, UINT length,
+                        BOOL ipv6, BOOL https, BYTE ttl, BYTE checksum, BYTE seq) {
+    int count = fakes->count ? fakes->count : 1;
+    for (int i = 0; i < count; ++i) {
+        const struct fake_payload *payload = i < fakes->count ? &fakes->items[i] : NULL;
+        for (int j = 0; j < fakes->resend; ++j)
+            send_fake_request(sink, address, packet, length, ipv6, https, ttl, checksum, seq, payload);
     }
-    return ret;
 }
 
-int send_fake_https_request(const struct packet_sink *sink,
-                                   const PWINDIVERT_ADDRESS addr,
-                                   const char *pkt,
-                                   const UINT packetLen,
-                                   const BOOL is_ipv6,
-                                   const BYTE set_ttl,
-                                   const BYTE set_checksum,
-                                   const BYTE set_seq
-                                 ) {
-    int ret = 0;
-    for (int i=0; i<fakes_count || i == 0; i++) {
-        for (int j=0; j<fakes_resend; j++)
-            if (send_fake_request(sink, addr, pkt, packetLen,
-                          is_ipv6, TRUE,
-                          set_ttl, set_checksum, set_seq,
-                          (i < fakes_count ? &fakes[i] : NULL)))
-            {
-                ret++;
-            }
-    }
-    return ret;
-}
-
-static int fake_add(unsigned char *data, size_t size) {
-    if ((size_t)fakes_count >= sizeof(fakes) / sizeof(*fakes)) {
+static int fake_add(struct fake_payloads *fakes, unsigned char *data, size_t size) {
+    if ((size_t)fakes->count >= FAKE_PAYLOAD_LIMIT) {
         free(data);
         return 3;
     }
-    fakes[fakes_count++] = (struct fake_t){ .data = data, .size = size };
+    fakes->items[fakes->count++] = (struct fake_payload){ .data = data, .size = size };
     return 0;
 }
 
-void fake_clear(void) {
-    for (int i = 0; i < fakes_count; ++i)
-        free(fakes[i].data);
-    fakes_count = 0;
-    fakes_resend = 1;
+void fake_clear(struct fake_payloads *fakes) {
+    for (int i = 0; i < fakes->count; ++i)
+        free(fakes->items[i].data);
+    *fakes = (struct fake_payloads){.resend = FAKE_DEFAULT_RESEND};
 }
 
-int fake_load_from_hex(const char *data) {
+int fake_load_from_hex(struct fake_payloads *fakes, const char *data) {
     size_t len = strlen(data);
     if (len < 2 || len % 2 || len > (1420 * 2))
         return 1;
@@ -373,11 +327,11 @@ int fake_load_from_hex(const char *data) {
         finaldata[i/2] = finalchar;
     }
 
-    return fake_add(finaldata, len / 2);
+    return fake_add(fakes, finaldata, len / 2);
 }
 
-int fake_load_random(unsigned int count, unsigned int maxsize) {
-    if (!count || !maxsize || count > sizeof(fakes) / sizeof(*fakes) - (size_t)fakes_count)
+int fake_load_random(struct fake_payloads *fakes, unsigned int count, unsigned int maxsize) {
+    if (!count || !maxsize || count > FAKE_PAYLOAD_LIMIT - (size_t)fakes->count)
         return 1;
 
     unsigned int random = 0;
@@ -398,7 +352,7 @@ int fake_load_random(unsigned int count, unsigned int maxsize) {
             }
             data[j] = (unsigned char)(random % 0xFF);
         }
-        if (fake_add(data, len))
+        if (fake_add(fakes, data, len))
             return 2;
     }
     return 0;
@@ -409,7 +363,7 @@ void set_uint16be(unsigned char *buffer, int offset, int value) {
     buffer[offset + 1] = value & 0xFF;
 }
 
-int fake_load_from_sni(const char *domain_name) {
+int fake_load_from_sni(struct fake_payloads *fakes, const char *domain_name) {
     if (!domain_name)
         return 1;
     size_t length = strlen(domain_name);
@@ -451,5 +405,5 @@ int fake_load_from_sni(const char *domain_name) {
     set_uint16be(packet, part0_size + 7, name_size);
     memcpy(&packet[part0_size + sni_head_size], domain_name, length);
     // add packet to fakes
-    return fake_add(packet, packet_size);
+    return fake_add(fakes, packet, packet_size);
 }

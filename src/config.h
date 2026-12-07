@@ -7,6 +7,7 @@
 #include <in6addr.h>
 #include "blackwhitelist.h"
 #include "capture-filters.h"
+#include "fakepackets.h"
 #include "profile.h"
 
 enum config_command {
@@ -71,6 +72,7 @@ struct app_config {
     uint16_t dnsv6_port;
     bool debug_exit;
     struct capture_filters filters;
+    struct fake_payloads fakes;
     enum config_command command;
     struct domain_policy domains;
     char profile[PROFILE_NAME_MAX + 1];
