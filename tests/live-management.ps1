@@ -100,7 +100,9 @@ exit 0
 }
 
 if (Read-Service) { throw 'Use a fresh test VM.' }
-$oldHash = (Get-FileHash -LiteralPath (Join-Path $PreviousPackage 'goodbyedpi.exe')).Hash
+$previousEngine = Get-Item -LiteralPath (Join-Path $PreviousPackage 'goodbyedpi.exe')
+$oldHash = (Get-FileHash -LiteralPath $previousEngine.FullName).Hash
+$baselineStructured = [version]$previousEngine.VersionInfo.ProductVersion -ge [version]'0.7.0.0'
 foreach ($exe in 'goodbyedpi.exe','goodbyedpi-control.exe') {
     $version = (Get-Item -LiteralPath (Join-Path $CurrentPackage $exe)).VersionInfo
     if ($version.ProductVersion -ne $ExpectedFileVersion -or $version.FileVersion -ne $ExpectedFileVersion) {
@@ -112,9 +114,15 @@ try {
     if ((Read-Service).State -ne 'Running' -or (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash -ne $oldHash) {
         throw 'The baseline service did not start.'
     }
-    $legacy = Invoke-Control '--status --json' | ConvertFrom-Json
-    if ($legacy.service_state -ne 'running' -or $legacy.diagnostics_source -ne 'v1' -or
-        $legacy.diagnostics_scope -ne 'current' -or $legacy.engine -or $legacy.legacy_text -notmatch 'Profile: before') {
+    $baseline = Invoke-Control '--status --json' | ConvertFrom-Json
+    $expectedSource = if ($baselineStructured) { 'v2' } else { 'v1' }
+    $expectedProfile = if ($baselineStructured) {
+        $baseline.engine.profile -eq 'before' -and $baseline.engine.pid -eq $baseline.service_pid
+    } else {
+        !$baseline.engine -and $baseline.legacy_text -match 'Profile: before'
+    }
+    if ($baseline.service_state -ne 'running' -or $baseline.diagnostics_source -ne $expectedSource -or
+        $baseline.diagnostics_scope -ne 'current' -or !$expectedProfile) {
         throw 'The new controller could not read the previous release diagnostics.'
     }
     $oldImage = (Read-Service).PathName
