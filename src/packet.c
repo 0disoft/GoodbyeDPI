@@ -163,6 +163,7 @@ static void send_native_fragment(const struct packet_sink *sink, WINDIVERT_ADDRE
     }
 
     if (step == 0) {
+        ppTcpHdr->Fin = 0; // Only the fragment ending at the original sequence boundary carries FIN.
         if (packet_v4)
             ppIpHdr->Length = htons(
                 ntohs(ppIpHdr->Length) -

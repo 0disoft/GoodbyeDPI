@@ -9,6 +9,7 @@
 
 static unsigned int opens;
 static unsigned int reads;
+static unsigned int fragments_sent;
 static LPHANDLER_FUNCTION_EX service_control;
 static void *service_context;
 static const char *capture_filter;
@@ -123,6 +124,31 @@ static unsigned int http_fixture(unsigned char packet[MAX_FIXTURE], unsigned int
     return length;
 }
 
+enum { HTTP_SPLIT_SIZE = 8 };
+
+static bool is_fin_fragment_scenario(void) {
+    return strcmp(scenario(), "http-fin") == 0 || strcmp(scenario(), "http-fin-reverse") == 0;
+}
+
+static unsigned int http_fragment_fixture(unsigned char packet[MAX_FIXTURE],
+                                          unsigned int fragment_index, bool reverse) {
+    unsigned int length = http_fixture(packet, 0, false);
+    bool tail = fragment_index == (reverse ? 0u : 1u);
+    if (tail) {
+        memmove(packet + sizeof(ipv4), packet + sizeof(ipv4) + HTTP_SPLIT_SIZE,
+                length - sizeof(ipv4) - HTTP_SPLIT_SIZE);
+        length -= HTTP_SPLIT_SIZE;
+        packet[27] += HTTP_SPLIT_SIZE; // TCP sequence number in this fixture.
+        packet[33] |= 1; // FIN belongs at the end of the original payload.
+    } else {
+        length = sizeof(ipv4) + HTTP_SPLIT_SIZE;
+    }
+    packet[3] = (unsigned char)length;
+    WINDIVERT_ADDRESS address = {0};
+    WinDivertHelperCalcChecksums(packet, length, &address, 0);
+    return length;
+}
+
 static bool is_dns_scenario(void) {
     return !strcmp(scenario(), "dns4") || !strcmp(scenario(), "dns6");
 }
@@ -176,6 +202,11 @@ BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
         UINT size = http_fixture(fixture, reads - 1, false);
         return capture_fixture(fixture, size, packet, capacity, length, address);
     }
+    if (reads == 1 && is_fin_fragment_scenario()) {
+        UINT size = http_fixture(fixture, 0, false);
+        fixture[33] |= 1; // ACK and FIN with a final HTTP request.
+        return capture_fixture(fixture, size, packet, capacity, length, address);
+    }
     if (reads <= 2 && (!strcmp(scenario(), "packets") || !strcmp(scenario(), "send-error"))) {
         const unsigned char *data = reads == 1 ? ipv4 : ipv6;
         UINT size = reads == 1 ? sizeof(ipv4) : sizeof(ipv6);
@@ -202,6 +233,10 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
     } else if (!strcmp(scenario(), "scoped-http")) {
         v6 = false;
         size = http_fixture(fixture, reads - 1, true);
+        expected = fixture;
+    } else if (is_fin_fragment_scenario()) {
+        v6 = false;
+        size = http_fragment_fixture(fixture, fragments_sent++, !strcmp(scenario(), "http-fin-reverse"));
         expected = fixture;
     }
     if (length != size || memcmp(packet, expected, size) || address->IPv6 != v6 ||

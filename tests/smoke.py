@@ -145,6 +145,13 @@ def main():
     run(["-4"], scenario="send-error", expected=13, trace=both_packets,
         errors=["WinDivert send failed", "WinDivert send failures: 2"])
 
+    for mode, scenario, lengths in (
+        ("--native-frag", "http-fin", (48, 78)),
+        ("--reverse-frag", "http-fin-reverse", (78, 48)),
+    ):
+        run(["-f", "8", mode], scenario=scenario, expected=13,
+            trace=["open 1", "recv 1", *(f"send {length}" for length in lengths), "recv 2", "close 1"])
+
     print(f"{count} CLI, packet and lifecycle cases passed for {executable.name}.")
     if args.control:
         control = args.control.resolve(strict=True)
