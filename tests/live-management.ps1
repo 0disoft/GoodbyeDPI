@@ -35,13 +35,16 @@ function Invoke-Control([string] $Option, [int] $Expected = 0, [string] $Executa
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
     $launch.RedirectStandardOutput = $true
+    $launch.RedirectStandardError = $true
     $process = New-Object Diagnostics.Process
     $process.StartInfo = $launch
     try {
         if (!$process.Start()) { throw "Could not launch Control $Option." }
         $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit(45000)) { $process.Kill(); throw "Control $Option timed out." }
-        if ($process.ExitCode -ne $Expected) { throw "Control $Option exited $($process.ExitCode), expected $Expected." }
+        $detail = $errors.GetAwaiter().GetResult().Trim()
+        if ($process.ExitCode -ne $Expected) { throw "Control $Option exited $($process.ExitCode), expected $Expected. $detail" }
         $output.GetAwaiter().GetResult()
     } finally {
         $process.Dispose()
