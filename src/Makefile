@@ -36,18 +36,37 @@ else
 	LDFLAGS += -Wl,--pic-executable,-e,_mainCRTStartup -m32
 endif
 
-.PHONY: default all clean
+.PHONY: default all test-exe clean
 
 default: $(TARGET)
 all: default
 
+test-exe: goodbyedpi-test.exe
+
 OBJECTS = $(patsubst %.c, %.o, $(wildcard *.c utils/*.c)) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
+TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o runtime.o service.o,$(OBJECTS)) \
+               goodbyedpi-test.o runtime-test.o service-test.o windows-stubs.o
 
 %.o: %.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-goodbyedpi-rc.o:
+goodbyedpi-test.o: goodbyedpi.c $(HEADERS)
+	$(CC) $(CFLAGS) -Dflush_dns_cache=stub_flush_dns_cache -c $< -o $@
+
+runtime-test.o: runtime.c ../tests/windows-stubs.h $(HEADERS)
+	$(CC) $(CFLAGS) -include ../tests/windows-stubs.h -c $< -o $@
+
+service-test.o: service.c ../tests/windows-stubs.h $(HEADERS)
+	$(CC) $(CFLAGS) -include ../tests/windows-stubs.h -c $< -o $@
+
+windows-stubs.o: ../tests/windows-stubs.c ../tests/windows-stubs.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+goodbyedpi-test.exe: $(TEST_OBJECTS)
+	$(CC) $(TEST_OBJECTS) $(LDFLAGS) $(LIBS) -o $@
+
+goodbyedpi-rc.o: goodbyedpi-rc.rc goodbyedpi.exe.manifest icon.ico
 	$(CCWINDRES) goodbyedpi-rc.rc goodbyedpi-rc.o
 
 .PRECIOUS: $(TARGET) $(OBJECTS)
@@ -57,4 +76,4 @@ $(TARGET): $(OBJECTS)
 
 clean:
 	-rm -f *.o utils/*.o
-	-rm -f $(TARGET)
+	-rm -f $(TARGET) goodbyedpi-test.exe

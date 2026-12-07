@@ -7,12 +7,14 @@
  */
 #include <windows.h>
 #include <stdio.h>
+#include <stdbool.h>
+#include <errno.h>
 #include "goodbyedpi.h"
 #include "utils/uthash.h"
 #include "utils/getline.h"
 
 typedef struct blackwhitelist_record {
-    const char *host;
+    char *host;
     UT_hash_handle hh;   /* makes this structure hashable */
 } blackwhitelist_record_t;
 
@@ -32,37 +34,37 @@ static int check_get_hostname(const char *host) {
 }
 
 static int add_hostname(const char *host) {
-    if (!host)
-        return FALSE;
+    if (check_get_hostname(host))
+        return 0;
 
-    blackwhitelist_record_t *tmp_record = malloc(sizeof(blackwhitelist_record_t));
-    char *host_c = NULL;
-
-    if (!check_get_hostname(host)) {
-        host_c = strdup(host);
-        tmp_record->host = host_c;
-        HASH_ADD_KEYPTR(hh, blackwhitelist, tmp_record->host,
-                        strlen(tmp_record->host), tmp_record);
-        debug("Added host %s\n", host_c);
-        return TRUE;
+    blackwhitelist_record_t *record = malloc(sizeof(*record));
+    char *name = strdup(host);
+    if (!record || !name) {
+        free(record);
+        free(name);
+        return -1;
     }
-    debug("Not added host %s\n", host);
-    free(tmp_record);
-    if (host_c)
-        free(host_c);
-    return FALSE;
+
+    record->host = name;
+    HASH_ADD_KEYPTR(hh, blackwhitelist, name, strlen(name), record);
+    return 1;
 }
 
 int blackwhitelist_load_list(const char *filename) {
-    char *line = malloc(HOST_MAXLEN + 1);
-    size_t linelen = HOST_MAXLEN + 1;
-    int cnt = 0;
-    ssize_t read;
-
     FILE *fp = fopen(filename, "r");
-    if (!fp) return FALSE;
+    if (!fp)
+        return FALSE;
 
-    while ((read = getline(&line, &linelen, fp)) != -1) {
+    char *line = NULL;
+    size_t linelen = 0;
+    int cnt = 0;
+    bool failed = false;
+    for (;;) {
+        errno = 0;
+        if (getline(&line, &linelen, fp) < 0) {
+            failed = ferror(fp) || errno == ENOMEM;
+            break;
+        }
         /* works with both \n and \r\n */
         line[strcspn(line, "\r\n")] = '\0';
         if (strlen(line) > HOST_MAXLEN) {
@@ -74,25 +76,38 @@ int blackwhitelist_load_list(const char *filename) {
             printf("WARNING: host %s is less than 2 characters, skipping\n", line);
             continue;
         }
-        if (add_hostname(line))
-            cnt++;
+        int added = add_hostname(line);
+        if (added < 0) {
+            failed = true;
+            break;
+        }
+        cnt += added;
     }
     free(line);
-    if (!blackwhitelist) return FALSE;
-    printf("Loaded %d hosts from file %s\n", cnt, filename);
     fclose(fp);
+    if (failed || !blackwhitelist)
+        return FALSE;
+    printf("Loaded %d hosts from file %s\n", cnt, filename);
     return TRUE;
+}
+
+void blackwhitelist_clear(void) {
+    blackwhitelist_record_t *record, *next;
+    HASH_ITER(hh, blackwhitelist, record, next) {
+        HASH_DEL(blackwhitelist, record);
+        free(record->host);
+        free(record);
+    }
 }
 
 int blackwhitelist_check_hostname(const char *host_addr, size_t host_len) {
     char current_host[HOST_MAXLEN + 1];
     char *tokenized_host = NULL;
 
-    if (host_len > HOST_MAXLEN) return FALSE;
-    if (host_addr && host_len) {
-        memcpy(current_host, host_addr, host_len);
-        current_host[host_len] = '\0';
-    }
+    if (!host_addr || !host_len || host_len > HOST_MAXLEN)
+        return FALSE;
+    memcpy(current_host, host_addr, host_len);
+    current_host[host_len] = '\0';
 
     if (check_get_hostname(current_host))
             return TRUE;

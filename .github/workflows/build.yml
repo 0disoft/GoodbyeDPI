@@ -1,81 +1,104 @@
-name: Build GoodbyeDPI
+name: Build and verify GoodbyeDPI
 
 on:
   push:
     paths:
       - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'packaging/**'
+      - '.github/workflows/build.yml'
+      - 'README.md'
+      - 'LICENSE'
   pull_request:
     paths:
       - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'packaging/**'
+      - '.github/workflows/build.yml'
+      - 'README.md'
+      - 'LICENSE'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
-  WINDIVERT_URL: https://reqrypt.org/download/WinDivert-2.2.0-D.zip
-  WINDIVERT_NAME: WinDivert-2.2.0-D.zip
-  WINDIVERT_BASENAME: WinDivert-2.2.0-D
-  WINDIVERT_SHA256: 1d461cfdfa7ba88ebcfbb3603b71b703e9f72aba8aeff99a75ce293e6f89d2ba
+  MINGW_GCC_VERSION: 13.2.0-6ubuntu1+26.1
+  MINGW_BINUTILS_VERSION: 2.41.90.20240122-1ubuntu1+11.4
+  MINGW_HEADERS_VERSION: 11.0.1-3build1
+  WINDIVERT: .windivert/WinDivert-2.2.0-D
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64
+          - arch: x86
+            target: i686
     steps:
       - uses: actions/checkout@v4
 
-      - name: Declare short commit variable
-        id: vars
+      - name: Install the MinGW-w64 toolchain
         run: |
-          echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "gcc-mingw-w64-$TARGET-win32=$MINGW_GCC_VERSION" \
+            "binutils-mingw-w64-$TARGET=$MINGW_BINUTILS_VERSION" \
+            "mingw-w64-$TARGET-dev=$MINGW_HEADERS_VERSION"
+        env:
+          TARGET: ${{ matrix.target }}
 
-      - name: Install MinGW-w64
-        run: >
-          sudo rm /var/lib/man-db/auto-update &&
-          sudo DEBIAN_FRONTEND=noninteractive XZ_DEFAULTS="-T0" XZ_OPT="-T0" eatmydata
-          apt install -y --no-install-recommends gcc-mingw-w64
+      - name: Verify WinDivert dependencies
+        run: python3 tools/release.py prepare .windivert
 
-      - name: Download WinDivert from cache
-        id: windivert-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.WINDIVERT_NAME }}
-          key: ${{ env.WINDIVERT_SHA256 }}
-
-      - name: Download WinDivert from the website
-        if: steps.windivert-cache.outputs.cache-hit != 'true'
-        run: >
-          wget ${{ env.WINDIVERT_URL }} &&
-          (echo ${{ env.WINDIVERT_SHA256 }} ${{ env.WINDIVERT_NAME }} | sha256sum -c)
-
-      - name: Unpack WinDivert
-        run: unzip ${{ env.WINDIVERT_NAME }}
-
-      - name: Compile x86_64
-        run: >
-          cd src && make clean &&
-          make CPREFIX=x86_64-w64-mingw32- BIT64=1 WINDIVERTHEADERS=../${{ env.WINDIVERT_BASENAME }}/include WINDIVERTLIBS=../${{ env.WINDIVERT_BASENAME }}/x64 -j4
-
-      - name: Prepare x86_64 directory
+      - name: Build production and test executables
         run: |
-          mkdir goodbyedpi_x86_64_${{ steps.vars.outputs.sha_short }}
-          cp src/goodbyedpi.exe ${{ env.WINDIVERT_BASENAME }}/x64/*.{dll,sys} goodbyedpi_x86_64_${{ steps.vars.outputs.sha_short }}
+          build_options=()
+          if [[ "$ARCH" == x64 ]]; then
+            build_options+=(BIT64=1)
+          fi
+          make -C src -j4 default test-exe "CPREFIX=$TARGET-w64-mingw32-" \
+            "WINDIVERTHEADERS=$PWD/$WINDIVERT/include" "WINDIVERTLIBS=$PWD/$WINDIVERT/$ARCH" "${build_options[@]}"
+          mkdir smoke
+          cp src/goodbyedpi-test.exe "$WINDIVERT/$ARCH/WinDivert.dll" smoke/
+          python3 tools/release.py package .windivert src/goodbyedpi.exe "$ARCH" dist
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
 
-      - name: Upload output file x86_64
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: goodbyedpi_x86_64_${{ steps.vars.outputs.sha_short }}
-          path: goodbyedpi_x86_64_${{ steps.vars.outputs.sha_short }}
+          name: windows-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
 
-      - name: Compile i686
-        run: >
-          cd src && make clean &&
-          make CPREFIX=i686-w64-mingw32- WINDIVERTHEADERS=../${{ env.WINDIVERT_BASENAME }}/include WINDIVERTLIBS=../${{ env.WINDIVERT_BASENAME }}/x86 -j4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ matrix.arch }}
+          path: smoke/
+          if-no-files-found: error
+          retention-days: 5
 
-      - name: Prepare x86 directory
+  smoke:
+    runs-on: windows-2022
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: smoke-*
+          path: smoke
+      - name: Run the Windows regression suite
         run: |
-          mkdir goodbyedpi_x86_${{ steps.vars.outputs.sha_short }}
-          cp src/goodbyedpi.exe ${{ env.WINDIVERT_BASENAME }}/x86/*.{dll,sys} goodbyedpi_x86_${{ steps.vars.outputs.sha_short }}
-
-      - name: Upload output file x86
-        uses: actions/upload-artifact@v4
-        with:
-          name: goodbyedpi_x86_${{ steps.vars.outputs.sha_short }}
-          path: goodbyedpi_x86_${{ steps.vars.outputs.sha_short }}
+          python tests/smoke.py smoke/smoke-x64/goodbyedpi-test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/smoke.py smoke/smoke-x86/goodbyedpi-test.exe

@@ -1,0 +1,82 @@
+#ifndef GOODBYEDPI_CONFIG_H
+#define GOODBYEDPI_CONFIG_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <winsock2.h>
+#include <in6addr.h>
+
+enum config_command {
+    CONFIG_RUN,
+    CONFIG_CHECK,
+    CONFIG_HELP,
+    CONFIG_VERSION
+};
+
+enum error_code {
+    ERROR_DEFAULT = 1,
+    ERROR_PORT_BOUNDS,
+    ERROR_DNS_V4_ADDR,
+    ERROR_DNS_V6_ADDR,
+    ERROR_DNS_V4_PORT,
+    ERROR_DNS_V6_PORT,
+    ERROR_BLACKLIST_LOAD,
+    ERROR_AUTOTTL,
+    ERROR_ATOUSI,
+    ERROR_AUTOB,
+    ERROR_CONFIG,
+    ERROR_DRIVER_OPEN,
+    ERROR_DRIVER_RECV,
+    ERROR_SERVICE
+};
+
+struct app_config {
+    int do_passivedpi;
+    int do_block_quic;
+    int do_fragment_http;
+    int do_fragment_http_persistent;
+    int do_fragment_http_persistent_nowait;
+    int do_fragment_https;
+    int do_host;
+    int do_host_removespace;
+    int do_additional_space;
+    int do_http_allports;
+    int do_host_mixedcase;
+    int do_dnsv4_redirect;
+    int do_dnsv6_redirect;
+    int do_dns_verb;
+    int do_tcp_verb;
+    int do_blacklist;
+    int do_allow_no_sni;
+    int do_fragment_by_sni;
+    int do_fake_packet;
+    int do_auto_ttl;
+    int do_wrong_chksum;
+    int do_wrong_seq;
+    int do_native_frag;
+    int do_reverse_frag;
+    unsigned int http_fragment_size;
+    unsigned int https_fragment_size;
+    uint16_t max_payload_size;
+    uint8_t ttl_of_fake_packet;
+    uint8_t ttl_min_nhops;
+    uint8_t auto_ttl_1;
+    uint8_t auto_ttl_2;
+    uint8_t auto_ttl_max;
+    uint32_t dnsv4_addr;
+    struct in6_addr dnsv6_addr;
+    uint16_t dnsv4_port;
+    uint16_t dnsv6_port;
+    bool debug_exit;
+    char *filter;
+    char *passive_filter;
+    enum config_command command;
+};
+
+int config_parse(struct app_config *config, int argc, char *argv[]);
+int config_validate(struct app_config *config);
+void config_print(const struct app_config *config);
+void config_print_help(void);
+void config_release(struct app_config *config);
+
+#endif

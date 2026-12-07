@@ -11,15 +11,15 @@ It handles DPI connected using optical splitter or port mirroring (**Passive DPI
 
 # Quick start
 
-* **For Russia**: Download [latest version from Releases page](https://github.com/ValdikSS/GoodbyeDPI/releases), unpack the file and run **1_russia_blacklist_dnsredir.cmd** script.
-* For other countries: Download [latest version from Releases page](https://github.com/ValdikSS/GoodbyeDPI/releases), unpack the file and run **2_any_country_dnsredir.cmd**.
+1. Download the Windows ZIP for your architecture from the fork's [releases](https://github.com/0disoft/GoodbyeDPI/releases) or a verified build artifact.
+2. Extract the whole ZIP into one directory. Keep the WinDivert DLL and driver files next to the executable.
+3. Run `start.cmd` or run `goodbyedpi.exe` from an administrator terminal. With no options, the program uses preset `-9`. Press Ctrl+C to stop it.
 
-These scripts launch GoodbyeDPI in recommended mode with DNS resolver redirection to Yandex DNS on non-standard port (to prevent DNS poisoning).  
-If it works — congratulations! You can use it as-is or configure further.
+The fork uses the existing default preset and leaves DNS settings alone unless you specify a DNS redirection option.
 
 # How to use
 
-Download [latest version from Releases page](https://github.com/ValdikSS/GoodbyeDPI/releases) and run.
+Use `goodbyedpi.exe --version` to identify the build. Add `--check-config` before the options you intend to run. It reports the effective settings and filter and returns a nonzero exit code for invalid input. The check uses the bundled WinDivert DLL to validate the filter without opening the driver or flushing DNS. Windows may still request elevation because the executable also hosts the engine.
 
 ## Supported arguments
 To get relevant information about your version of the program, use the -h (--help) argument at startup.
@@ -111,7 +111,7 @@ Then run the `goodbyedpi.exe` executable without any options. If it works — co
 
 If your provider intercepts DNS requests, you may want to use `--dns-addr` option to a public DNS resolver running on non-standard port (such as Yandex DNS `77.88.8.8:1253`) or configure DNS over HTTPS/TLS using third-party applications.
 
-Check the .cmd scripts and modify it according to your preference and network conditions.
+Run `goodbyedpi.exe --check-config` with your options to review settings before starting the filter.
 
 # How does it work
 
@@ -145,13 +145,25 @@ To build x86 exe run:
 
 And for x86_64:
 
-`make CPREFIX=x86_64-w64-mingw32- BIT64=1 WINDIVERTHEADERS=/path/to/windivert/include WINDIVERTLIBS=/path/to/windivert/amd64`
+`make CPREFIX=x86_64-w64-mingw32- BIT64=1 WINDIVERTHEADERS=/path/to/windivert/include WINDIVERTLIBS=/path/to/windivert/x64`
+
+# Package and test
+
+Run `python3 tools/release.py prepare .windivert` to fetch and validate the Windows driver distribution and its corresponding source. Build with the commands above using the extracted `.windivert/WinDivert-2.2.0-D` headers and libraries. Create the portable ZIP and SHA-256 file with `python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist`. Replace `x64` with `x86` for the 32-bit build.
+
+To run the regression suite, build `test-exe` using the same Make variables, copy the matching `WinDivert.dll` beside `goodbyedpi-test.exe`, and run `python tests/smoke.py src/goodbyedpi-test.exe` on Windows. The test executable replaces the driver I/O and service dispatcher with in-process stubs. In a disposable Windows VM with an elevated PowerShell, run `tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged driver and two service start/stop cycles.
 
 # How to install as Windows Service
 
-Check examples in `service_install_russia_blacklist.cmd`, `service_install_russia_blacklist_dnsredir.cmd` and `service_remove.cmd` scripts.
+From an administrator Command Prompt, register the executable with an absolute path. Verify any options first using `--check-config`.
 
-Modify them according to your own needs.
+```batch
+sc.exe create GoodbyeDPI binPath= "\"C:\Tools\GoodbyeDPI\goodbyedpi.exe\" -9" start= demand
+sc.exe start GoodbyeDPI
+sc.exe query GoodbyeDPI
+```
+
+Use `sc.exe stop GoodbyeDPI` to stop the filter. After the status reads `STOPPED`, `sc.exe delete GoodbyeDPI` removes the service registration. A status of `RUNNING` means the filters opened successfully.
 
 # Known issues
 

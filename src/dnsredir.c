@@ -43,19 +43,18 @@ typedef struct udp_connrecord {
 static time_t last_cleanup = 0;
 static udp_connrecord_t *conntrack = NULL;
 
-void flush_dns_cache() {
-    INT_PTR WINAPI (*DnsFlushResolverCache)();
-
-    HMODULE dnsapi = LoadLibrary("dnsapi.dll");
-    if (dnsapi == NULL)
-    {
-        printf("Can't load dnsapi.dll to flush DNS cache!\n");
-        exit(EXIT_FAILURE);
+void flush_dns_cache(void) {
+    HMODULE dnsapi = LoadLibraryA("dnsapi.dll");
+    if (!dnsapi) {
+        fputs("Cannot load dnsapi.dll to flush the DNS cache.\n", stderr);
+        return;
     }
-
-    DnsFlushResolverCache = GetProcAddress(dnsapi, "DnsFlushResolverCache");
-    if (DnsFlushResolverCache == NULL || !DnsFlushResolverCache())
-        printf("Can't flush DNS cache!");
+    typedef BOOL (WINAPI *flush_cache_fn)(void);
+    FARPROC procedure = GetProcAddress(dnsapi, "DnsFlushResolverCache");
+    // FARPROC is the generic function-pointer type returned by GetProcAddress.
+    flush_cache_fn flush = (flush_cache_fn)(void (*)(void))procedure;
+    if (!flush || !flush())
+        fputs("Cannot flush the DNS cache.\n", stderr);
     FreeLibrary(dnsapi);
 }
 

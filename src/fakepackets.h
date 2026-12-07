@@ -1,6 +1,11 @@
+#ifndef GOODBYEDPI_FAKEPACKETS_H
+#define GOODBYEDPI_FAKEPACKETS_H
+
+#include "runtime.h"
+
 extern int fakes_count;
 extern int fakes_resend;
-int send_fake_http_request(const HANDLE w_filter,
+int send_fake_http_request(struct runtime *runtime,
                                   const PWINDIVERT_ADDRESS addr,
                                   const char *pkt,
                                   const UINT packetLen,
@@ -9,7 +14,7 @@ int send_fake_http_request(const HANDLE w_filter,
                                   const BYTE set_checksum,
                                   const BYTE set_seq
                                  );
-int send_fake_https_request(const HANDLE w_filter,
+int send_fake_https_request(struct runtime *runtime,
                                    const PWINDIVERT_ADDRESS addr,
                                    const char *pkt,
                                    const UINT packetLen,
@@ -21,3 +26,6 @@ int send_fake_https_request(const HANDLE w_filter,
 int fake_load_from_hex(const char *data);
 int fake_load_from_sni(const char *domain_name);
 int fake_load_random(unsigned int count, unsigned int maxsize);
+void fake_clear(void);
+
+#endif

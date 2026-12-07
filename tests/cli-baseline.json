@@ -1,0 +1,461 @@
+{
+  "source_commit": "7650002",
+  "cases": [
+    {
+      "args": [],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 1",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 1",
+        "Fragments sending in reverse: 1",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: fixed (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 1",
+        "Fake requests, wrong SEQ/ACK: 1",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 1200"
+      ]
+    },
+    {
+      "args": [
+        "-1"
+      ],
+      "summary": [
+        "Block passive: 1",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 1",
+        "Host no space: 1",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    },
+    {
+      "args": [
+        "-2"
+      ],
+      "summary": [
+        "Block passive: 1",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 40",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 1",
+        "Host no space: 1",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    },
+    {
+      "args": [
+        "-3"
+      ],
+      "summary": [
+        "Block passive: 1",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 0",
+        "Fragment persistent HTTP: 0",
+        "Fragment HTTPS: 40",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 1",
+        "Host no space: 1",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 0",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    },
+    {
+      "args": [
+        "-4"
+      ],
+      "summary": [
+        "Block passive: 1",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 0",
+        "Fragment persistent HTTP: 0",
+        "Fragment HTTPS: 0",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 1",
+        "Host no space: 1",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 0",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    },
+    {
+      "args": [
+        "-5"
+      ],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 1",
+        "Fragments sending in reverse: 1",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: auto (fixed: 0, auto: 1-4-10, min distance: 3)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 1200"
+      ]
+    },
+    {
+      "args": [
+        "-6"
+      ],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 1",
+        "Fragments sending in reverse: 1",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: fixed (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 1",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 1200"
+      ]
+    },
+    {
+      "args": [
+        "-7"
+      ],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 1",
+        "Fragments sending in reverse: 1",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: fixed (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 1",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 1200"
+      ]
+    },
+    {
+      "args": [
+        "-8"
+      ],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 1",
+        "Fragments sending in reverse: 1",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: fixed (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 1",
+        "Fake requests, wrong SEQ/ACK: 1",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 1200"
+      ]
+    },
+    {
+      "args": [
+        "-9"
+      ],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 1",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 1",
+        "Fragments sending in reverse: 1",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: fixed (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 1",
+        "Fake requests, wrong SEQ/ACK: 1",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 1200"
+      ]
+    },
+    {
+      "args": [
+        "-e",
+        "80",
+        "-3"
+      ],
+      "summary": [
+        "Block passive: 1",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 0",
+        "Fragment persistent HTTP: 0",
+        "Fragment HTTPS: 40",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 1",
+        "Host no space: 1",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 0",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    },
+    {
+      "args": [
+        "-3",
+        "-e",
+        "80"
+      ],
+      "summary": [
+        "Block passive: 1",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 0",
+        "Fragment persistent HTTP: 0",
+        "Fragment HTTPS: 80",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 1",
+        "Host no space: 1",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 0",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    },
+    {
+      "args": [
+        "-5",
+        "--set-ttl",
+        "20"
+      ],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 1",
+        "Fragments sending in reverse: 1",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: fixed (fixed: 20, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 1200"
+      ]
+    },
+    {
+      "args": [
+        "-1",
+        "-4"
+      ],
+      "summary": [
+        "Block passive: 1",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 2",
+        "Fragment persistent HTTP: 2",
+        "Fragment HTTPS: 2",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 1",
+        "Host no space: 1",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 1",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    },
+    {
+      "args": [
+        "--port",
+        "8443"
+      ],
+      "summary": [
+        "Block passive: 0",
+        "Block QUIC/HTTP3: 0",
+        "Fragment HTTP: 0",
+        "Fragment persistent HTTP: 0",
+        "Fragment HTTPS: 0",
+        "Fragment by SNI: 0",
+        "Native fragmentation (splitting): 0",
+        "Fragments sending in reverse: 0",
+        "hoSt: 0",
+        "Host no space: 0",
+        "Additional space: 0",
+        "Mix Host: 0",
+        "HTTP AllPorts: 0",
+        "HTTP Persistent Nowait: 0",
+        "DNS redirect: 0",
+        "DNSv6 redirect: 0",
+        "Allow missing SNI: 0",
+        "Fake requests, TTL: disabled (fixed: 0, auto: 0-0-0, min distance: 0)",
+        "Fake requests, wrong checksum: 0",
+        "Fake requests, wrong SEQ/ACK: 0",
+        "Fake requests, custom payloads: 0",
+        "Fake requests, resend: 1",
+        "Max payload size: 0"
+      ]
+    }
+  ]
+}

@@ -1,96 +1,108 @@
-#include <windows.h>
 #include <stdio.h>
-#include "goodbyedpi.h"
+#include "config.h"
+#include "runtime.h"
 #include "service.h"
 
 #define SERVICE_NAME "GoodbyeDPI"
+#define SERVICE_WAIT_MS 10000
 
-static SERVICE_STATUS ServiceStatus;
-static SERVICE_STATUS_HANDLE hStatus;
-static int service_argc = 0;
-static char **service_argv = NULL;
+struct service_context {
+    int argc;
+    char **argv;
+    int result;
+    struct runtime runtime;
+    SRWLOCK lock;
+    SERVICE_STATUS_HANDLE handle;
+    DWORD state;
+};
 
-int service_register(int argc, char *argv[])
-{
-    int i, ret;
-    SERVICE_TABLE_ENTRY ServiceTable[] = {
-        {SERVICE_NAME, (LPSERVICE_MAIN_FUNCTION)service_main},
-        {NULL, NULL}
+// The service callbacks can still be unwinding after reporting SERVICE_STOPPED.
+static struct service_context process_service;
+
+static void report_status(struct service_context *service, DWORD state, int result) {
+    SERVICE_STATUS status = {
+        .dwServiceType = SERVICE_WIN32_OWN_PROCESS,
+        .dwCurrentState = state,
+        .dwControlsAccepted = state == SERVICE_RUNNING
+            ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0,
+        .dwWin32ExitCode = result ? ERROR_SERVICE_SPECIFIC_ERROR : NO_ERROR,
+        .dwServiceSpecificExitCode = (DWORD)result,
+        .dwCheckPoint = state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING ? 1 : 0,
+        .dwWaitHint = state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING
+            ? SERVICE_WAIT_MS : 0
     };
-    /*
-     * Save argc & argv as service_main is called with different
-     * arguments, which are passed from "start" command, not
-     * from the program command line.
-     * We don't need this behaviour.
-     *
-     * Note that if StartServiceCtrlDispatcher() succeedes
-     * it does not return until the service is stopped,
-     * so we should copy all arguments first and then
-     * handle the failure.
-     */
-    if (!service_argc && !service_argv) {
-        service_argc = argc;
-        service_argv = calloc((size_t)(argc + 1), sizeof(void*));
-        for (i = 0; i < argc; i++) {
-            service_argv[i] = strdup(argv[i]);
-        }
-    }
-
-    ret = StartServiceCtrlDispatcher(ServiceTable);
-
-    if (service_argc && service_argv) {
-        for (i = 0; i < service_argc; i++) {
-            free(service_argv[i]);
-        }
-        free(service_argv);
-    }
-
-    return ret;
+    service->state = state;
+    if (!SetServiceStatus(service->handle, &status))
+        fprintf(stderr, "Cannot report service status (Windows error %lu).\n",
+                (unsigned long)GetLastError());
 }
 
-void service_main(int argc __attribute__((unused)),
-                  char *argv[] __attribute__((unused)))
-{
-    ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS; 
-    ServiceStatus.dwCurrentState = SERVICE_RUNNING;
-    ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
-    ServiceStatus.dwWin32ExitCode = 0;
-    ServiceStatus.dwServiceSpecificExitCode = 0;
-    ServiceStatus.dwCheckPoint = 1;
-    ServiceStatus.dwWaitHint = 0;
+static DWORD WINAPI service_control(DWORD control, DWORD event_type, void *event_data, void *context) {
+    (void)event_type;
+    (void)event_data;
+    struct service_context *service = context;
+    if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
+        AcquireSRWLockExclusive(&service->lock);
+        if (service->state == SERVICE_RUNNING) {
+            report_status(service, SERVICE_STOP_PENDING, 0);
+            runtime_request_stop(&service->runtime);
+        }
+        ReleaseSRWLockExclusive(&service->lock);
+        return NO_ERROR;
+    }
+    return control == SERVICE_CONTROL_INTERROGATE ? NO_ERROR : ERROR_CALL_NOT_IMPLEMENTED;
+}
 
-    hStatus = RegisterServiceCtrlHandler(
-        SERVICE_NAME,
-        (LPHANDLER_FUNCTION)service_controlhandler);
-    if (hStatus == (SERVICE_STATUS_HANDLE)0)
-    {
-        // Registering Control Handler failed
+static void service_ready(void *context) {
+    struct service_context *service = context;
+    AcquireSRWLockExclusive(&service->lock);
+    report_status(service, SERVICE_RUNNING, 0);
+    ReleaseSRWLockExclusive(&service->lock);
+}
+
+static void WINAPI service_main(DWORD argc, LPSTR *argv) {
+    (void)argc;
+    (void)argv;
+    struct service_context *service = &process_service;
+    service->handle = RegisterServiceCtrlHandlerExA(SERVICE_NAME, service_control, service);
+    if (!service->handle) {
+        fprintf(stderr, "Cannot register service control handler (Windows error %lu).\n",
+                (unsigned long)GetLastError());
+        service->result = ERROR_SERVICE;
         return;
     }
 
-    SetServiceStatus(hStatus, &ServiceStatus);
-
-    // Calling main with saved argc & argv
-    ServiceStatus.dwWin32ExitCode = (DWORD)main(service_argc, service_argv);
-    ServiceStatus.dwCurrentState  = SERVICE_STOPPED;
-    SetServiceStatus(hStatus, &ServiceStatus);
-    return;
+    AcquireSRWLockExclusive(&service->lock);
+    report_status(service, SERVICE_START_PENDING, 0);
+    ReleaseSRWLockExclusive(&service->lock);
+    service->result = app_run(service->argc, service->argv, &service->runtime, service_ready, service);
+    AcquireSRWLockExclusive(&service->lock);
+    report_status(service, SERVICE_STOPPED, service->result);
+    ReleaseSRWLockExclusive(&service->lock);
 }
 
-// Control handler function
-void service_controlhandler(DWORD request)
-{
-    switch(request)
-    {
-        case SERVICE_CONTROL_STOP:
-        case SERVICE_CONTROL_SHUTDOWN:
-            deinit_all();
-            ServiceStatus.dwWin32ExitCode = 0;
-            ServiceStatus.dwCurrentState  = SERVICE_STOPPED;
-        default:
-            break;
+bool service_try_run(int argc, char *argv[], int *result) {
+    process_service = (struct service_context){
+        .argc = argc,
+        .argv = argv,
+        .runtime = { .lock = SRWLOCK_INIT },
+        .lock = SRWLOCK_INIT
+    };
+    SERVICE_TABLE_ENTRYA table[] = {
+        {SERVICE_NAME, service_main},
+        {NULL, NULL}
+    };
+    // The dispatcher blocks until the service has stopped, so the original argv remains valid.
+    BOOL dispatched = StartServiceCtrlDispatcherA(table);
+    DWORD error = dispatched ? NO_ERROR : GetLastError();
+    if (error == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT)
+        return false;
+    if (!dispatched) {
+        fprintf(stderr, "Cannot start the service dispatcher (Windows error %lu).\n",
+                (unsigned long)error);
+        *result = ERROR_SERVICE;
+    } else {
+        *result = process_service.result;
     }
-    // Report current status
-    SetServiceStatus(hStatus, &ServiceStatus);
-    return;
+    return true;
 }

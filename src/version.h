@@ -1,0 +1,6 @@
+#ifndef GOODBYEDPI_VERSION_H
+#define GOODBYEDPI_VERSION_H
+
+#define GOODBYEDPI_VERSION "v0.3.0"
+
+#endif

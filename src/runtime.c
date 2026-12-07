@@ -1,0 +1,111 @@
+#include <stdio.h>
+#include "config.h"
+#include "runtime.h"
+
+#define FILTER_PASSIVE_BLOCK_QUIC "outbound and !impostor and !loopback and udp " \
+        "and udp.DstPort == 443 and udp.PayloadLength >= 1200 " \
+        "and udp.Payload[0] >= 0xC0 and udp.Payload32[1b] == 0x01"
+
+bool runtime_stopping(struct runtime *runtime) {
+    return InterlockedCompareExchange(&runtime->stopping, 0, 0) != 0;
+}
+
+void runtime_request_stop(struct runtime *runtime) {
+    AcquireSRWLockExclusive(&runtime->lock);
+    if (!InterlockedExchange(&runtime->stopping, 1) && runtime->receive &&
+        !WinDivertShutdown(runtime->receive, WINDIVERT_SHUTDOWN_RECV)) {
+        DWORD error = GetLastError();
+        if (!CancelIoEx(runtime->receive, NULL) && GetLastError() != ERROR_NOT_FOUND)
+            fprintf(stderr, "WinDivert shutdown failed (Windows error %lu).\n",
+                    (unsigned long)error);
+    }
+    ReleaseSRWLockExclusive(&runtime->lock);
+}
+
+static HANDLE open_filter(struct runtime *runtime, const char *name, const char *filter,
+                          UINT64 flags) {
+    HANDLE handle = WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, 0, flags);
+    if (handle == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        fprintf(stderr, "Cannot open the %s filter (Windows error %lu).\n",
+                name, (unsigned long)error);
+        switch (error) {
+            case ERROR_FILE_NOT_FOUND:
+                fputs("Keep the WinDivert driver files beside goodbyedpi.exe.\n", stderr);
+                break;
+            case ERROR_ACCESS_DENIED:
+                fputs("Start the filter from an administrator session.\n", stderr);
+                break;
+            case ERROR_DRIVER_FAILED_PRIOR_UNLOAD:
+                fputs("An incompatible WinDivert driver is already loaded.\n", stderr);
+                break;
+            case ERROR_INVALID_IMAGE_HASH:
+                fputs("Windows rejected the WinDivert driver signature.\n", stderr);
+                break;
+            case ERROR_DRIVER_BLOCKED:
+                fputs("Windows or security software blocked the WinDivert driver.\n", stderr);
+                break;
+            case EPT_S_NOT_REGISTERED:
+                fputs("Check that the Windows Base Filtering Engine service is running.\n", stderr);
+                break;
+        }
+        return NULL;
+    }
+
+    runtime->filters[runtime->filter_count++] = handle;
+    return handle;
+}
+
+int runtime_open(struct runtime *runtime, const struct app_config *config) {
+    if (runtime_stopping(runtime))
+        return 0;
+    if (config->do_passivedpi &&
+        !open_filter(runtime, "passive", config->passive_filter, WINDIVERT_FLAG_DROP))
+        return ERROR_DRIVER_OPEN;
+    if (config->do_block_quic &&
+        !open_filter(runtime, "QUIC", FILTER_PASSIVE_BLOCK_QUIC, WINDIVERT_FLAG_DROP))
+        return ERROR_DRIVER_OPEN;
+
+    HANDLE receive = open_filter(runtime, "packet", config->filter, 0);
+    if (!receive)
+        return ERROR_DRIVER_OPEN;
+    AcquireSRWLockExclusive(&runtime->lock);
+    runtime->receive = receive;
+    ReleaseSRWLockExclusive(&runtime->lock);
+    return 0;
+}
+
+void runtime_close(struct runtime *runtime) {
+    AcquireSRWLockExclusive(&runtime->lock);
+    runtime->receive = NULL;
+    ReleaseSRWLockExclusive(&runtime->lock);
+    while (runtime->filter_count) {
+        HANDLE handle = runtime->filters[--runtime->filter_count];
+        if (!WinDivertClose(handle))
+            fprintf(stderr, "WinDivert close failed (Windows error %lu).\n",
+                    (unsigned long)GetLastError());
+    }
+
+    if (runtime->send_failures)
+        fprintf(stderr, "WinDivert send failures: %llu (last Windows error %lu).\n",
+                runtime->send_failures, (unsigned long)runtime->last_send_error);
+}
+
+BOOL runtime_recv(struct runtime *runtime, void *packet, UINT capacity, UINT *length,
+                  WINDIVERT_ADDRESS *address) {
+    return WinDivertRecv(runtime->receive, packet, capacity, length, address);
+}
+
+BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
+                  const WINDIVERT_ADDRESS *address) {
+    UINT sent = 0;
+    BOOL sent_ok = WinDivertSend(runtime->receive, packet, length, &sent, address);
+    if (sent_ok && sent == length)
+        return TRUE;
+    DWORD error = sent_ok ? ERROR_WRITE_FAULT : GetLastError();
+    if (!runtime->send_failures)
+        fprintf(stderr, "WinDivert send failed (Windows error %lu).\n", (unsigned long)error);
+    ++runtime->send_failures;
+    runtime->last_send_error = error;
+    return FALSE;
+}

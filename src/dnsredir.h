@@ -34,6 +34,6 @@ int dns_handle_outgoing(const uint32_t srcip[4], const uint16_t srcport,
                         const uint8_t is_ipv6
                        );
 
-void flush_dns_cache();
+void flush_dns_cache(void);
 int dns_is_dns_packet(const char *packet_data, const UINT packet_dataLen, const int outgoing);
 #endif
