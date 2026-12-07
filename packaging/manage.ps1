@@ -146,21 +146,49 @@ function Test-Profile($Paths, [string] $Name) {
     }
 }
 
-function Wait-ServiceState([string] $State) {
-    (Get-Service -Name $serviceName).WaitForStatus($State, [TimeSpan]::FromSeconds(20))
-}
-
-function Stop-ManagedService {
-    if ((Get-Service -Name $serviceName).Status -ne 'Stopped') {
-        Stop-Service -Name $serviceName
-        Wait-ServiceState 'Stopped'
+function Wait-ServiceState([string[]] $States) {
+    $controller = Get-Service -Name $serviceName
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        do {
+            $controller.Refresh()
+            $state = [string] $controller.Status
+            if ($state -in $States) { return $state }
+            Start-Sleep -Milliseconds 250
+        } while ($timer.Elapsed.TotalSeconds -lt 20)
+        throw "Service $serviceName did not reach $($States -join ' or ') within 20 seconds (last state: $state)."
+    } finally {
+        $controller.Dispose()
     }
 }
 
+function Stop-ManagedService {
+    $state = (Get-Service -Name $serviceName).Status
+    if ($state -eq 'StartPending') { $state = Wait-ServiceState @('Running', 'Stopped', 'StopPending') }
+    if ($state -eq 'Stopped') { return }
+    if ($state -ne 'StopPending') { Stop-Service -Name $serviceName -NoWait }
+    $null = Wait-ServiceState 'Stopped'
+}
+
+function Start-ManagedService {
+    $state = (Get-Service -Name $serviceName).Status
+    if ($state -eq 'StopPending') { $state = Wait-ServiceState @('Stopped', 'Running') }
+    if ($state -eq 'Running') { return }
+    if ($state -eq 'Stopped') {
+        $controller = Get-Service -Name $serviceName
+        try { $controller.Start() } finally { $controller.Dispose() }
+    }
+    $null = Wait-ServiceState 'Running'
+}
+
 function Clear-Diagnostics {
-    $key = $registry.OpenSubKey('SOFTWARE\0disoft\GoodbyeDPI', $true)
-    if ($key) {
-        try { $key.DeleteValue('ServiceStatusV1', $false) } finally { $key.Dispose() }
+    try {
+        $key = $registry.OpenSubKey('SOFTWARE\0disoft\GoodbyeDPI', $true)
+        if ($key) {
+            try { $key.DeleteValue('ServiceStatusV1', $false) } finally { $key.Dispose() }
+        }
+    } catch {
+        Write-Warning "Could not clear service diagnostics: $_"
     }
 }
 
@@ -182,36 +210,38 @@ function Switch-Revision($Service, $Paths, [string] $Name) {
     if ($Service -and $Service.State -notin 'Running','Stopped') {
         throw "Wait for the service to finish transitioning from $($Service.State)."
     }
-    $created = $false
-    $changed = $false
+    $installAttempted = $false
     try {
         if ($Service) {
             Stop-ManagedService
             Clear-Diagnostics
             Set-ImagePath $image
-            $changed = $true
         } else {
             Clear-Diagnostics
+            $installAttempted = $true
             New-Service -Name $serviceName -BinaryPathName $image -StartupType Manual | Out-Null
-            $created = $true
         }
-        if ($running) {
-            Start-Service -Name $serviceName
-            Wait-ServiceState 'Running'
-        }
+        if ($running) { Start-ManagedService }
     } catch {
         $failure = $_
         try {
-            if ($created -or $changed) { Stop-ManagedService }
-            if ($created) { Remove-ManagedService }
-            elseif ($Service) {
-                if ($changed) {
-                    Clear-Diagnostics
-                    Set-ImagePath $Service.PathName
-                }
-                if ($running -and (Get-Service -Name $serviceName).Status -eq 'Stopped') {
-                    Start-Service -Name $serviceName
-                    Wait-ServiceState 'Running'
+            if ($Service -or $installAttempted) {
+                # A failed SCM call may already have changed the service.
+                $current = Get-ManagedService
+                if (!$current) {
+                    if ($Service) { throw 'The previous service registration could not be found.' }
+                } elseif ($current.PathName -ne $image -and (!$Service -or $current.PathName -ne $Service.PathName)) {
+                    throw 'The service image path changed outside this operation.'
+                } elseif (!$Service) {
+                    Stop-ManagedService
+                    Remove-ManagedService
+                } else {
+                    if ($current.PathName -ne $Service.PathName) {
+                        Stop-ManagedService
+                        Set-ImagePath $Service.PathName
+                        Clear-Diagnostics
+                    }
+                    if ($running) { Start-ManagedService }
                 }
             }
         } catch {

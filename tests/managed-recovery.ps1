@@ -1,0 +1,110 @@
+# Exercise the manager's recovery against scripted SCM transitions.
+$ErrorActionPreference = 'Stop'
+$manager = Join-Path $PSScriptRoot '..\packaging\manage.ps1'
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($manager, [ref] $tokens, [ref] $errors)
+if ($errors) { throw ($errors | Out-String) }
+$functions = 'Wait-ServiceState','Stop-ManagedService','Start-ManagedService','Clear-Diagnostics','Switch-Revision'
+foreach ($name in $functions) {
+    $definition = $ast.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $false)
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+
+$serviceName = 'GoodbyeDPI'
+$controller = [pscustomobject] @{}
+$controller | Add-Member ScriptProperty Status { $script:state }
+$controller | Add-Member ScriptMethod Refresh {
+    if ($script:nextState) {
+        $script:state = $script:nextState
+        $script:nextState = $null
+    }
+}
+$controller | Add-Member ScriptMethod Dispose {}
+$controller | Add-Member ScriptMethod Start {
+    if ($script:state -ne 'Stopped') { throw 'Start requested before the service stopped.' }
+    ++$script:starts
+    if ($script:fault -eq 'start-response') {
+        $script:fault = $null
+        $script:state = 'StartPending'
+        $script:nextState = 'Running'
+        throw 'start-response lost'
+    }
+    $script:state = 'Running'
+}
+$registry = [pscustomobject] @{}
+$registry | Add-Member ScriptMethod OpenSubKey {
+    if ($script:fault -eq 'diagnostics') { throw 'diagnostics unavailable' }
+}
+
+function Get-Service([string] $Name) { $controller }
+function Get-ManagedService {
+    if ($script:image) { [pscustomobject] @{ PathName = $script:image; State = $script:state } }
+}
+function Get-ImagePath($Paths, [string] $Name) { $Paths.Id }
+function Test-Profile($Paths, [string] $Name) {}
+function Stop-Service([string] $Name, [switch] $NoWait) {
+    if (!$NoWait -or $script:state -ne 'Running') { throw 'Unexpected stop request.' }
+    ++$script:stops
+    if ($script:fault -eq 'stop-response') {
+        $script:fault = $null
+        $script:state = 'StopPending'
+        $script:nextState = 'Stopped'
+        throw 'stop-response lost'
+    }
+    $script:state = 'Stopped'
+}
+function Set-ImagePath([string] $ImagePath) {
+    if ($script:state -ne 'Stopped') { throw 'Image changed before the service stopped.' }
+    $script:image = $ImagePath
+    if ($script:fault -eq 'change-response') {
+        $script:fault = $null
+        throw 'change-response lost'
+    }
+}
+function New-Service([string] $Name, [string] $BinaryPathName, [string] $StartupType) {
+    $script:image = $BinaryPathName
+    $script:state = 'Stopped'
+    if ($script:fault -eq 'install-response') { throw 'install-response lost' }
+}
+function Remove-ManagedService {
+    if ($script:state -ne 'Stopped') { throw 'Removed a service before it stopped.' }
+    $script:image = $null
+}
+
+function Check-Recovery([string] $Fault, [string] $Before, [int] $Starts, [int] $Stops) {
+    $script:fault = $Fault
+    $script:state = $Before
+    $script:image = if ($Before) { 'previous' } else { $null }
+    $script:starts = $script:stops = 0
+    $script:nextState = $null
+    $previous = Get-ManagedService
+    try {
+        Switch-Revision $previous @{ Id = 'candidate' } 'default'
+        throw 'Expected activation to fail.'
+    } catch {
+        if ($_.Exception.GetBaseException().Message -ne "$Fault lost") { throw }
+    }
+    if ($script:image -ne $previous.PathName -or ($Before -and $script:state -ne $Before) -or
+        $script:starts -ne $Starts -or $script:stops -ne $Stops) {
+        throw "Recovery failed for $Fault (image $script:image, state $script:state, starts $script:starts, stops $script:stops)."
+    }
+}
+
+Check-Recovery 'stop-response' 'Running' 1 1
+Check-Recovery 'change-response' 'Running' 1 1
+Check-Recovery 'change-response' 'Stopped' 0 0
+Check-Recovery 'start-response' 'Running' 2 2
+Check-Recovery 'install-response' '' 0 0
+
+$script:fault = 'diagnostics'
+$script:image = 'previous'
+$script:state = 'Running'
+$messages = @(Switch-Revision (Get-ManagedService) @{ Id = 'candidate' } 'default' 3>&1)
+if ($script:image -ne 'candidate' -or $script:state -ne 'Running' -or
+    !($messages | Where-Object { $_ -match 'Could not clear service diagnostics' })) {
+    throw 'Diagnostic storage failure prevented activation or was not reported.'
+}
+Write-Output 'Managed service recovery checks passed.'
