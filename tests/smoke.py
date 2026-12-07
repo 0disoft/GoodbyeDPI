@@ -110,6 +110,7 @@ def main():
     run(["--check-config", "--dns-port", "5353"], expected=5, errors=["Use --dns-addr"])
     run(["--check-config", "--auto-ttl=1-4-"], expected=8, errors=["Invalid auto TTL"])
     run(["--check-config", "--native-frag"], expected=11, errors=["requires an HTTP or HTTPS"])
+    run(["--check-config", "-k", "8"], output=["Fragment HTTP: 8", "Fragment persistent HTTP: 8"])
     run(["--check-config", "--fake-from-hex", "NO"], expected=11, errors=["custom HEX"])
     run(["--check-config", "--fake-with-sni", "x" * 254], expected=11, errors=["custom SNI"])
     run(["--check-config", "--fake-gen", "30"], output=["custom payloads: 30"])
@@ -151,6 +152,9 @@ def main():
     ):
         run(["-f", "8", mode], scenario=scenario, expected=13,
             trace=["open 1", "recv 1", *(f"send {length}" for length in lengths), "recv 2", "close 1"])
+    run(["-k", "8"], scenario="http-persistent", expected=13,
+        trace=["open 1", "recv 1", "send 48", "send 78", "recv 2", "send 48", "send 78",
+               "recv 3", "close 1"])
 
     print(f"{count} CLI, packet and lifecycle cases passed for {executable.name}.")
     if args.control:

@@ -264,9 +264,8 @@ static int parse_options(struct app_config *config, int argc, char *argv[]) {
                 uint16_t size;
                 if (!parse_u16(optarg, &size, "Fragment size should be in range [0 - 65535]"))
                     return ERROR_ATOUSI;
-                if (opt == 'f') {
-                    config->do_fragment_http = 1;
-                } else {
+                config->do_fragment_http = 1;
+                if (opt == 'k') {
                     config->do_fragment_http_persistent = 1;
                     config->do_native_frag = 1;
                 }
