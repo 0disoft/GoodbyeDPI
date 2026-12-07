@@ -198,11 +198,19 @@ Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exerci
 To run the Windows regression suite, build `test-exe` using the same Make variables, copy the matching `WinDivert.dll` beside `goodbyedpi-test.exe`, and run `python tests/smoke.py src/goodbyedpi-test.exe` on Windows. The test executable replaces the driver I/O and service dispatcher with in-process stubs. In a disposable Windows VM with an elevated PowerShell, run `tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged driver and two service start/stop cycles.
 
 Build `packet-benchmark` with the same Make variables and place the matching
-`WinDivert.dll` beside `goodbyedpi-benchmark.exe` for a repeatable Windows
-replay of two million synthetic packets. It reports process CPU and wall time,
-peak working set, sampled p95 processing time, and counts by decision. The replay
-exercises the userspace packet engine and checksum calculation. Driver queue
-loss and kernel I/O latency require a separate live traffic measurement.
+`WinDivert.dll` beside `goodbyedpi-benchmark.exe`. Select `http`, `dns4`,
+`dns6` or `mixed` for a replay of about two million synthetic packets. Each
+run checks the output bytes for every fixture and reports CPU per packet, wall
+time, peak working set, p95 sampled batch time per packet and packet decisions.
+Use `python tests/compare-packet-benchmark.py BASELINE_EXE CANDIDATE_EXE --require-targets`
+with the same benchmark harness and toolchain for both builds. It alternates the
+builds and compares medians against the DNS CPU and p95 targets.
+
+In an elevated session in a disposable Windows VM, run
+`goodbyedpi-benchmark.exe driver` for a separate IPv4 UDP loopback measurement
+through WinDivert receive and reinjection. Its p95 is the sampled round-trip
+time including the sockets and driver. This workload uses two ephemeral local
+ports and checks that every datagram arrives intact.
 
 # Windows service and tray
 
@@ -244,8 +252,12 @@ lists. The installer copies them into an administrator-owned revision under
   settings, run `goodbyedpi.exe --check-config --config FILE --profile NAME` with
   the installed `settings\profiles.ini`. In an elevated shell you can apply a
   selection with `manage.ps1 -Action SwitchProfile -Profile NAME`.
-- Extract the next release and run its `.\manage.ps1 -Action Update`. It
-  validates the new engine against the selected configuration, then switches the
+- From a verified, extracted release, run `.\manage.ps1 -Action PreviewUpdate`
+  to check the staged files and profile and see the current and candidate
+  versions, architectures and restart requirement. The preview discards its
+  staged files. Run `.\manage.ps1 -Action Update` to perform the update. It
+  checks the file hashes from `package-manifest.json`, the executable versions,
+  architectures and the selected configuration before switching the
   service to the staged revision. By default it carries forward the previous
   profile and list files. Pass `-SettingsDirectory` and `-Profile` to change
   them. An activation failure attempts to restore the previous running service.

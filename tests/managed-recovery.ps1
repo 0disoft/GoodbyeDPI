@@ -47,7 +47,6 @@ function Get-ManagedService {
     if ($script:image) { [pscustomobject] @{ PathName = $script:image; State = $script:state } }
 }
 function Get-ImagePath($Paths, [string] $Name) { $Paths.Id }
-function Test-Profile($Paths, [string] $Name) {}
 function Stop-Service([string] $Name, [switch] $NoWait) {
     if (!$NoWait -or $script:state -ne 'Running') { throw 'Unexpected stop request.' }
     ++$script:stops

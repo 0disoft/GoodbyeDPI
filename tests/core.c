@@ -22,6 +22,8 @@ static void test_bounded_tracker(void) {
     uint8_t first = 0;
     assert(tracker_lookup(&table, &first, 1, 9, &value, true));
     assert(!tracker_lookup(&table, &first, 1, 9, &value, false));
+    uint8_t last = TRACKER_WAYS - 1;
+    assert(tracker_lookup(&table, &last, 1, 9, &value, false) && value == last);
     assert(tracker_store(&table, &extra, 1, 9, 10, &value));
     uint8_t expired = 1;
     assert(!tracker_lookup(&table, &expired, 1, 10, &value, false));
@@ -132,6 +134,22 @@ static void test_tcp(bool ipv6) {
     tracker_release(&table);
 }
 
+static void test_tracker_buckets(size_t buckets) {
+    struct tracker table = {0};
+    assert(tracker_init(&table, buckets * TRACKER_WAYS, 64, 1));
+    uint8_t input[65] = {0};
+    uint8_t *key = input + 1;
+    for (size_t length = 1; length <= 64; ++length) {
+        key[length / 2] ^= (uint8_t)length;
+        uint32_t hash = UINT32_C(2166136261);
+        for (size_t i = 0; i < length; ++i)
+            hash = (hash ^ key[i]) * UINT32_C(16777619);
+        struct tracker_slot slot = tracker_probe(&table, key, length, 1, NULL);
+        assert(!slot.found && slot.index == hash % buckets * TRACKER_WAYS);
+    }
+    tracker_release(&table);
+}
+
 static void test_http(void) {
     const char fields[] = "GET / HTTP/1.1\r\nhOsT:\t Sub.Example.Test:80\r\n\r\nHost: body.test\r\n";
     const char body[] = "POST / HTTP/1.1\r\nFoo: bar\r\n\r\nHost: body.test\r\n";
@@ -198,6 +216,8 @@ static void test_auto_ttl(void) {
 
 int main(void) {
     test_bounded_tracker();
+    test_tracker_buckets(7);
+    test_tracker_buckets(8);
     test_dns(false);
     test_dns(true);
     test_tcp(false);

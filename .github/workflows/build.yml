@@ -68,10 +68,10 @@ jobs:
           if [[ "$ARCH" == x64 ]]; then
             build_options+=(BIT64=1)
           fi
-          make -C src -j4 default test-exe "CPREFIX=$TARGET-w64-mingw32-" \
+          make -C src -j4 default test-exe packet-benchmark "CPREFIX=$TARGET-w64-mingw32-" \
             "WINDIVERTHEADERS=$PWD/$WINDIVERT/include" "${build_options[@]}"
           mkdir smoke
-          cp src/goodbyedpi-test.exe src/goodbyedpi-control.exe "$WINDIVERT/$ARCH/WinDivert.dll" smoke/
+          cp src/goodbyedpi-test.exe src/goodbyedpi-control.exe src/goodbyedpi-benchmark.exe "$WINDIVERT/$ARCH/WinDivert.dll" smoke/
           python3 tools/release.py package .windivert src/goodbyedpi.exe "$ARCH" dist
         env:
           TARGET: ${{ matrix.target }}
@@ -119,3 +119,12 @@ jobs:
           python tests/smoke.py smoke/smoke-x64/goodbyedpi-test.exe --control smoke/smoke-x64/goodbyedpi-control.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/smoke.py smoke/smoke-x86/goodbyedpi-test.exe --control smoke/smoke-x86/goodbyedpi-control.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify deterministic packet replay
+        run: |
+          foreach ($arch in 'x64','x86') {
+            foreach ($workload in 'http','dns4','dns6','mixed') {
+              & "smoke/smoke-$arch/goodbyedpi-benchmark.exe" $workload
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }

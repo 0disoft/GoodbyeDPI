@@ -32,9 +32,25 @@ void tracker_release(struct tracker *table) {
 static size_t bucket_start(const struct tracker *table, const void *key, size_t length) {
     const unsigned char *bytes = key;
     uint32_t hash = UINT32_C(2166136261);
+    const uint32_t prime = UINT32_C(16777619);
+    const uint32_t prime_squared = prime * prime;
+    const uint32_t prime_fourth = prime_squared * prime_squared;
+    for (; length >= 8; length -= 8, bytes += 8) {
+        uint64_t block;
+        memcpy(&block, bytes, sizeof(block));
+        // Zero address padding contributes eight multiplications to the same FNV-1a hash.
+        if (!block) {
+            hash *= prime_fourth * prime_fourth;
+        } else {
+            for (size_t i = 0; i < 8; ++i)
+                hash = (hash ^ bytes[i]) * prime;
+        }
+    }
     for (size_t i = 0; i < length; ++i)
-        hash = (hash ^ bytes[i]) * UINT32_C(16777619);
-    return (hash % (table->capacity / TRACKER_WAYS)) * TRACKER_WAYS;
+        hash = (hash ^ bytes[i]) * prime;
+    size_t buckets = table->capacity / TRACKER_WAYS;
+    size_t index = (buckets & (buckets - 1)) ? hash % buckets : hash & (buckets - 1);
+    return index * TRACKER_WAYS;
 }
 
 static unsigned char *record_at(const struct tracker *table, size_t slot) {
@@ -53,6 +69,9 @@ struct tracker_slot tracker_probe(struct tracker *table, const void *key, size_t
         if (entry->expires <= now) {
             if (vacant.index == SIZE_MAX)
                 vacant.index = slot;
+            // Insertions always use the first vacancy. An unused slot ends the populated prefix.
+            if (!entry->length)
+                break;
             entry->expires = 0;
         } else if (entry->length == length && !memcmp(record_at(table, slot), key, length)) {
             if (value)

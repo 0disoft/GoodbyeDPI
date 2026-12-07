@@ -173,6 +173,14 @@ def package(cache, executable, arch, output, source_commit):
                         (ROOT / "src/version.h").read_text(), re.M)
     if not version:
         raise ValueError("Cannot identify the release version")
+    manifest = {
+        "schema_version": 1,
+        "version": version[1],
+        "source_commit": source_commit,
+        "architecture": arch,
+        "files": {name: hashlib.sha256(content).hexdigest() for name, content in sorted(files.items())},
+    }
+    files["package-manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode("ascii")
     output.mkdir(parents=True, exist_ok=True)
     destination = output / f"goodbyedpi-{version[1]}-windows-{arch}.zip"
     write_zip(destination, files)

@@ -139,6 +139,45 @@ try {
         throw 'The new controller could not read the previous release diagnostics.'
     }
     $oldImage = (Read-Service).PathName
+    $revisions = Split-Path -Parent (Get-InstalledFile 'goodbyedpi.exe')
+    $revisions = Split-Path -Parent $revisions
+    $revisionCount = @(Get-ChildItem -LiteralPath $revisions -Directory).Count
+    $preview = & $manager PreviewUpdate -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile after
+    $previousVersion = [version]$previousEngine.VersionInfo.ProductVersion
+    if ($preview.CurrentVersion -ne ('v{0}.{1}.{2}' -f $previousVersion.Major, $previousVersion.Minor, $previousVersion.Build) -or
+        $preview.CandidateVersion -ne ('v' + $ExpectedFileVersion.Substring(0, $ExpectedFileVersion.Length - 2)) -or
+        $preview.CurrentProfile -ne 'before' -or $preview.CandidateProfile -ne 'after' -or
+        $preview.ServiceState -ne 'Running' -or !$preview.RestartRequired -or
+        (Read-Service).PathName -ne $oldImage -or (Read-Service).ProcessId -ne $baseline.service_pid -or
+        @(Get-ChildItem -LiteralPath $revisions -Directory).Count -ne $revisionCount) {
+        throw 'Update preview did not report the candidate accurately or left changes behind.'
+    }
+    $tampered = Join-Path $fixtures 'tampered'
+    Copy-Item -LiteralPath $CurrentPackage -Destination $tampered -Recurse
+    $readme = Join-Path $tampered 'README.md'
+    Add-Content -LiteralPath $readme -Value 'Invalid fixture checksum.'
+    $rejectedPayload = $false
+    try { & $manager Update -PackageDirectory $tampered }
+    catch {
+        if ($_.Exception.Message -notmatch 'checksum mismatch: README.md') { throw }
+        $rejectedPayload = $true
+    }
+    if (!$rejectedPayload -or (Read-Service).PathName -ne $oldImage -or (Read-Service).ProcessId -ne $baseline.service_pid -or
+        @(Get-ChildItem -LiteralPath $revisions -Directory).Count -ne $revisionCount) {
+        throw 'A corrupted package changed the installation or left a staged revision.'
+    }
+    Remove-Item -LiteralPath (Join-Path $tampered 'package-manifest.json')
+    $missingManifest = $false
+    try { & $manager PreviewUpdate -PackageDirectory $tampered }
+    catch {
+        if ($_.Exception.Message -notmatch 'missing package-manifest.json') { throw }
+        $missingManifest = $true
+    }
+    if (!$missingManifest -or (Read-Service).PathName -ne $oldImage -or (Read-Service).ProcessId -ne $baseline.service_pid -or
+        @(Get-ChildItem -LiteralPath $revisions -Directory).Count -ne $revisionCount) {
+        throw 'A package without a manifest changed the installation or left a staged revision.'
+    }
+    Write-Output 'Update preview, hash rejection and missing-manifest rejection preserved the running service and revision count.'
     $invalid = $false
     try { & $manager Update -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile missing }
     catch {
@@ -148,7 +187,7 @@ try {
     if (!$invalid -or (Read-Service).PathName -ne $oldImage -or (Read-Service).State -ne 'Running') {
         throw 'Failed validation changed the running installation.'
     }
-    & $manager Update -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile after
+    & $manager Update -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile after -ExpectedRevision $preview.ActiveRevision
     $status = Invoke-Control '--status'
     if ($status -notmatch 'Service: running' -or $status -notmatch 'Engine: ready' -or
         $status -notmatch 'Profile: after' -or $status -notmatch 'Packets received: \d+') {
@@ -233,6 +272,11 @@ try {
         throw 'Profile rollback did not restore the stopped service.'
     }
     Write-Output 'Profile switch and rollback preserved the stopped service.'
+    $stoppedPreview = & $manager PreviewUpdate -PackageDirectory $CurrentPackage
+    if ($stoppedPreview.RestartRequired -or $stoppedPreview.ServiceState -ne 'Stopped' -or
+        (Read-Service).State -ne 'Stopped' -or (Read-Service).PathName -ne $updatedImage) {
+        throw 'Preview for an already stopped service reported a restart or changed the service.'
+    }
     & $manager Rollback
     if ((Read-Service).State -ne 'Stopped' -or (Read-Service).PathName -ne $oldImage -or
         (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash -ne $oldHash -or

@@ -2,6 +2,7 @@
 #define GOODBYEDPI_PACKET_H
 
 #include "divert.h"
+#include "endpoints.h"
 #include "tracker.h"
 
 struct app_config;
@@ -21,6 +22,8 @@ struct packet_engine {
     const struct app_config *config;
     struct tracker dns;
     struct tracker tcp;
+    struct endpoint dns_resolver_v4;
+    struct endpoint dns_resolver_v6;
 };
 
 bool packet_engine_init(struct packet_engine *engine, const struct app_config *config);

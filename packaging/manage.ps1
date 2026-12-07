@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'Update', 'SwitchProfile', 'Rollback', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'SwitchProfile', 'Rollback', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory = $PSScriptRoot,
     [string] $SettingsDirectory,
@@ -14,6 +14,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $serviceName = 'GoodbyeDPI'
+$legacyFiles = @('goodbyedpi.exe','WinDivert.dll','WinDivert64.sys','LICENSE',
+    'WinDivert-LICENSE.txt','THIRD_PARTY_NOTICES.txt','WinDivert-2.2.0-source.tar.gz')
+$packageFiles = $legacyFiles + @('goodbyedpi-control.exe','README.md','start.cmd','manage.ps1')
+$manifestName = 'package-manifest.json'
 
 function Assert-Directory([string] $Path) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -94,11 +98,94 @@ function Get-ActiveRevision($Service) {
     return $paths
 }
 
-function Copy-RegularFile($Source, [string] $Destination) {
+function Assert-RegularFile($Source) {
     if ($Source.PSIsContainer -or ($Source.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Expected an ordinary file at $($Source.FullName)."
     }
+}
+
+function Copy-RegularFile($Source, [string] $Destination) {
+    Assert-RegularFile $Source
     [IO.File]::Copy($Source.FullName, $Destination, $false)
+}
+
+function Get-PeArchitecture([string] $Path) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        if ($reader.BaseStream.Length -ge 64 -and $reader.ReadUInt16() -eq 0x5a4d) {
+            $reader.BaseStream.Position = 60
+            $pe = $reader.ReadInt32()
+            if ($pe -ge 64 -and $pe -le $reader.BaseStream.Length - 6) {
+                $reader.BaseStream.Position = $pe
+                if ($reader.ReadUInt32() -eq 0x4550) {
+                    switch ($reader.ReadUInt16()) {
+                        0x14c { return 'x86' }
+                        0x8664 { return 'x64' }
+                    }
+                }
+            }
+        }
+        throw "Unexpected PE architecture in $Path."
+    } finally {
+        $reader.Dispose()
+    }
+}
+
+function Test-ReleasePayload($Paths, [switch] $RequireManifest) {
+    $file = Get-Item -LiteralPath $Paths.Engine
+    Assert-RegularFile $file
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($file.FullName)
+    $manifest = Get-Item -LiteralPath (Join-Path $Paths.Directory $manifestName) -ErrorAction SilentlyContinue
+    if (!$manifest) {
+        if ($RequireManifest -or [version]::new($version.FileMajorPart, $version.FileMinorPart) -ge [version]'0.9') {
+            throw "The extracted package is missing $manifestName."
+        }
+        return
+    }
+    Assert-RegularFile $manifest
+    $payload = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+    if ($payload.schema_version -ne 1 -or $payload.version -cnotmatch '^v\d+\.\d+\.\d+$' -or
+        $payload.source_commit -cnotmatch '^[0-9a-f]{40}$' -or $payload.architecture -cnotin 'x64','x86' -or
+        $payload.files -isnot [pscustomobject]) {
+        throw "Invalid $manifestName."
+    }
+    $expected = $packageFiles
+    if ($payload.architecture -eq 'x86') { $expected += 'WinDivert32.sys' }
+    $entries = @($payload.files.PSObject.Properties)
+    if ($entries.Count -ne $expected.Count -or @($entries | Where-Object { $_.Name -cnotin $expected }).Count) {
+        throw "Unexpected file list in $manifestName."
+    }
+
+    $architectures = @{
+        'goodbyedpi.exe' = $payload.architecture
+        'goodbyedpi-control.exe' = $payload.architecture
+        'WinDivert.dll' = $payload.architecture
+        'WinDivert64.sys' = 'x64'
+        'WinDivert32.sys' = 'x86'
+    }
+    $expectedVersion = $payload.version.Substring(1) + '.0'
+    foreach ($name in $expected) {
+        $item = Get-Item -LiteralPath (Join-Path $Paths.Directory $name)
+        Assert-RegularFile $item
+        $digest = $payload.files.PSObject.Properties[$name].Value
+        if ($digest -cnotmatch '^[0-9a-f]{64}$' -or
+            (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -ne $digest) {
+            throw "Package file checksum mismatch: $name."
+        }
+        if ($architectures.ContainsKey($name) -and (Get-PeArchitecture $item.FullName) -cne $architectures[$name]) {
+            throw "Package file architecture mismatch: $name."
+        }
+        if ($name -in 'goodbyedpi.exe','goodbyedpi-control.exe') {
+            $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($item.FullName)
+            if ($info.FileVersion -cne $expectedVersion -or $info.ProductVersion -cne $expectedVersion) {
+                throw "Package file version mismatch: $name."
+            }
+        }
+    }
+    if ($payload.architecture -eq 'x64' -and (Test-Path -LiteralPath (Join-Path $Paths.Directory 'WinDivert32.sys'))) {
+        throw 'Unexpected WinDivert32.sys in an x64 package.'
+    }
+    return $payload
 }
 
 function Supports-ManagedProfiles($Paths) {
@@ -220,7 +307,13 @@ function Remove-ManagedService {
 }
 
 function Switch-Revision($Service, $Paths, [string] $Name) {
-    Test-Profile $Paths $Name
+    if ($Service) {
+        $current = Get-ManagedService
+        if (!$current -or $current.PathName -ne $Service.PathName) {
+            throw 'The active revision changed during validation.'
+        }
+        $Service = $current
+    }
     $image = Get-ImagePath $Paths $Name
     $running = (!$Service -or $Service.State -eq 'Running')
     if ($Service -and $Service.State -notin 'Running','Stopped') {
@@ -268,39 +361,56 @@ function Switch-Revision($Service, $Paths, [string] $Name) {
     Write-Output "Active revision: $($Paths.Id)  Profile: $Name"
 }
 
-function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $PackageDirectory) {
+function Remove-UnactivatedRevision($Paths) {
+    Assert-Directory $Paths.Directory
+    $parent = (Resolve-Path -LiteralPath $revisions).ProviderPath
+    $directory = (Resolve-Path -LiteralPath $Paths.Directory).ProviderPath
+    if ($Paths.Id -cnotmatch '^[a-f0-9]{32}$' -or $directory -ine (Join-Path $parent $Paths.Id)) {
+        throw 'Refusing to remove a path outside the revision directory.'
+    }
+    Remove-Item -LiteralPath $directory -Recurse -Force
+}
+
+function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $PackageDirectory,
+                      [switch] $RequireManifest) {
+    Assert-Directory $SourceDirectory
     $paths = Get-Paths ([Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $paths.Directory,$paths.Settings | Out-Null
-    $required = @('goodbyedpi.exe','WinDivert.dll','WinDivert64.sys','LICENSE',
-        'WinDivert-LICENSE.txt','THIRD_PARTY_NOTICES.txt','WinDivert-2.2.0-source.tar.gz')
-    $optional = @('goodbyedpi-control.exe','WinDivert32.sys','README.md','start.cmd','manage.ps1')
-    foreach ($file in $required + $optional) {
-        $source = Get-Item -LiteralPath (Join-Path $SourceDirectory $file) -ErrorAction SilentlyContinue
-        if ($source) { Copy-RegularFile $source (Join-Path $paths.Directory $file) }
-        elseif ($file -in $required) { throw "The extracted package is missing $file." }
-    }
-    if ($SettingsDirectory) { $source = $SettingsDirectory }
-    elseif ($Previous) { $source = $Previous.Settings }
-    else { $source = $null }
-    if ($source) {
-        Assert-Directory $source
-        foreach ($item in Get-ChildItem -LiteralPath $source -Force) {
-            if ($item.Name -ne 'profiles.ini' -and $item.Name -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_. -]*\.txt$') {
-                throw "Unsupported file in settings: $($item.Name)."
-            }
-            Copy-RegularFile $item (Join-Path $paths.Settings $item.Name)
+    New-Item -ItemType Directory -Path $paths.Directory | Out-Null
+    try {
+        New-Item -ItemType Directory -Path $paths.Settings | Out-Null
+        foreach ($file in $packageFiles + @('WinDivert32.sys', $manifestName)) {
+            $source = Get-Item -LiteralPath (Join-Path $SourceDirectory $file) -ErrorAction SilentlyContinue
+            if ($source) { Copy-RegularFile $source (Join-Path $paths.Directory $file) }
+            elseif ($file -in $legacyFiles) { throw "The extracted package is missing $file." }
         }
-    } else {
-        @('version = 1', '', '[profile default]', 'arg = -9') | Set-Content -LiteralPath $paths.Config -Encoding ASCII
+        $paths.Payload = Test-ReleasePayload $paths -RequireManifest:$RequireManifest
+        if ($SettingsDirectory) { $source = $SettingsDirectory }
+        elseif ($Previous) { $source = $Previous.Settings }
+        else { $source = $null }
+        if ($source) {
+            Assert-Directory $source
+            foreach ($item in Get-ChildItem -LiteralPath $source -Force) {
+                if ($item.Name -ne 'profiles.ini' -and $item.Name -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_. -]*\.txt$') {
+                    throw "Unsupported file in settings: $($item.Name)."
+                }
+                Copy-RegularFile $item (Join-Path $paths.Settings $item.Name)
+            }
+        } else {
+            @('version = 1', '', '[profile default]', 'arg = -9') | Set-Content -LiteralPath $paths.Config -Encoding ASCII
+        }
+        Test-Profile $paths $Name
+        Set-Content -LiteralPath $paths.Profile -Value $Name -Encoding ASCII
+        if ($Previous) { Set-Content -LiteralPath $paths.Parent -Value $Previous.Id -Encoding ASCII }
+        if (Supports-ManagedProfiles $paths) {
+            $arguments = '--list-profiles --managed --config "{0}"' -f $paths.Config
+            $names = Invoke-ProfileCommand $paths $arguments 'Could not list installed profiles'
+            [IO.File]::WriteAllText($paths.Catalog, $names, [Text.Encoding]::ASCII)
+        }
+        return $paths
+    } catch {
+        Remove-UnactivatedRevision $paths
+        throw
     }
-    Set-Content -LiteralPath $paths.Profile -Value $Name -Encoding ASCII
-    if ($Previous) { Set-Content -LiteralPath $paths.Parent -Value $Previous.Id -Encoding ASCII }
-    if (Supports-ManagedProfiles $paths) {
-        $arguments = '--list-profiles --managed --config "{0}"' -f $paths.Config
-        $names = Invoke-ProfileCommand $paths $arguments 'Could not list installed profiles'
-        [IO.File]::WriteAllText($paths.Catalog, $names, [Text.Encoding]::ASCII)
-    }
-    return $paths
 }
 
 $modulePath = $env:PSModulePath
@@ -336,10 +446,33 @@ try {
     } else {
         $active = Get-ActiveRevision $service
         switch ($Action) {
-            'Update' {
+            { $_ -in 'Update','PreviewUpdate' } {
                 if (!$Profile) { $Profile = (Get-Content -LiteralPath $active.Profile -Raw).Trim() }
                 if ($Profile -notmatch '^[a-zA-Z0-9_-]{1,63}$') { throw 'Invalid stored profile name.' }
-                Switch-Revision $service (New-Revision $active $Profile) $Profile
+                if ($ExpectedRevision -and $ExpectedRevision -cne $active.Id) {
+                    throw 'The active revision changed. Preview the update again.'
+                }
+                $candidate = New-Revision $active $Profile -RequireManifest
+                if ($Action -eq 'PreviewUpdate') {
+                    try {
+                        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($active.Engine)
+                        [pscustomobject]@{
+                            ActiveRevision = $active.Id
+                            CurrentVersion = 'v{0}.{1}.{2}' -f $version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart
+                            CandidateVersion = $candidate.Payload.version
+                            CurrentArchitecture = Get-PeArchitecture $active.Engine
+                            CandidateArchitecture = $candidate.Payload.architecture
+                            CurrentProfile = $active.Name
+                            CandidateProfile = $Profile
+                            ServiceState = $service.State
+                            RestartRequired = $service.State -eq 'Running'
+                        }
+                    } finally {
+                        Remove-UnactivatedRevision $candidate
+                    }
+                } else {
+                    Switch-Revision $service $candidate $Profile
+                }
             }
             'SwitchProfile' {
                 if (!$Profile -or $SettingsDirectory -or $PSBoundParameters.ContainsKey('PackageDirectory')) {
@@ -362,6 +495,8 @@ try {
                 $previous = Get-Paths (Get-Content -LiteralPath $active.Parent -Raw).Trim()
                 $name = (Get-Content -LiteralPath $previous.Profile -Raw).Trim()
                 if ($name -notmatch '^[a-zA-Z0-9_-]{1,63}$') { throw 'Invalid stored profile name.' }
+                Test-ReleasePayload $previous | Out-Null
+                Test-Profile $previous $name
                 Switch-Revision $service $previous $name
             }
             'Uninstall' {

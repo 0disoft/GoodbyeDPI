@@ -26,6 +26,31 @@ $zip = $null
 $expectedVersion = $build.version.Substring(1) + '.0'
 try {
     $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+    if ([version]$build.version.Substring(1) -ge [version]'0.9') {
+        $manifestEntry = $zip.GetEntry('package-manifest.json')
+        if (!$manifestEntry) { throw 'Missing package-manifest.json.' }
+        $reader = [IO.StreamReader]::new($manifestEntry.Open())
+        try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        if ($manifest.schema_version -ne 1 -or $manifest.version -cne $build.version -or
+            $manifest.source_commit -cne $build.source_commit -or $manifest.architecture -cne $Architecture) {
+            throw 'The package manifest and build metadata disagree.'
+        }
+        $files = @($manifest.files.PSObject.Properties)
+        if ($files.Count + 1 -ne $zip.Entries.Count) { throw 'The package manifest does not cover the ZIP.' }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            foreach ($file in $files) {
+                $entry = $zip.GetEntry($file.Name)
+                if (!$entry -or $entry.FullName -ceq $manifestEntry.FullName) { throw "Unexpected entry $($file.Name)." }
+                $stream = $entry.Open()
+                try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+                finally { $stream.Dispose() }
+                if ($hash -cne $file.Value) { throw "Manifest checksum mismatch: $($file.Name)." }
+            }
+        } finally {
+            $sha.Dispose()
+        }
+    }
     foreach ($name in 'goodbyedpi.exe','goodbyedpi-control.exe') {
         $entry = $zip.GetEntry($name)
         if (!$entry) { throw "Missing $name in $($archive.Name)." }

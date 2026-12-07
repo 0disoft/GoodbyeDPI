@@ -192,25 +192,23 @@ static unsigned int fragment_offset(const struct app_config *config, const struc
 static bool handle_dns(struct packet_engine *engine, struct packet_view *view, uint64_t now) {
     const struct app_config *config = engine->config;
     bool ipv6 = view->ipv6 != NULL;
-    struct endpoint resolver = ipv6
-        ? endpoint_make(&config->dnsv6_addr, config->dnsv6_port, true)
-        : endpoint_make(&config->dnsv4_addr, config->dnsv4_port, false);
+    const struct endpoint *resolver = ipv6 ? &engine->dns_resolver_v6 : &engine->dns_resolver_v4;
 
     struct endpoint source = packet_endpoint(view, true, view->udp->SrcPort);
     struct endpoint destination = packet_endpoint(view, false, view->udp->DstPort);
     struct endpoint replacement;
     if (view->address.Outbound) {
-        if (destination.port != htons(53) && !endpoint_equal(&destination, &resolver))
+        if (destination.port != htons(53) && !endpoint_equal(&destination, resolver))
             return false;
         enum dns_route route = dns_track_query(&engine->dns, ipv6, &source, &destination,
-                                               &resolver, view->data, view->data_length, now);
+                                               resolver, view->data, view->data_length, now);
         if (route != DNS_REDIRECT) {
             if (route == DNS_UNTRACKED && config->do_dns_verb)
                 puts("[DNS] Query kept on its original route; no unambiguous tracking entry.");
             return false;
         }
-        replacement = resolver;
-    } else if (!dns_track_reply(&engine->dns, ipv6, &destination, &source, &resolver,
+        replacement = *resolver;
+    } else if (!dns_track_reply(&engine->dns, ipv6, &destination, &source, resolver,
                                  view->data, view->data_length, now, &replacement)) {
         return false;
     }
@@ -236,6 +234,10 @@ bool packet_engine_init(struct packet_engine *engine, const struct app_config *c
     if ((config->do_dnsv4_redirect || config->do_dnsv6_redirect) &&
         !dns_tracker_init(&engine->dns, TRACKER_CAPACITY))
         return false;
+    if (config->do_dnsv4_redirect)
+        engine->dns_resolver_v4 = endpoint_make(&config->dnsv4_addr, config->dnsv4_port, false);
+    if (config->do_dnsv6_redirect)
+        engine->dns_resolver_v6 = endpoint_make(&config->dnsv6_addr, config->dnsv6_port, true);
     if (config->do_fake_packet && (config->do_auto_ttl || config->ttl_min_nhops) &&
         !tcp_tracker_init(&engine->tcp, TRACKER_CAPACITY)) {
         packet_engine_release(engine);
