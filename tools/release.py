@@ -2,10 +2,15 @@
 
 import argparse
 import hashlib
+from http.client import IncompleteRead
 from pathlib import Path
 import re
 import shutil
+import socket
 import struct
+from tempfile import NamedTemporaryFile
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -27,19 +32,54 @@ MACHINES = {"x86": 0x14C, "x64": 0x8664}
 DRIVERS = ("WinDivert32.sys", "WinDivert64.sys")
 
 
+def retryable_download_error(error):
+    if isinstance(error, HTTPError):
+        return error.code in (408, 500, 502, 503, 504)
+    if isinstance(error, URLError):
+        error = error.reason
+    return (
+        isinstance(error, (ConnectionError, TimeoutError, IncompleteRead))
+        or isinstance(error, socket.gaierror) and error.errno == socket.EAI_AGAIN
+    )
+
+
+def download_dependency(url, destination):
+    request = Request(url, headers={"User-Agent": "GoodbyeDPI-package-tool"})
+    attempts = 3
+    for attempt in range(attempts):
+        try:
+            with urlopen(request, timeout=30) as remote, destination.open("wb") as output:
+                shutil.copyfileobj(remote, output)
+                length = remote.headers.get("Content-Length", "")
+                if length.isdecimal() and output.tell() < int(length):
+                    raise IncompleteRead(b"", int(length) - output.tell())
+            return
+        except (OSError, IncompleteRead) as error:
+            if isinstance(error, HTTPError):
+                error.close()
+            if attempt == attempts - 1 or not retryable_download_error(error):
+                raise
+            sleep(2 ** attempt)
+
+
 def dependency(cache, name):
     url, expected = DEPENDENCIES[name]
     archive = cache / name
     if not archive.exists():
-        temporary = archive.with_suffix(archive.suffix + ".part")
+        with NamedTemporaryFile(dir=cache, prefix=f"{name}.", suffix=".part", delete=False) as file:
+            temporary = Path(file.name)
         try:
-            request = Request(url, headers={"User-Agent": "GoodbyeDPI-package-tool"})
-            with urlopen(request, timeout=30) as remote, temporary.open("wb") as output:
-                shutil.copyfileobj(remote, output)
+            download_dependency(url, temporary)
             with temporary.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                     raise ValueError(f"{name} checksum mismatch")
-            temporary.replace(archive)
+            if not archive.exists():
+                try:
+                    temporary.replace(archive)
+                except PermissionError:
+                    # Another process may have published and opened the verified path on Windows.
+                    if not archive.is_file():
+                        raise
         finally:
             temporary.unlink(missing_ok=True)
     with archive.open("rb") as stream:
