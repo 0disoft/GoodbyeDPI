@@ -1,8 +1,7 @@
 #ifndef GOODBYEDPI_PACKET_H
 #define GOODBYEDPI_PACKET_H
 
-#include <winsock2.h>
-#include "windivert.h"
+#include "divert.h"
 #include "tracker.h"
 
 struct app_config;

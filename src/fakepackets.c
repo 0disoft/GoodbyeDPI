@@ -6,7 +6,6 @@
 #include <unistd.h>
 #include <in6addr.h>
 #include <ws2tcpip.h>
-#include "windivert.h"
 #include "goodbyedpi.h"
 #include "packet.h"
 #include "fakepackets.h"
@@ -178,14 +177,14 @@ static int send_fake_data(const struct packet_sink *sink,
 
     if (!is_ipv6) {
         // IPv4 TCP Data packet
-        if (!WinDivertHelperParsePacket(packet_fake, packetLen, &ppIpHdr,
+        if (!divert.parse_packet(packet_fake, packetLen, &ppIpHdr,
             NULL, NULL, NULL, NULL, &ppTcpHdr, NULL, &packet_data, &packet_dataLen,
             NULL, NULL))
             return 1;
     }
     else {
         // IPv6 TCP Data packet
-        if (!WinDivertHelperParsePacket(packet_fake, packetLen, NULL,
+        if (!divert.parse_packet(packet_fake, packetLen, NULL,
             &ppIpV6Hdr, NULL, NULL, NULL, &ppTcpHdr, NULL, &packet_data, &packet_dataLen,
             NULL, NULL))
             return 1;
@@ -225,7 +224,7 @@ static int send_fake_data(const struct packet_sink *sink,
     }
 
     // Recalculate the checksum
-    WinDivertHelperCalcChecksums(packet_fake, packetLen_new, &addr_new, 0ULL);
+    divert.calc_checksums(packet_fake, packetLen_new, &addr_new, 0ULL);
 
     if (set_checksum) {
         // ...and damage it

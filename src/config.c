@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ws2tcpip.h>
-#include "windivert.h"
+#include "divert.h"
 #include "config.h"
 #include "blackwhitelist.h"
 #include "fakepackets.h"
@@ -495,7 +495,7 @@ int config_parse(struct app_config *config, int argc, char *argv[]) {
 static int validate_filter(const char *name, const char *filter) {
     const char *message = NULL;
     UINT offset = 0;
-    if (!WinDivertHelperCompileFilter(filter, WINDIVERT_LAYER_NETWORK, NULL, 0,
+    if (!divert.compile_filter(filter, WINDIVERT_LAYER_NETWORK, NULL, 0,
                                       &message, &offset)) {
         fprintf(stderr, "%s filter is invalid at %u: %s\n", name, offset,
                 message ? message : "unknown error");

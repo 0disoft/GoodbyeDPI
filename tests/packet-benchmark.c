@@ -27,6 +27,10 @@ static double cpu_milliseconds(FILETIME kernel, FILETIME user) {
 }
 
 int main(void) {
+    if (!divert_load()) {
+        fputs("Cannot load a compatible WinDivert.dll beside the benchmark.\n", stderr);
+        return 1;
+    }
     struct app_config config = {.do_host = 1};
     struct packet_engine engine;
     if (!packet_engine_init(&engine, &config))
@@ -66,7 +70,7 @@ int main(void) {
             QueryPerformanceCounter(&first);
         enum packet_decision result = packet_process(&engine, NULL, packet, length, &address, 0);
         if (result == PACKET_FORWARD_UPDATED)
-            WinDivertHelperCalcChecksums(packet, length, &address, 0);
+            divert.calc_checksums(packet, length, &address, 0);
         if (sample) {
             QueryPerformanceCounter(&last);
             samples[index / SAMPLE_EVERY] = last.QuadPart - first.QuadPart;

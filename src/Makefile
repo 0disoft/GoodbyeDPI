@@ -3,14 +3,12 @@ ifndef MSYSTEM
 endif
 
 WINDIVERTHEADERS = ../../../include
-WINDIVERTLIBS = ../../binary
 MINGWLIB = /usr/x86_64-w64-mingw32/lib/
 
 TARGET = goodbyedpi.exe
 CONTROL = goodbyedpi-control.exe
 # Linking SSP does not work for some reason, the executable doesn't start.
-#LIBS = -L$(WINDIVERTLIBS) -Wl,-Bstatic -lssp -Wl,-Bdynamic -lWinDivert -lws2_32
-LIBS = -L$(WINDIVERTLIBS) -lWinDivert -lws2_32 -l:libssp.a
+LIBS = -lws2_32 -l:libssp.a
 CC = $(CPREFIX)gcc
 
 CCWINDRES = $(CPREFIX)windres
@@ -18,7 +16,7 @@ ifeq (, $(shell which $(CPREFIX)windres))
 	CCWINDRES = windres
 endif
 
-CFLAGS = -std=c17 -pie -fPIE -pipe -I$(WINDIVERTHEADERS) -L$(WINDIVERTLIBS) \
+CFLAGS = -std=c17 -pie -fPIE -pipe -I$(WINDIVERTHEADERS) \
          -O2 -D_FORTIFY_SOURCE=2 -fstack-protector \
          -Wall -Wextra -Wpedantic -Wformat=2 -Wformat-overflow=2 -Wformat-truncation=2 \
          -Wformat-security -Wno-format-nonliteral -Wshadow -Wstrict-aliasing=1 \
@@ -54,13 +52,13 @@ core-test: goodbyedpi-core-test
 
 OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
-TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o runtime.o service.o status.o,$(OBJECTS)) \
-               goodbyedpi-test.o runtime-test.o service-test.o windows-stubs.o
+TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o service.o status.o,$(OBJECTS)) \
+               goodbyedpi-test.o service-test.o windows-stubs.o
 
 goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
 
-goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c $(HEADERS) \
+goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c $(HEADERS) divert.o windows-library.o \
                          packet.o fakepackets.o protocol.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o
 	$(CC) $(CFLAGS) -I. $(filter %.c %.o,$^) $(LDFLAGS) $(LIBS) -lpsapi -o $@
 
@@ -68,15 +66,12 @@ goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c $(HEADERS) \
 	$(CC) $(CFLAGS) -c $< -o $@
 
 goodbyedpi-test.o: goodbyedpi.c $(HEADERS)
-	$(CC) $(CFLAGS) -Dflush_dns_cache=stub_flush_dns_cache -c $< -o $@
-
-runtime-test.o: runtime.c ../tests/windows-stubs.h $(HEADERS)
-	$(CC) $(CFLAGS) -include ../tests/windows-stubs.h -c $< -o $@
+	$(CC) $(CFLAGS) -Ddivert_load=stub_divert_load -Dflush_dns_cache=stub_flush_dns_cache -c $< -o $@
 
 service-test.o: service.c ../tests/windows-stubs.h $(HEADERS)
 	$(CC) $(CFLAGS) -include ../tests/windows-stubs.h -c $< -o $@
 
-windows-stubs.o: ../tests/windows-stubs.c ../tests/windows-stubs.h
+windows-stubs.o: ../tests/windows-stubs.c ../tests/windows-stubs.h $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 goodbyedpi-test.exe: $(TEST_OBJECTS)

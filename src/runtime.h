@@ -2,8 +2,7 @@
 #define GOODBYEDPI_RUNTIME_H
 
 #include <stdbool.h>
-#include <winsock2.h>
-#include "windivert.h"
+#include "divert.h"
 #include "profile.h"
 
 struct app_config;

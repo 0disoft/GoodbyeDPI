@@ -3,9 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include "windows-stubs.h"
 #include "../src/runtime.h"
 #include "../src/status.h"
+#include "../src/windows-library.h"
 
 static unsigned int opens;
 static unsigned int reads;
@@ -13,8 +15,28 @@ static unsigned int fragments_sent;
 static LPHANDLER_FUNCTION_EX service_control;
 static void *service_context;
 static const char *capture_filter;
+static __typeof__(&WinDivertHelperEvalFilter) eval_filter;
 
 void stub_flush_dns_cache(void);
+
+bool stub_divert_load(void) {
+    if (!divert_load())
+        return false;
+
+    HMODULE module = GetModuleHandleW(L"WinDivert.dll");
+    if (!module)
+        return false;
+    eval_filter = (__typeof__(eval_filter))(void (*)(void))GetProcAddress(module, "WinDivertHelperEvalFilter");
+    if (!eval_filter)
+        return false;
+
+    divert.open = stub_open;
+    divert.recv = stub_recv;
+    divert.send = stub_send;
+    divert.shutdown = stub_shutdown;
+    divert.close = stub_close;
+    return true;
+}
 
 static const char *scenario(void) {
     const char *value = getenv("GOODBYEDPI_TEST_SCENARIO");
@@ -34,6 +56,29 @@ void status_publish(const struct runtime *runtime, const char *phase, int result
 }
 
 void stub_flush_dns_cache(void) {
+    if (!strcmp(scenario(), "dns-library")) {
+        HMODULE module = load_system_library(L"dnsapi.dll");
+        if (!module) {
+            trace("dns-library-failed", GetLastError());
+            return;
+        }
+        wchar_t path[MAX_PATH], system[MAX_PATH];
+        DWORD length = GetModuleFileNameW(module, path, MAX_PATH);
+        wchar_t *filename = length && length < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
+        bool system_path = false;
+        if (filename) {
+            *filename = L'\0';
+            UINT directory_length = GetSystemDirectoryW(system, MAX_PATH);
+            system_path = directory_length && directory_length < MAX_PATH && !_wcsicmp(path, system);
+            if (!system_path) {
+                directory_length = GetSystemWow64DirectoryW(system, MAX_PATH);
+                system_path = directory_length && directory_length < MAX_PATH && !_wcsicmp(path, system);
+            }
+        }
+        bool loaded = system_path && GetProcAddress(module, "DnsFlushResolverCache");
+        FreeLibrary(module);
+        trace("dns-system-library", loaded);
+    }
     trace("dns-flush", 0);
 }
 
@@ -97,7 +142,7 @@ static unsigned int dns_fixture(unsigned char packet[MAX_FIXTURE], bool v6,
     memcpy(udp + 8, dns, sizeof(dns));
     if (sent && mapped) {
         WINDIVERT_ADDRESS address = {0};
-        WinDivertHelperCalcChecksums(packet, length, &address, 0);
+        divert.calc_checksums(packet, length, &address, 0);
     }
     return length;
 }
@@ -122,7 +167,7 @@ static unsigned int http_fixture(unsigned char packet[MAX_FIXTURE], unsigned int
         size_t host_offset = strcspn(request, "\r") + 2;
         memcpy(packet + sizeof(ipv4) + host_offset, "hoSt", 4);
         WINDIVERT_ADDRESS address = {0};
-        WinDivertHelperCalcChecksums(packet, length, &address, 0);
+        divert.calc_checksums(packet, length, &address, 0);
     }
     return length;
 }
@@ -160,7 +205,7 @@ static unsigned int http_fragment_fixture(unsigned char packet[MAX_FIXTURE],
     }
     packet[3] = (unsigned char)length;
     WINDIVERT_ADDRESS address = {0};
-    WinDivertHelperCalcChecksums(packet, length, &address, 0);
+    divert.calc_checksums(packet, length, &address, 0);
     return length;
 }
 
@@ -170,7 +215,7 @@ static bool is_dns_scenario(void) {
 
 static BOOL capture_fixture(const unsigned char *data, UINT size, void *packet, UINT capacity,
                             UINT *length, const WINDIVERT_ADDRESS *address) {
-    if (size > capacity || !WinDivertHelperEvalFilter(capture_filter, data, size, address)) {
+    if (size > capacity || !eval_filter(capture_filter, data, size, address)) {
         trace("fixture-rejected", reads);
         SetLastError(ERROR_INVALID_DATA);
         return FALSE;
@@ -221,7 +266,7 @@ BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
         UINT size = http_fixture(fixture, reads + 3, false);
         if (reads == 1)
             return capture_fixture(fixture, size, packet, capacity, length, address);
-        if (WinDivertHelperEvalFilter(capture_filter, fixture, size, address))
+        if (eval_filter(capture_filter, fixture, size, address))
             trace("fixture-accepted", reads);
     }
     unsigned int http_requests = !strcmp(scenario(), "http-persistent") ? 2 : 1;

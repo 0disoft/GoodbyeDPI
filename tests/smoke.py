@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -60,6 +61,17 @@ def main():
     run(["--check-config", "--auto-ttl=5"], output=["auto: 5-5-10"])
 
     with tempfile.TemporaryDirectory() as temporary:
+        separated = Path(temporary) / executable.name
+        shutil.copyfile(executable, separated)
+        environment = {**os.environ, "PATH": str(executable.parent) + os.pathsep + os.environ["PATH"]}
+        missing_dll = subprocess.run(
+            [str(separated), "--version"], cwd=executable.parent, env=environment,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+        assert missing_dll.returncode == 12, missing_dll
+        assert "Cannot load a compatible WinDivert.dll beside goodbyedpi.exe." in missing_dll.stderr, missing_dll
+        count += 1
+
         domain_list = Path(temporary) / "example domains.txt"
         domain_list.write_text("example.test\n", encoding="ascii")
         run(["--check-config", "--blacklist", str(domain_list)], output=["Domain list: enabled"])
@@ -132,6 +144,8 @@ def main():
     run(["-9", "--debug-exit"], trace=["open 1", "open 2", "close 2", "close 1"])
     run(["--dns-addr", "192.0.2.53", "--dnsv6-addr", "2001:db8::53"],
         expected=13, trace=["open 1", "dns-flush 0", "recv 1", "close 1"])
+    run(["--dns-addr", "192.0.2.53"], scenario="dns-library", expected=13,
+        trace=["open 1", "dns-system-library 1", "dns-flush 0", "recv 1", "close 1"])
     for resolver, options, length in (
         ("dns4", ["--dns-addr", "192.0.2.53", "--dns-port", "5353"], 52),
         ("dns6", ["--dnsv6-addr", "2001:db8::35", "--dnsv6-port", "5353"], 72),

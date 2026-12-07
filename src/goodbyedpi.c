@@ -34,7 +34,7 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
         uint64_t now = timed ? GetTickCount64() : 0;
         enum packet_decision decision = packet_process(engine, &sink, packet, length, &address, now);
         if (decision == PACKET_FORWARD_UPDATED)
-            WinDivertHelperCalcChecksums(packet, length, &address, 0);
+            divert.calc_checksums(packet, length, &address, 0);
         if (decision != PACKET_CONSUMED)
             runtime_send(runtime, packet, length, &address);
         if (runtime->publish_status) {
@@ -122,6 +122,10 @@ static BOOL WINAPI console_control(DWORD event) {
 int main(int argc, char *argv[]) {
     SetDllDirectoryA("");
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+    if (!divert_load()) {
+        fputs("Cannot load a compatible WinDivert.dll beside goodbyedpi.exe.\n", stderr);
+        return ERROR_DRIVER_OPEN;
+    }
 
     // A staged update must validate while the installed service is still running.
     if (argc > 1 && (!strcmp(argv[1], "--check-config") || !strcmp(argv[1], "--version") ||

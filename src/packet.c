@@ -197,7 +197,7 @@ static void send_native_fragment(const struct packet_sink *sink, WINDIVERT_ADDRE
     addr.IPChecksum = 0;
     addr.TCPChecksum = 0;
 
-    WinDivertHelperCalcChecksums(
+    divert.calc_checksums(
         packet, packetLen, &addr, 0
     );
     sink->send(sink->context, packet, packetLen, &addr);
@@ -282,7 +282,7 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
     struct packet_view view = {.bytes = packet, .length = length, .address = *address};
     void *data = NULL;
     if (!length || length > MAX_PACKET_SIZE ||
-        !WinDivertHelperParsePacket(packet, length, &view.ipv4, &view.ipv6, NULL, NULL, NULL,
+        !divert.parse_packet(packet, length, &view.ipv4, &view.ipv6, NULL, NULL, NULL,
                                    &view.tcp, &view.udp, &data, &view.data_length, NULL, NULL) ||
         (!view.ipv4 && !view.ipv6))
         return PACKET_FORWARD;

@@ -16,11 +16,6 @@ SERVICE_STATUS_HANDLE WINAPI stub_register_handler(const char *name,
     LPHANDLER_FUNCTION_EX handler, void *context);
 BOOL WINAPI stub_set_service_status(SERVICE_STATUS_HANDLE handle, SERVICE_STATUS *status);
 
-#define WinDivertOpen stub_open
-#define WinDivertRecv stub_recv
-#define WinDivertSend stub_send
-#define WinDivertShutdown stub_shutdown
-#define WinDivertClose stub_close
 #define StartServiceCtrlDispatcherA stub_start_dispatcher
 #define RegisterServiceCtrlHandlerExA stub_register_handler
 #define SetServiceStatus stub_set_service_status

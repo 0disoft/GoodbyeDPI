@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "config.h"
 #include "runtime.h"
+#include "windows-library.h"
 
 #define FILTER_PASSIVE_BLOCK_QUIC "outbound and !impostor and !loopback and udp " \
         "and udp.DstPort == 443 and udp.PayloadLength >= 1200 " \
@@ -13,7 +14,7 @@ bool runtime_stopping(struct runtime *runtime) {
 void runtime_request_stop(struct runtime *runtime) {
     AcquireSRWLockExclusive(&runtime->lock);
     if (!InterlockedExchange(&runtime->stopping, 1) && runtime->receive &&
-        !WinDivertShutdown(runtime->receive, WINDIVERT_SHUTDOWN_RECV)) {
+        !divert.shutdown(runtime->receive, WINDIVERT_SHUTDOWN_RECV)) {
         DWORD error = GetLastError();
         if (!CancelIoEx(runtime->receive, NULL) && GetLastError() != ERROR_NOT_FOUND)
             fprintf(stderr, "WinDivert shutdown failed (Windows error %lu).\n",
@@ -24,7 +25,7 @@ void runtime_request_stop(struct runtime *runtime) {
 
 static HANDLE open_filter(struct runtime *runtime, const char *name, const char *filter,
                           UINT64 flags) {
-    HANDLE handle = WinDivertOpen(filter, WINDIVERT_LAYER_NETWORK, 0, flags);
+    HANDLE handle = divert.open(filter, WINDIVERT_LAYER_NETWORK, 0, flags);
     if (handle == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
         runtime->last_error = error;
@@ -82,7 +83,7 @@ void runtime_close(struct runtime *runtime) {
     ReleaseSRWLockExclusive(&runtime->lock);
     while (runtime->filter_count) {
         HANDLE handle = runtime->filters[--runtime->filter_count];
-        if (!WinDivertClose(handle))
+        if (!divert.close(handle))
             fprintf(stderr, "WinDivert close failed (Windows error %lu).\n",
                     (unsigned long)GetLastError());
     }
@@ -94,13 +95,13 @@ void runtime_close(struct runtime *runtime) {
 
 BOOL runtime_recv(struct runtime *runtime, void *packet, UINT capacity, UINT *length,
                   WINDIVERT_ADDRESS *address) {
-    return WinDivertRecv(runtime->receive, packet, capacity, length, address);
+    return divert.recv(runtime->receive, packet, capacity, length, address);
 }
 
 BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
                   const WINDIVERT_ADDRESS *address) {
     UINT sent = 0;
-    BOOL sent_ok = WinDivertSend(runtime->receive, packet, length, &sent, address);
+    BOOL sent_ok = divert.send(runtime->receive, packet, length, &sent, address);
     if (sent_ok && sent == length) {
         if (runtime->publish_status)
             ++runtime->sent;
@@ -116,7 +117,7 @@ BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
 }
 
 void flush_dns_cache(void) {
-    HMODULE dnsapi = LoadLibraryA("dnsapi.dll");
+    HMODULE dnsapi = load_system_library(L"dnsapi.dll");
     if (!dnsapi) {
         fputs("Cannot load dnsapi.dll to flush the DNS cache.\n", stderr);
         return;
