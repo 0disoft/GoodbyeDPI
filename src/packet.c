@@ -140,69 +140,46 @@ static bool change_http(const struct app_config *config, struct packet_view *vie
     return true;
 }
 
-/** Fragment and send the packet.
- *
- * This function cuts off the end of the packet (step=0) or
- * the beginning of the packet (step=1) with fragment_size bytes.
- */
-static bool send_native_fragment(const struct packet_sink *sink, WINDIVERT_ADDRESS addr,
-                        char *packet, UINT packetLen, PVOID packet_data,
-                        UINT packet_dataLen, int packet_v4, int packet_v6,
-                        PWINDIVERT_IPHDR ppIpHdr, PWINDIVERT_IPV6HDR ppIpV6Hdr,
-                        PWINDIVERT_TCPHDR ppTcpHdr,
-                        unsigned int fragment_size, int step) {
-    char packet_bak[MAX_PACKET_SIZE];
-    memcpy(packet_bak, packet, packetLen);
-    UINT orig_packetLen = packetLen;
+static bool send_native_fragment(const struct packet_sink *sink, const struct packet_view *view,
+                                 unsigned int offset, bool tail) {
+    char fragment[MAX_PACKET_SIZE];
+    UINT removed = tail ? offset : view->data_length - offset;
+    UINT length = view->length - removed;
 
-    if (fragment_size >= packet_dataLen) {
-        if (step == 1)
-            fragment_size = 0;
-        else
-            return false;
+    if (tail) {
+        size_t headers = (size_t)(view->data - view->bytes);
+        size_t payload = view->data_length - offset;
+        memcpy(fragment, view->bytes, headers);
+        memcpy(fragment + headers, view->data + offset, payload);
+        // Preserve bytes beyond the parsed IP packet, if the capture includes them.
+        size_t end = headers + payload;
+        if (end < length)
+            memcpy(fragment + end, view->bytes + end, length - end);
+    } else {
+        memcpy(fragment, view->bytes, length);
     }
 
-    if (step == 0) {
-        ppTcpHdr->Fin = 0; // Only the fragment ending at the original sequence boundary carries FIN.
-        if (packet_v4)
-            ppIpHdr->Length = htons(
-                ntohs(ppIpHdr->Length) -
-                packet_dataLen + fragment_size
-            );
-        else if (packet_v6)
-            ppIpV6Hdr->Length = htons(
-                ntohs(ppIpV6Hdr->Length) -
-                packet_dataLen + fragment_size
-            );
-        packetLen = packetLen - packet_dataLen + fragment_size;
+    if (view->ipv4) {
+        WINDIVERT_IPHDR ip = *view->ipv4;
+        ip.Length = htons(ntohs(ip.Length) - removed);
+        memcpy(fragment, &ip, sizeof(ip));
+    } else {
+        WINDIVERT_IPV6HDR ip = *view->ipv6;
+        ip.Length = htons(ntohs(ip.Length) - removed);
+        memcpy(fragment, &ip, sizeof(ip));
     }
+    WINDIVERT_TCPHDR tcp = *view->tcp;
+    if (tail)
+        tcp.SeqNum = htonl(ntohl(tcp.SeqNum) + offset);
+    else
+        tcp.Fin = 0;
+    memcpy(fragment + ((const char *)view->tcp - view->bytes), &tcp, sizeof(tcp));
 
-    else if (step == 1) {
-        if (packet_v4)
-            ppIpHdr->Length = htons(
-                ntohs(ppIpHdr->Length) - fragment_size
-            );
-        else if (packet_v6)
-            ppIpV6Hdr->Length = htons(
-                ntohs(ppIpV6Hdr->Length) - fragment_size
-            );
-        memmove(packet_data,
-                (char*)packet_data + fragment_size,
-                packet_dataLen - fragment_size);
-        packetLen -= fragment_size;
-
-        ppTcpHdr->SeqNum = htonl(ntohl(ppTcpHdr->SeqNum) + fragment_size);
-    }
-
+    WINDIVERT_ADDRESS addr = view->address;
     addr.IPChecksum = 0;
     addr.TCPChecksum = 0;
-
-    divert.calc_checksums(
-        packet, packetLen, &addr, 0
-    );
-    bool sent = sink->send(sink->context, packet, packetLen, &addr);
-    memcpy(packet, packet_bak, orig_packetLen);
-    return sent;
+    divert.calc_checksums(fragment, length, &addr, 0);
+    return sink->send(sink->context, fragment, length, &addr);
 }
 
 
@@ -366,15 +343,11 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
     if (changed && config->do_native_frag) {
         unsigned int offset = fragment_offset(config, &view, https, sni);
         if (offset && offset < view.data_length &&
-            send_native_fragment(sink, view.address, view.bytes, view.length, view.data,
-                                 view.data_length, !ipv6, ipv6, view.ipv4, view.ipv6, view.tcp,
-                                 offset, config->do_reverse_frag) &&
-            send_native_fragment(sink, view.address, view.bytes, view.length, view.data,
-                                 view.data_length, !ipv6, ipv6, view.ipv4, view.ipv6, view.tcp,
-                                 offset, !config->do_reverse_frag)) {
+            send_native_fragment(sink, &view, offset, config->do_reverse_frag) &&
+            send_native_fragment(sink, &view, offset, !config->do_reverse_frag)) {
             return PACKET_CONSUMED;
         }
-        // Forward the restored packet if a fragment failed to send. Any accepted
+        // Forward the original packet if a fragment failed to send. Any accepted
         // fragment has the same bytes and sequence range as part of this packet.
     }
     return changed ? PACKET_FORWARD_UPDATED : PACKET_FORWARD;
