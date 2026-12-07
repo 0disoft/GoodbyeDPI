@@ -137,7 +137,7 @@ The program loads WinDivert driver which uses Windows Filtering Platform to set 
 
 # How to build from source
 
-This project can be built using **GNU Make** and [**mingw**](https://mingw-w64.org). The only dependency is [WinDivert](https://github.com/basil00/Divert).
+This project uses C17 and can be built with **GNU Make** and [**MinGW-w64 GCC**](https://mingw-w64.org). The only dependency is [WinDivert](https://github.com/basil00/Divert).
 
 To build x86 exe run:
 
