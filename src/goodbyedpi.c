@@ -123,7 +123,16 @@ static BOOL WINAPI console_control(DWORD event) {
     return TRUE;
 }
 
-int main(int argc, char *argv[]) {
+static void cancel_console_selection(void) {
+    CONSOLE_SELECTION_INFO selection;
+    if (GetConsoleSelectionInfo(&selection) && (selection.dwFlags & CONSOLE_SELECTION_IN_PROGRESS)) {
+        HWND window = GetConsoleWindow();
+        if (window)
+            PostMessageW(window, WM_KEYDOWN, VK_ESCAPE, 1);
+    }
+}
+
+static int run_application(int argc, char *argv[]) {
     SetDllDirectoryA("");
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
     if (!divert_load()) {
@@ -147,5 +156,27 @@ int main(int argc, char *argv[]) {
     }
     code = app_run(argc, argv, &console_runtime, NULL, NULL);
     SetConsoleCtrlHandler(console_control, FALSE);
+    return code;
+}
+
+int main(int argc, char *argv[]) {
+    // Quick Edit can block console output before WinDivert filters are opened.
+    // Open the attached console even when stdin is redirected.
+    HANDLE input = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               NULL, OPEN_EXISTING, 0, NULL);
+    DWORD mode;
+    bool quick_edit_disabled = input != INVALID_HANDLE_VALUE && GetConsoleMode(input, &mode) &&
+                               (mode & ENABLE_QUICK_EDIT_MODE) &&
+                               SetConsoleMode(input, (mode | ENABLE_EXTENDED_FLAGS) & ~(DWORD)ENABLE_QUICK_EDIT_MODE);
+    // Disabling Quick Edit leaves any existing selection in progress.
+    if (input != INVALID_HANDLE_VALUE)
+        cancel_console_selection();
+
+    int code = run_application(argc, argv);
+
+    if (quick_edit_disabled && GetConsoleMode(input, &mode))
+        SetConsoleMode(input, mode | ENABLE_EXTENDED_FLAGS | ENABLE_QUICK_EDIT_MODE);
+    if (input != INVALID_HANDLE_VALUE)
+        CloseHandle(input);
     return code;
 }
