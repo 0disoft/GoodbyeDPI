@@ -46,17 +46,19 @@ static int read_status(char *text, size_t capacity) {
         return (int)error;
     }
 
-    char snapshot[640] = {0};
+    char snapshot[GOODBYEDPI_STATUS_TEXT_CAPACITY] = {0};
     DWORD size = sizeof(snapshot);
     LSTATUS result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_STATUS_VALUE,
         RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, snapshot, &size);
     char expected_pid[40];
-    snprintf(expected_pid, sizeof(expected_pid), "\r\nPID: %lu\r\n", (unsigned long)status.dwProcessId);
+    snprintf(expected_pid, sizeof(expected_pid), GOODBYEDPI_STATUS_PID_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
+             (unsigned long)status.dwProcessId);
     char expected_exit[40];
-    snprintf(expected_exit, sizeof(expected_exit), "\r\nExit code: %lu\r\n",
+    snprintf(expected_exit, sizeof(expected_exit), GOODBYEDPI_STATUS_EXIT_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
              (unsigned long)status.dwServiceSpecificExitCode);
     bool current = result == ERROR_SUCCESS && (status.dwCurrentState == SERVICE_STOPPED
-        ? (strstr(snapshot, "\r\nEngine: stopped\r\n") || strstr(snapshot, "\r\nEngine: failed\r\n")) &&
+        ? (strstr(snapshot, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_STOPPED GOODBYEDPI_STATUS_LINE_END) ||
+           strstr(snapshot, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_FAILED GOODBYEDPI_STATUS_LINE_END)) &&
           strstr(snapshot, expected_exit)
         : status.dwProcessId && strstr(snapshot, expected_pid));
     const char *scope = current && status.dwCurrentState == SERVICE_STOPPED ? "Last run\r\n" : "";

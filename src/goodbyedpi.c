@@ -104,7 +104,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
 
 finished:
     runtime_close(runtime);
-    status_publish(runtime, code ? "failed" : "stopped", code);
+    status_publish(runtime, code ? GOODBYEDPI_STATUS_FAILED : GOODBYEDPI_STATUS_STOPPED, code);
     packet_engine_release(&engine);
     config_release(&config);
     return code;

@@ -33,10 +33,12 @@ void status_publish(struct runtime *runtime, const char *phase, int result) {
     if (!runtime->publish_status)
         return;
 
-    char text[640];
+    char text[GOODBYEDPI_STATUS_TEXT_CAPACITY];
     int size = snprintf(text, sizeof(text),
-        "Version: " GOODBYEDPI_VERSION "\r\nProfile: %s\r\n"
-        "Engine: %s\r\nPID: %lu\r\nExit code: %d\r\nLast Windows error: %lu\r\n"
+        "Version: " GOODBYEDPI_VERSION "\r\nProfile: %s"
+        GOODBYEDPI_STATUS_ENGINE_FIELD "%s" GOODBYEDPI_STATUS_PID_FIELD "%lu"
+        GOODBYEDPI_STATUS_EXIT_FIELD "%d" GOODBYEDPI_STATUS_LINE_END
+        "Last Windows error: %lu\r\n"
         "Packets received: %llu\r\nPackets sent: %llu\r\n"
         "Original packets consumed: %llu\r\nSend failures: %llu\r\n",
         runtime->profile[0] ? runtime->profile : "(CLI/default)", phase,

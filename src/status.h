@@ -5,6 +5,15 @@
 #define GOODBYEDPI_STATUS_KEY "SOFTWARE\\0disoft\\GoodbyeDPI"
 #define GOODBYEDPI_STATUS_VALUE "ServiceStatusV1"
 
+enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
+
+#define GOODBYEDPI_STATUS_LINE_END "\r\n"
+#define GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_LINE_END "Engine: "
+#define GOODBYEDPI_STATUS_PID_FIELD GOODBYEDPI_STATUS_LINE_END "PID: "
+#define GOODBYEDPI_STATUS_EXIT_FIELD GOODBYEDPI_STATUS_LINE_END "Exit code: "
+#define GOODBYEDPI_STATUS_STOPPED "stopped"
+#define GOODBYEDPI_STATUS_FAILED "failed"
+
 struct runtime;
 void status_publish(struct runtime *runtime, const char *phase, int result);
 
