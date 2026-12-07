@@ -16,6 +16,7 @@ static unsigned int status_key_opens;
 static unsigned int status_writes;
 static LPHANDLER_FUNCTION_EX service_control;
 static void *service_context;
+static HANDLE receive_shutdown;
 static const char *capture_filter;
 static __typeof__(&WinDivertHelperEvalFilter) eval_filter;
 
@@ -302,14 +303,45 @@ HANDLE stub_open(const char *filter, WINDIVERT_LAYER layer, INT16 priority, UINT
     return (HANDLE)(uintptr_t)opens;
 }
 
-BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
-               WINDIVERT_ADDRESS *address) {
-    (void)handle;
-    if (!strcmp(scenario(), "service-stop")) {
-        service_control(SERVICE_CONTROL_STOP, 0, NULL, service_context);
-        SetLastError(ERROR_NO_DATA);
+static DWORD WINAPI request_service_stop(void *context) {
+    DWORD result = service_control(SERVICE_CONTROL_STOP, 0, NULL, context);
+    if (result)
+        return result;
+    return service_control(SERVICE_CONTROL_STOP, 0, NULL, context);
+}
+
+static BOOL wait_for_receive_shutdown(HANDLE handle) {
+    receive_shutdown = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!receive_shutdown)
+        return FALSE;
+
+    trace("recv-wait", (unsigned long)(uintptr_t)handle);
+    HANDLE thread = CreateThread(NULL, 0, request_service_stop, service_context, 0, NULL);
+    if (!thread) {
+        CloseHandle(receive_shutdown);
+        receive_shutdown = NULL;
         return FALSE;
     }
+
+    DWORD result;
+    if (WaitForSingleObject(receive_shutdown, 5000) != WAIT_OBJECT_0 ||
+        WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0 ||
+        !GetExitCodeThread(thread, &result) || result != NO_ERROR) {
+        fputs("The service stop callback did not release the receive operation.\n", stderr);
+        ExitProcess(ERROR_OPERATION_ABORTED);
+    }
+    CloseHandle(thread);
+    CloseHandle(receive_shutdown);
+    receive_shutdown = NULL;
+    trace("recv-released", (unsigned long)(uintptr_t)handle);
+    SetLastError(ERROR_NO_DATA);
+    return FALSE;
+}
+
+BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
+               WINDIVERT_ADDRESS *address) {
+    if (!strcmp(scenario(), "service-stop"))
+        return wait_for_receive_shutdown(handle);
 
     trace("recv", ++reads);
     memset(address, 0, sizeof(*address));
@@ -410,8 +442,9 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
 }
 
 BOOL stub_shutdown(HANDLE handle, WINDIVERT_SHUTDOWN how) {
-    (void)how;
     trace("shutdown", (unsigned long)(uintptr_t)handle);
+    if (receive_shutdown)
+        return how == WINDIVERT_SHUTDOWN_RECV && SetEvent(receive_shutdown);
     return TRUE;
 }
 
