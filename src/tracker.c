@@ -42,51 +42,56 @@ static unsigned char *record_at(const struct tracker *table, size_t slot) {
 }
 
 // Expiry and insertion inspect just one fixed-size bucket. Live entries are never evicted.
-static size_t find_slot(struct tracker *table, const void *key, size_t length, uint64_t now,
-                        size_t *vacant) {
-    *vacant = SIZE_MAX;
+struct tracker_slot tracker_probe(struct tracker *table, const void *key, size_t length,
+                                  uint64_t now, void *value) {
+    struct tracker_slot vacant = {.index = SIZE_MAX};
+    if (!table->capacity || !length || length > table->key_capacity)
+        return vacant;
     size_t start = bucket_start(table, key, length);
     for (size_t slot = start; slot < start + TRACKER_WAYS; ++slot) {
         struct tracker_entry *entry = &table->entries[slot];
         if (entry->expires <= now) {
-            if (*vacant == SIZE_MAX)
-                *vacant = slot;
+            if (vacant.index == SIZE_MAX)
+                vacant.index = slot;
             entry->expires = 0;
         } else if (entry->length == length && !memcmp(record_at(table, slot), key, length)) {
-            return slot;
+            if (value)
+                memcpy(value, record_at(table, slot) + table->key_capacity, table->value_size);
+            return (struct tracker_slot){.index = slot, .found = true};
         }
     }
-    return SIZE_MAX;
+    return vacant;
+}
+
+bool tracker_store_slot(struct tracker *table, struct tracker_slot slot, const void *key,
+                        size_t length, uint64_t now, uint64_t lifetime, const void *value) {
+    if (slot.index == SIZE_MAX || !lifetime || lifetime > UINT64_MAX - now)
+        return false;
+    unsigned char *record = record_at(table, slot.index);
+    if (!slot.found)
+        memcpy(record, key, length);
+    memcpy(record + table->key_capacity, value, table->value_size);
+    table->entries[slot.index] = (struct tracker_entry){.expires = now + lifetime, .length = length};
+    return true;
+}
+
+void tracker_consume_slot(struct tracker *table, struct tracker_slot slot) {
+    if (slot.found)
+        table->entries[slot.index].expires = 0;
 }
 
 bool tracker_lookup(struct tracker *table, const void *key, size_t length,
                     uint64_t now, void *value, bool consume) {
-    if (!table->capacity || !length || length > table->key_capacity)
-        return false;
-    size_t vacant;
-    size_t slot = find_slot(table, key, length, now, &vacant);
-    if (slot == SIZE_MAX)
-        return false;
-    memcpy(value, record_at(table, slot) + table->key_capacity, table->value_size);
+    struct tracker_slot slot = tracker_probe(table, key, length, now, value);
     if (consume)
-        table->entries[slot].expires = 0;
-    return true;
+        tracker_consume_slot(table, slot);
+    return slot.found;
 }
 
 bool tracker_store(struct tracker *table, const void *key, size_t length,
                    uint64_t now, uint64_t lifetime, const void *value) {
-    if (!table->capacity || !length || length > table->key_capacity ||
-        !lifetime || lifetime > UINT64_MAX - now)
+    if (!lifetime || lifetime > UINT64_MAX - now)
         return false;
-    size_t vacant;
-    size_t slot = find_slot(table, key, length, now, &vacant);
-    if (slot == SIZE_MAX)
-        slot = vacant;
-    if (slot == SIZE_MAX)
-        return false;
-    unsigned char *record = record_at(table, slot);
-    memcpy(record, key, length);
-    memcpy(record + table->key_capacity, value, table->value_size);
-    table->entries[slot] = (struct tracker_entry){.expires = now + lifetime, .length = length};
-    return true;
+    struct tracker_slot slot = tracker_probe(table, key, length, now, NULL);
+    return tracker_store_slot(table, slot, key, length, now, lifetime, value);
 }

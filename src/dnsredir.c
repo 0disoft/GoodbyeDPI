@@ -54,10 +54,10 @@ enum dns_route dns_track_query(struct tracker *table, bool ipv6, const struct en
         return DNS_FORWARD;
 
     struct dns_mapping mapping = {.original = *destination};
-    if (tracker_lookup(table, key, size, now, &mapping, false) &&
-        !endpoint_equal(&mapping.original, destination))
+    struct tracker_slot slot = tracker_probe(table, key, size, now, &mapping);
+    if (slot.found && !endpoint_equal(&mapping.original, destination))
         mapping.ambiguous = true;
-    if (!tracker_store(table, key, size, now, DNS_LIFETIME_MS, &mapping) || mapping.ambiguous)
+    if (!tracker_store_slot(table, slot, key, size, now, DNS_LIFETIME_MS, &mapping) || mapping.ambiguous)
         return DNS_UNTRACKED;
     return endpoint_equal(destination, resolver) ? DNS_FORWARD : DNS_REDIRECT;
 }
@@ -69,10 +69,13 @@ bool dns_track_reply(struct tracker *table, bool ipv6, const struct endpoint *cl
         return false;
     uint8_t key[DNS_KEY_MAX];
     size_t size = dns_key(key, ipv6, client, resolver, message, length, true);
-    struct dns_mapping mapping;
-    if (!size || !tracker_lookup(table, key, size, now, &mapping, false) || mapping.ambiguous)
+    if (!size)
         return false;
-    tracker_lookup(table, key, size, now, &mapping, true);
+    struct dns_mapping mapping;
+    struct tracker_slot slot = tracker_probe(table, key, size, now, &mapping);
+    if (!slot.found || mapping.ambiguous)
+        return false;
+    tracker_consume_slot(table, slot);
     *original = mapping.original;
     return !endpoint_equal(original, resolver);
 }
