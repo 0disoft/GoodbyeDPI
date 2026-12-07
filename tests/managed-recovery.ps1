@@ -32,6 +32,9 @@ $controller | Add-Member ScriptMethod Start {
         $script:nextState = 'Running'
         throw 'start-response lost'
     }
+    if ($script:fault -eq 'restore-error' -and $script:image -eq 'candidate') {
+        throw 'candidate start failed'
+    }
     $script:state = 'Running'
 }
 $registry = [pscustomobject] @{}
@@ -58,6 +61,13 @@ function Stop-Service([string] $Name, [switch] $NoWait) {
 }
 function Set-ImagePath([string] $ImagePath) {
     if ($script:state -ne 'Stopped') { throw 'Image changed before the service stopped.' }
+    if ($script:fault -eq 'restore-error' -and $ImagePath -eq 'previous') {
+        throw 'image restore failed'
+    }
+    if ($script:fault -eq 'foreign-image' -and $ImagePath -eq 'candidate') {
+        $script:image = 'foreign'
+        throw 'change-response lost'
+    }
     $script:image = $ImagePath
     if ($script:fault -eq 'change-response') {
         $script:fault = $null
@@ -98,6 +108,31 @@ Check-Recovery 'change-response' 'Running' 1 1
 Check-Recovery 'change-response' 'Stopped' 0 0
 Check-Recovery 'start-response' 'Running' 2 2
 Check-Recovery 'install-response' '' 0 0
+
+function Check-RecoveryFailure([string] $Fault, [string] $ActivationError, [string] $RecoveryError,
+                               [string] $ExpectedImage, [int] $Starts) {
+    $script:fault = $Fault
+    $script:image = 'previous'
+    $script:state = 'Running'
+    $script:starts = $script:stops = 0
+    $script:nextState = $null
+    $failure = ''
+    try {
+        Switch-Revision (Get-ManagedService) @{ Id = 'candidate' } 'default' | Out-Null
+    } catch {
+        $failure = $_.Exception.Message
+    }
+    if (!$failure.Contains($ActivationError) -or !$failure.Contains($RecoveryError)) {
+        throw "Both error causes are required for $Fault. Received: $failure"
+    }
+    if ($script:image -ne $ExpectedImage -or $script:state -ne 'Stopped' -or
+        $script:starts -ne $Starts -or $script:stops -ne 1) {
+        throw "Unexpected service changes after $Fault (image $script:image, state $script:state, starts $script:starts, stops $script:stops)."
+    }
+}
+
+Check-RecoveryFailure 'restore-error' 'candidate start failed' 'image restore failed' 'candidate' 1
+Check-RecoveryFailure 'foreign-image' 'change-response lost' 'service image path changed outside this operation' 'foreign' 0
 
 $script:fault = 'diagnostics'
 $script:image = 'previous'
