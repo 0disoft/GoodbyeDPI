@@ -187,12 +187,22 @@ static void test_tls(void) {
     assert(tls_find_sni(hello, length + extension_size, &host) == PARSE_INVALID);
 }
 
+static void test_auto_ttl(void) {
+    assert(tcp_get_auto_ttl(61, 1, 4, 3, 10) == 2);
+    assert(tcp_get_auto_ttl(125, 1, 4, 3, 10) == 2);
+    assert(tcp_get_auto_ttl(55, 1, 20, 3, 10) == 0);
+    assert(tcp_get_auto_ttl(49, 1, 20, 3, 10) == 0);
+    assert(tcp_get_auto_ttl(62, 1, 4, 3, 10) == 0);
+    assert(tcp_get_auto_ttl(50, 1, 4, 3, 5) == 5);
+}
+
 int main(void) {
     test_bounded_tracker();
     test_dns(false);
     test_dns(true);
     test_tcp(false);
     test_tcp(true);
+    test_auto_ttl();
     test_http();
     test_tls();
     puts("Tracker, IPv4/IPv6 DNS and TCP, HTTP and TLS tests passed.");

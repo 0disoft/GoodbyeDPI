@@ -27,7 +27,6 @@ int tcp_get_auto_ttl(const uint8_t ttl, const uint8_t autottl1,
                      const uint8_t autottl2, const uint8_t minhops,
                      const uint8_t maxttl) {
     uint8_t nhops = 0;
-    uint8_t ttl_of_fake_packet = 0;
 
     if (ttl > 98 && ttl < 128) {
         nhops = 128 - ttl;
@@ -43,9 +42,13 @@ int tcp_get_auto_ttl(const uint8_t ttl, const uint8_t autottl1,
         return 0;
     }
 
-    ttl_of_fake_packet = nhops - autottl2;
+    int ttl_of_fake_packet = nhops - autottl2;
     if (ttl_of_fake_packet < autottl2 && nhops <= 9) {
-        ttl_of_fake_packet = nhops - autottl1 - trunc((autottl2 - autottl1) * ((float)nhops/10));
+        ttl_of_fake_packet = nhops - autottl1 - (int)trunc((autottl2 - autottl1) * ((float)nhops/10));
+    }
+
+    if (ttl_of_fake_packet <= 0) {
+        return 0;
     }
 
     if (maxttl && ttl_of_fake_packet > maxttl) {
