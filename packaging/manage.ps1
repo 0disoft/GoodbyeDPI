@@ -43,6 +43,26 @@ function Protect-Root {
     Set-Acl -LiteralPath $root -AclObject $acl
 }
 
+function Assert-ProtectedRoot([string] $Path) {
+    $acl = Get-Acl -LiteralPath $Path
+    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+    $trusted = @('S-1-5-18', 'S-1-5-32-544') # SYSTEM and Administrators
+    if ($descriptor.Owner.Value -notin $trusted -or $null -eq $descriptor.DiscretionaryAcl) {
+        throw "The installation directory must be owned and protected by administrators: $Path."
+    }
+
+    # Generic read and execute may occur in inherited access rules.
+    $readOnly = [Security.AccessControl.FileSystemRights]::ReadAndExecute -bor
+                [Security.AccessControl.FileSystemRights]::Synchronize -bor 0xa0000000
+    foreach ($entry in $descriptor.DiscretionaryAcl) {
+        if ($entry -isnot [Security.AccessControl.QualifiedAce] -or
+            ($entry.AceQualifier -eq 'AccessAllowed' -and $entry.SecurityIdentifier.Value -notin $trusted -and
+             ($entry.AccessMask -band (-bnot $readOnly)))) {
+            throw "The installation directory grants unsafe access: $Path."
+        }
+    }
+}
+
 function Get-ManagedService {
     Get-CimInstance -ClassName Win32_Service -Filter "Name = '$serviceName'"
 }
@@ -238,6 +258,7 @@ if (!(Test-Path -LiteralPath $root)) {
     Protect-Root
 }
 Assert-Directory $root
+Assert-ProtectedRoot $root
 if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
 Assert-Directory $revisions
 $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')

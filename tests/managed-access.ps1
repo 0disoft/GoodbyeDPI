@@ -1,0 +1,37 @@
+# Exercise the manager's ACL check without touching Program Files or registering a service.
+$ErrorActionPreference = 'Stop'
+$manager = Join-Path $PSScriptRoot '..\packaging\manage.ps1'
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($manager, [ref] $tokens, [ref] $errors)
+if ($errors) { throw ($errors | Out-String) }
+$definition = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-ProtectedRoot'
+}, $false)
+. ([scriptblock]::Create($definition.Extent.Text))
+
+function Get-Acl([string] $LiteralPath) {
+    if ($LiteralPath -ne 'C:\Test\GoodbyeDPI') { throw 'Unexpected ACL lookup.' }
+    $script:fixture
+}
+
+function Check-Access([string] $Sddl, [string] $Rejection = '') {
+    $script:fixture = [Security.AccessControl.DirectorySecurity]::new()
+    $script:fixture.SetSecurityDescriptorSddlForm($Sddl)
+    try { Assert-ProtectedRoot 'C:\Test\GoodbyeDPI' }
+    catch {
+        if ($Rejection -and $_.Exception.Message.Contains($Rejection)) { return }
+        throw
+    }
+    if ($Rejection) { throw "Unsafe security descriptor was accepted: $Sddl" }
+}
+
+$safe = 'O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)'
+Check-Access $safe
+Check-Access ($safe + '(A;OICIIO;GRGX;;;AU)')
+Check-Access ($safe -replace '^O:BA', 'O:BU') 'owned and protected'
+Check-Access 'O:BAG:BA' 'owned and protected'
+Check-Access ($safe + '(A;OICI;GW;;;BU)') 'unsafe access'
+Check-Access ($safe + '(A;OICIIO;FA;;;AU)') 'unsafe access'
+Check-Access ($safe + '(A;;DC;;;WD)') 'unsafe access'
+Write-Output 'Managed installation ACL checks passed.'
