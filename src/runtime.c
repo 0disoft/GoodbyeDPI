@@ -109,6 +109,7 @@ BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
     ++runtime->send_failures;
     runtime->last_send_error = error;
     runtime->last_error = error;
+    runtime->error_stage = STATUS_ERROR_SEND;
     return FALSE;
 }
 

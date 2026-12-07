@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include "runtime.h"
 #include "status.h"
 #include "version.h"
@@ -29,21 +30,27 @@ static void report_storage_error(struct runtime *runtime, const char *phase, LST
     DeregisterEventSource(log);
 }
 
-void status_publish(struct runtime *runtime, const char *phase, int result) {
+void status_publish(struct runtime *runtime, enum status_phase phase, int result) {
     if (!runtime->publish_status)
         return;
 
+    if (!runtime->status_started_at) {
+        FILETIME start, end, kernel, user;
+        if (!GetProcessTimes(GetCurrentProcess(), &start, &end, &kernel, &user))
+            GetSystemTimeAsFileTime(&start);
+        runtime->status_started_at = ((uint64_t)start.dwHighDateTime << 32) | start.dwLowDateTime;
+    }
+    struct status_record record = {
+        .started_at = runtime->status_started_at, .received = runtime->received,
+        .sent = runtime->sent, .consumed = runtime->consumed, .send_failures = runtime->send_failures,
+        .schema = STATUS_RECORD_VERSION, .pid = GetCurrentProcessId(), .result = (uint32_t)result,
+        .last_error = runtime->last_error, .phase = phase, .error_stage = runtime->error_stage,
+        .app_version = GOODBYEDPI_VERSION
+    };
+    _Static_assert(sizeof(record.profile) == sizeof(runtime->profile), "Status profile size");
+    memcpy(record.profile, runtime->profile, sizeof(record.profile));
     char text[GOODBYEDPI_STATUS_TEXT_CAPACITY];
-    int size = snprintf(text, sizeof(text),
-        "Version: " GOODBYEDPI_VERSION "\r\nProfile: %s"
-        GOODBYEDPI_STATUS_ENGINE_FIELD "%s" GOODBYEDPI_STATUS_PID_FIELD "%lu"
-        GOODBYEDPI_STATUS_EXIT_FIELD "%d" GOODBYEDPI_STATUS_LINE_END
-        "Last Windows error: %lu\r\n"
-        "Packets received: %llu\r\nPackets sent: %llu\r\n"
-        "Original packets consumed: %llu\r\nSend failures: %llu\r\n",
-        runtime->profile[0] ? runtime->profile : "(CLI/default)", phase,
-        (unsigned long)GetCurrentProcessId(), result, (unsigned long)runtime->last_error,
-        runtime->received, runtime->sent, runtime->consumed, runtime->send_failures);
+    int size = status_format_text(text, sizeof(text), &record);
     if (size < 0 || (size_t)size >= sizeof(text))
         return;
 
@@ -53,7 +60,10 @@ void status_publish(struct runtime *runtime, const char *phase, int result) {
     bool writing = error == ERROR_SUCCESS;
     if (writing) {
         error = RegSetValueExA(key, GOODBYEDPI_STATUS_VALUE, 0, REG_SZ, (const BYTE *)text, (DWORD)size + 1);
+        if (error == ERROR_SUCCESS)
+            error = RegSetValueExA(key, GOODBYEDPI_STATUS_RECORD_VALUE, 0, REG_BINARY,
+                                   (const BYTE *)&record, sizeof(record));
         RegCloseKey(key);
     }
-    report_storage_error(runtime, phase, error, writing);
+    report_storage_error(runtime, status_phase_name(phase), error, writing);
 }

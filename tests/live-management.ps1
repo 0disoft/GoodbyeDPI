@@ -26,9 +26,9 @@ function Get-InstalledFile([string] $Leaf) {
     Join-Path (Split-Path -Parent $Matches[1]) $Leaf
 }
 
-function Invoke-Control([string] $Option, [int] $Expected = 0) {
+function Invoke-Control([string] $Option, [int] $Expected = 0, [string] $Executable = $control) {
     $launch = New-Object Diagnostics.ProcessStartInfo
-    $launch.FileName = $control
+    $launch.FileName = $Executable
     $launch.Arguments = $Option
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
@@ -60,7 +60,7 @@ function Test-StandardUser([string] $ExpectedProfile) {
         @'
 param([string] $Control,[string] $Config,[string] $Output)
 $ErrorActionPreference = 'Stop'
-$read = Start-Process -FilePath $Control -ArgumentList '--status' -RedirectStandardOutput "$Output\status.txt" -PassThru -Wait
+$read = Start-Process -FilePath $Control -ArgumentList '--status --json' -RedirectStandardOutput "$Output\status.json" -PassThru -Wait
 if ($read.ExitCode -ne 0) { exit 20 }
 $stop = Start-Process -FilePath $Control -ArgumentList '--stop' -RedirectStandardError "$Output\stop.txt" -PassThru -Wait
 if ($stop.ExitCode -ne 5) { exit 21 }
@@ -89,7 +89,8 @@ exit 0
         } finally {
             $run.Dispose()
         }
-        if ((Get-Content (Join-Path $standard 'status.txt') -Raw) -notmatch "Profile: $ExpectedProfile") {
+        $status = Get-Content (Join-Path $standard 'status.json') -Raw | ConvertFrom-Json
+        if ($status.diagnostics_source -ne 'v2' -or $status.engine.profile -ne $ExpectedProfile) {
             throw 'The standard user could not read engine diagnostics.'
         }
         Write-Output 'Standard user could read status. Service stop and profile writes were denied.'
@@ -111,6 +112,11 @@ try {
     if ((Read-Service).State -ne 'Running' -or (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash -ne $oldHash) {
         throw 'The baseline service did not start.'
     }
+    $legacy = Invoke-Control '--status --json' | ConvertFrom-Json
+    if ($legacy.service_state -ne 'running' -or $legacy.diagnostics_source -ne 'v1' -or
+        $legacy.diagnostics_scope -ne 'current' -or $legacy.engine -or $legacy.legacy_text -notmatch 'Profile: before') {
+        throw 'The new controller could not read the previous release diagnostics.'
+    }
     $oldImage = (Read-Service).PathName
     $invalid = $false
     try { & $manager Update -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile missing }
@@ -126,6 +132,19 @@ try {
     if ($status -notmatch 'Service: running' -or $status -notmatch 'Engine: ready' -or
         $status -notmatch 'Profile: after' -or $status -notmatch 'Packets received: \d+') {
         throw "Incomplete status after update: $status"
+    }
+    $legacyControl = Join-Path $PreviousPackage 'goodbyedpi-control.exe'
+    if ((Invoke-Control '--status' -Executable $legacyControl) -notmatch 'Profile: after') {
+        throw 'The previous controller could not read the new release diagnostics.'
+    }
+    $live = Invoke-Control '--status --json' | ConvertFrom-Json
+    $expectedVersion = 'v' + $ExpectedFileVersion.Substring(0, $ExpectedFileVersion.Length - 2)
+    if ($live.schema_version -ne 1 -or $live.service_state -ne 'running' -or
+        $live.diagnostics_scope -ne 'current' -or $live.diagnostics_source -ne 'v2' -or
+        $live.engine.pid -ne $live.service_pid -or $live.engine.phase -ne 'ready' -or
+        $live.engine.profile -ne 'after' -or $live.engine.version -ne $expectedVersion -or
+        $live.engine.run_id -notmatch '^\d+-[0-9a-f]{16}$' -or $null -eq $live.engine.packets_received) {
+        throw 'The controller did not return structured diagnostics for the active service.'
     }
     if ((Get-Content (Get-InstalledFile 'settings\hosts.txt') -Raw).Trim() -ne 'after.example.test') {
         throw 'The updated settings were not loaded.'
@@ -143,11 +162,20 @@ try {
     Invoke-Control '--stop' | Out-Null
     (Get-Service GoodbyeDPI).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
     if ((Invoke-Control '--status') -notmatch 'Engine: stopped') { throw 'Missing final diagnostics.' }
+    $last = Invoke-Control '--status --json' | ConvertFrom-Json
+    if ($last.diagnostics_scope -ne 'last_run' -or $last.diagnostics_source -ne 'v2' -or
+        $last.engine.run_id -ne $live.engine.run_id -or $last.engine.phase -ne 'stopped') {
+        throw 'The final snapshot does not identify the previous running instance.'
+    }
     & $manager Rollback
     if ((Read-Service).State -ne 'Stopped' -or (Read-Service).PathName -ne $oldImage -or
         (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash -ne $oldHash -or
         (Get-Content (Get-InstalledFile 'settings\hosts.txt') -Raw).Trim() -ne 'before.example.test') {
         throw 'Rollback did not restore the baseline binary, settings and stopped state.'
+    }
+    $rolledBack = Invoke-Control '--status --json' | ConvertFrom-Json
+    if ($rolledBack.diagnostics_scope -ne 'none' -or $rolledBack.engine) {
+        throw 'The rolled-back service exposed diagnostics from the replaced revision.'
     }
     Write-Output 'Rollback restored the baseline binary, settings and stopped state.'
     Invoke-Control '--start' | Out-Null
@@ -158,6 +186,10 @@ try {
     Test-StandardUser 'before'
     & $manager Uninstall
     Invoke-Control '--status' 1060 | Out-Null
+    $missing = Invoke-Control '--status --json' 1060 | ConvertFrom-Json
+    if ($missing.service_state -ne 'not_installed' -or $missing.query_error -ne 1060 -or $missing.engine) {
+        throw 'The status JSON did not describe the missing service.'
+    }
     Write-Output 'Installation, update, failed validation, rollback and uninstall passed.'
 } finally {
     if (Read-Service) { & $manager Uninstall }

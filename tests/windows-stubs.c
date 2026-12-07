@@ -5,6 +5,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "windows-stubs.h"
+#include "../src/config.h"
 #include "../src/runtime.h"
 #include "../src/status.h"
 #include "../src/windows-library.h"
@@ -21,7 +22,7 @@ static const char *capture_filter;
 static __typeof__(&WinDivertHelperEvalFilter) eval_filter;
 
 void stub_flush_dns_cache(void);
-void stubbed_status_publish(struct runtime *runtime, const char *phase, int result);
+void stubbed_status_publish(struct runtime *runtime, enum status_phase phase, int result);
 
 bool stub_divert_load(void) {
     if (!divert_load())
@@ -51,7 +52,7 @@ static void trace(const char *event, unsigned long detail) {
     fprintf(stderr, "stub %s %lu\n", event, detail);
 }
 
-void status_publish(struct runtime *runtime, const char *phase, int result) {
+void status_publish(struct runtime *runtime, enum status_phase phase, int result) {
     if (!runtime->publish_status)
         return;
     if (!strcmp(scenario(), "service-status-storage")) {
@@ -60,7 +61,7 @@ void status_publish(struct runtime *runtime, const char *phase, int result) {
     }
     if (strcmp(scenario(), "service-diagnostics"))
         return;
-    trace(phase, (unsigned long)result);
+    trace(status_phase_name(phase), (unsigned long)result);
     if (result)
         trace("last-error", runtime->last_error);
 }
@@ -80,8 +81,22 @@ LSTATUS WINAPI stub_status_open_key(HKEY key, LPCSTR subkey, DWORD reserved, LPS
 
 LSTATUS WINAPI stub_status_write_key(HKEY key, LPCSTR name, DWORD reserved, DWORD type,
                                     const BYTE *data, DWORD size) {
-    if (key != (HKEY)(uintptr_t)1 || strcmp(name, GOODBYEDPI_STATUS_VALUE) || reserved ||
-        type != REG_SZ || !data || !size || data[size - 1])
+    if (key != (HKEY)(uintptr_t)1 || reserved || !data)
+        return ERROR_INVALID_PARAMETER;
+    if (!strcmp(name, GOODBYEDPI_STATUS_RECORD_VALUE)) {
+        struct status_record record;
+        if (type != REG_BINARY || size != sizeof(record))
+            return ERROR_INVALID_PARAMETER;
+        memcpy(&record, data, sizeof(record));
+        if (!status_record_valid(&record) || record.pid != GetCurrentProcessId() ||
+            record.phase != STATUS_FAILED || record.result != ERROR_DRIVER_RECV ||
+            record.error_stage != STATUS_ERROR_RECEIVE || record.last_error != ERROR_GEN_FAILURE ||
+            record.received != 1 || record.sent != 1 || record.consumed || record.send_failures)
+            return ERROR_INVALID_DATA;
+        trace("status-record-written", record.schema);
+        return ERROR_SUCCESS;
+    }
+    if (strcmp(name, GOODBYEDPI_STATUS_VALUE) || type != REG_SZ || !size || data[size - 1])
         return ERROR_INVALID_PARAMETER;
     if (++status_writes <= 2)
         return ERROR_WRITE_FAULT;

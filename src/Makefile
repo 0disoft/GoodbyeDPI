@@ -87,7 +87,7 @@ goodbyedpi-rc.o: goodbyedpi-rc.rc goodbyedpi.exe.manifest version.h icon.ico
 control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h icon.ico
 	$(CCWINDRES) -D APP_CONTROL goodbyedpi-rc.rc control-rc.o
 
-$(CONTROL): control.o control-rc.o Makefile
+$(CONTROL): control.o status-record.o control-rc.o Makefile
 	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -l:libssp.a -s -o $@
 
 .PRECIOUS: $(TARGET) $(OBJECTS)

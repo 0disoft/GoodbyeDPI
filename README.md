@@ -221,6 +221,14 @@ Packets dropped directly by driver filters do not reach these counters.
 Reading status needs ordinary service query access. Start and Stop use Windows
 service permissions and prompt for elevation if required.
 
+For scripts, run `goodbyedpi-control.exe --status --json`. The versioned
+response reports the Windows service state and query error. With current
+engine diagnostics, `engine` includes a run ID, phase, profile, last error
+stage, and packet counters. `diagnostics_scope` distinguishes the current run
+from the final snapshot of the last run. When reading a legacy engine,
+`diagnostics_source` is `v1` and `legacy_text` carries its original snapshot.
+`--status` continues to print the human-readable view.
+
 To install with your own profiles, add `-SettingsDirectory PATH -Profile NAME`.
 The settings directory contains `profiles.ini` and its relative `.txt` domain
 lists. The installer copies them into an administrator-owned revision under

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include "divert.h"
 #include "profile.h"
+#include "status.h"
 
 struct app_config;
 
@@ -21,6 +22,8 @@ struct runtime {
     unsigned long long send_failures;
     DWORD last_send_error;
     DWORD last_error;
+    enum status_error_stage error_stage;
+    uint64_t status_started_at;
     LSTATUS status_store_error;
     bool status_store_writing;
 };

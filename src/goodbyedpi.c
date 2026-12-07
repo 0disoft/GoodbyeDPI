@@ -26,6 +26,7 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
             if (runtime_stopping(runtime))
                 break;
             runtime->last_error = error;
+            runtime->error_stage = STATUS_ERROR_RECEIVE;
             fprintf(stderr, "WinDivert receive failed (Windows error %lu).\n",
                     (unsigned long)error);
             return ERROR_DRIVER_RECV;
@@ -41,7 +42,7 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
             ++runtime->received;
             runtime->consumed += decision == PACKET_CONSUMED;
             if (now >= next_snapshot) {
-                status_publish(runtime, "ready", 0);
+                status_publish(runtime, STATUS_READY, 0);
                 next_snapshot = now + 1000;
             }
         }
@@ -52,11 +53,13 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
 int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void *), void *context) {
     struct app_config config;
     struct packet_engine engine = {0};
-    status_publish(runtime, "starting", 0);
+    status_publish(runtime, STATUS_STARTING, 0);
     int code = config_parse(&config, argc, argv);
     memcpy(runtime->profile, config.profile, sizeof(config.profile));
-    if (code)
+    if (code) {
+        runtime->error_stage = STATUS_ERROR_CONFIG;
         goto finished;
+    }
     if (config.command == CONFIG_HELP) {
         config_print_help();
         goto finished;
@@ -67,8 +70,10 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     }
 
     code = config_validate(&config);
-    if (code)
+    if (code) {
+        runtime->error_stage = STATUS_ERROR_CONFIG;
         goto finished;
+    }
 
     printf("GoodbyeDPI " GOODBYEDPI_VERSION "\n");
     config_print(&config);
@@ -80,11 +85,14 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     if (!packet_engine_init(&engine, &config)) {
         fputs("Could not allocate connection tracking tables.\n", stderr);
         code = ERROR_CONFIG;
+        runtime->error_stage = STATUS_ERROR_TRACKER;
         goto finished;
     }
 
     puts("Opening filters.");
     code = runtime_open(runtime, &config);
+    if (code)
+        runtime->error_stage = STATUS_ERROR_FILTER;
     if (code || runtime_stopping(runtime))
         goto finished;
 
@@ -97,14 +105,14 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
         flush_dns_cache();
 
     puts("Filters active. GoodbyeDPI is running.");
-    status_publish(runtime, "ready", 0);
+    status_publish(runtime, STATUS_READY, 0);
     if (ready)
         ready(context);
     code = run_packets(runtime, &engine);
 
 finished:
     runtime_close(runtime);
-    status_publish(runtime, code ? GOODBYEDPI_STATUS_FAILED : GOODBYEDPI_STATUS_STOPPED, code);
+    status_publish(runtime, code ? STATUS_FAILED : STATUS_STOPPED, code);
     packet_engine_release(&engine);
     config_release(&config);
     return code;

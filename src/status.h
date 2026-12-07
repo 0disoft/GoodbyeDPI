@@ -1,9 +1,14 @@
 #ifndef GOODBYEDPI_STATUS_H
 #define GOODBYEDPI_STATUS_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
 #define GOODBYEDPI_SERVICE_NAME "GoodbyeDPI"
 #define GOODBYEDPI_STATUS_KEY "SOFTWARE\\0disoft\\GoodbyeDPI"
 #define GOODBYEDPI_STATUS_VALUE "ServiceStatusV1"
+#define GOODBYEDPI_STATUS_RECORD_VALUE "ServiceStatusV2"
 
 enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
 
@@ -14,7 +19,40 @@ enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
 #define GOODBYEDPI_STATUS_STOPPED "stopped"
 #define GOODBYEDPI_STATUS_FAILED "failed"
 
+enum status_phase { STATUS_STARTING = 1, STATUS_READY, STATUS_STOPPED, STATUS_FAILED };
+enum status_error_stage {
+    STATUS_ERROR_NONE, STATUS_ERROR_CONFIG, STATUS_ERROR_TRACKER, STATUS_ERROR_FILTER,
+    STATUS_ERROR_RECEIVE, STATUS_ERROR_SEND
+};
+
+enum { STATUS_RECORD_VERSION = 2 };
+
+struct status_record {
+    uint64_t started_at;
+    uint64_t received;
+    uint64_t sent;
+    uint64_t consumed;
+    uint64_t send_failures;
+    uint32_t schema;
+    uint32_t pid;
+    uint32_t result;
+    uint32_t last_error;
+    uint32_t phase;
+    uint32_t error_stage;
+    char app_version[24];
+    char profile[64];
+};
+
+_Static_assert(offsetof(struct status_record, schema) == 40 &&
+               offsetof(struct status_record, app_version) == 64 &&
+               sizeof(struct status_record) == 152, "Stable V2 registry layout");
+
+const char *status_phase_name(uint32_t phase);
+const char *status_error_stage_name(uint32_t stage);
+bool status_record_valid(const struct status_record *record);
+int status_format_text(char *text, size_t capacity, const struct status_record *record);
+
 struct runtime;
-void status_publish(struct runtime *runtime, const char *phase, int result);
+void status_publish(struct runtime *runtime, enum status_phase phase, int result);
 
 #endif

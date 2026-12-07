@@ -185,7 +185,12 @@ function Clear-Diagnostics {
     try {
         $key = $registry.OpenSubKey('SOFTWARE\0disoft\GoodbyeDPI', $true)
         if ($key) {
-            try { $key.DeleteValue('ServiceStatusV1', $false) } finally { $key.Dispose() }
+            try {
+                $key.DeleteValue('ServiceStatusV1', $false)
+                $key.DeleteValue('ServiceStatusV2', $false)
+            } finally {
+                $key.Dispose()
+            }
         }
     } catch {
         Write-Warning "Could not clear service diagnostics: $_"

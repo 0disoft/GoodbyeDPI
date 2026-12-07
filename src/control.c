@@ -26,47 +26,129 @@ static const char *service_state(DWORD state) {
     }
 }
 
-static int read_status(char *text, size_t capacity) {
+struct control_status {
+    SERVICE_STATUS_PROCESS service;
+    DWORD error;
+    bool has_legacy;
+    bool has_record;
+    struct status_record record;
+    char legacy[GOODBYEDPI_STATUS_TEXT_CAPACITY];
+};
+
+static bool legacy_matches_service(const char *text, const SERVICE_STATUS_PROCESS *service) {
+    char expected[40];
+    if (service->dwCurrentState == SERVICE_STOPPED) {
+        snprintf(expected, sizeof(expected), GOODBYEDPI_STATUS_EXIT_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
+                 (unsigned long)service->dwServiceSpecificExitCode);
+        return (strstr(text, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_STOPPED GOODBYEDPI_STATUS_LINE_END) ||
+                strstr(text, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_FAILED GOODBYEDPI_STATUS_LINE_END)) &&
+            strstr(text, expected);
+    }
+    snprintf(expected, sizeof(expected), GOODBYEDPI_STATUS_PID_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
+             (unsigned long)service->dwProcessId);
+    return service->dwProcessId && strstr(text, expected);
+}
+
+static void read_status(struct control_status *view) {
+    *view = (struct control_status){0};
     SC_HANDLE manager = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
     SC_HANDLE service = manager ? OpenServiceA(manager, GOODBYEDPI_SERVICE_NAME, SERVICE_QUERY_STATUS) : NULL;
-    SERVICE_STATUS_PROCESS status;
     DWORD needed;
-    BOOL found = service && QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
-                         (BYTE *)&status, sizeof(status), &needed);
-    DWORD error = found ? 0 : GetLastError();
+    if (!service || !QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE *)&view->service,
+                                          sizeof(view->service), &needed))
+        view->error = GetLastError();
     if (service)
         CloseServiceHandle(service);
     if (manager)
         CloseServiceHandle(manager);
-    if (!found) {
-        if (error == ERROR_SERVICE_DOES_NOT_EXIST)
+    if (view->error)
+        return;
+
+    DWORD size = sizeof(view->legacy);
+    LSTATUS result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_STATUS_VALUE,
+        RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, view->legacy, &size);
+    if (result != ERROR_SUCCESS || !legacy_matches_service(view->legacy, &view->service))
+        return;
+
+    view->has_legacy = true;
+    size = sizeof(view->record);
+    result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_STATUS_RECORD_VALUE,
+        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &view->record, &size);
+    if (result != ERROR_SUCCESS || size != sizeof(view->record) || !status_record_valid(&view->record))
+        return;
+
+    // A legacy engine or a partial write can leave V1 and V2 from different snapshots.
+    char expected[GOODBYEDPI_STATUS_TEXT_CAPACITY];
+    int length = status_format_text(expected, sizeof(expected), &view->record);
+    if (length >= 0 && (size_t)length < sizeof(expected) && !strcmp(view->legacy, expected))
+        view->has_record = true;
+}
+
+static void format_status(const struct control_status *view, char *text, size_t capacity) {
+    if (view->error) {
+        if (view->error == ERROR_SERVICE_DOES_NOT_EXIST)
             snprintf(text, capacity, "Service: not installed\r\n");
         else
-            snprintf(text, capacity, "Cannot query service (Windows error %lu).\r\n", (unsigned long)error);
-        return (int)error;
+            snprintf(text, capacity, "Cannot query service (Windows error %lu).\r\n", (unsigned long)view->error);
+        return;
     }
-
-    char snapshot[GOODBYEDPI_STATUS_TEXT_CAPACITY] = {0};
-    DWORD size = sizeof(snapshot);
-    LSTATUS result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_STATUS_VALUE,
-        RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, snapshot, &size);
-    char expected_pid[40];
-    snprintf(expected_pid, sizeof(expected_pid), GOODBYEDPI_STATUS_PID_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
-             (unsigned long)status.dwProcessId);
-    char expected_exit[40];
-    snprintf(expected_exit, sizeof(expected_exit), GOODBYEDPI_STATUS_EXIT_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
-             (unsigned long)status.dwServiceSpecificExitCode);
-    bool current = result == ERROR_SUCCESS && (status.dwCurrentState == SERVICE_STOPPED
-        ? (strstr(snapshot, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_STOPPED GOODBYEDPI_STATUS_LINE_END) ||
-           strstr(snapshot, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_FAILED GOODBYEDPI_STATUS_LINE_END)) &&
-          strstr(snapshot, expected_exit)
-        : status.dwProcessId && strstr(snapshot, expected_pid));
-    const char *scope = current && status.dwCurrentState == SERVICE_STOPPED ? "Last run\r\n" : "";
+    const SERVICE_STATUS_PROCESS *service = &view->service;
+    const char *scope = view->has_legacy && service->dwCurrentState == SERVICE_STOPPED ? "Last run\r\n" : "";
     snprintf(text, capacity, "Service: %s\r\nService Windows exit code: %lu\r\n"
-             "Application exit code: %lu\r\n\r\n%s%s", service_state(status.dwCurrentState),
-             (unsigned long)status.dwWin32ExitCode, (unsigned long)status.dwServiceSpecificExitCode,
-             scope, current ? snapshot : "No engine diagnostics for this service state.\r\n");
-    return 0;
+             "Application exit code: %lu\r\n\r\n%s%s", service_state(service->dwCurrentState),
+             (unsigned long)service->dwWin32ExitCode, (unsigned long)service->dwServiceSpecificExitCode,
+             scope, view->has_legacy ? view->legacy : "No engine diagnostics for this service state.\r\n");
+}
+
+static void print_json_string(const char *text) {
+    putchar('"');
+    for (const unsigned char *cursor = (const unsigned char *)text; *cursor; ++cursor) {
+        if (*cursor == '"' || *cursor == '\\') {
+            putchar('\\');
+            putchar(*cursor);
+        } else if (*cursor < 32 || *cursor >= 127) {
+            printf("\\u%04x", (unsigned int)*cursor);
+        } else {
+            putchar(*cursor);
+        }
+    }
+    putchar('"');
+}
+
+static void print_status_json(const struct control_status *view) {
+    const SERVICE_STATUS_PROCESS *service = &view->service;
+    const char *state = view->error == ERROR_SERVICE_DOES_NOT_EXIST ? "not_installed"
+        : view->error ? "unknown" : service_state(service->dwCurrentState);
+    printf("{\"schema_version\":1,\"service_state\":\"%s\",\"query_error\":%lu,"
+           "\"service_pid\":%lu,\"service_windows_exit_code\":%lu,\"service_application_exit_code\":%lu,"
+           "\"diagnostics_scope\":\"%s\",\"diagnostics_source\":\"%s\",\"engine\":",
+           state, (unsigned long)view->error, (unsigned long)service->dwProcessId,
+           (unsigned long)service->dwWin32ExitCode, (unsigned long)service->dwServiceSpecificExitCode,
+           !view->has_legacy ? "none" : service->dwCurrentState == SERVICE_STOPPED ? "last_run" : "current",
+           view->has_record ? "v2" : view->has_legacy ? "v1" : "none");
+    if (view->has_record) {
+        const struct status_record *record = &view->record;
+        printf("{\"run_id\":\"%lu-%016llx\",\"pid\":%lu,\"phase\":\"%s\",\"version\":",
+               (unsigned long)record->pid, (unsigned long long)record->started_at,
+               (unsigned long)record->pid, status_phase_name(record->phase));
+        print_json_string(record->app_version);
+        fputs(",\"profile\":", stdout);
+        print_json_string(record->profile);
+        printf(",\"exit_code\":%lu,\"last_windows_error\":%lu,\"last_error_stage\":\"%s\","
+               "\"packets_received\":%llu,\"packets_sent\":%llu,\"packets_consumed\":%llu,\"send_failures\":%llu}",
+               (unsigned long)record->result, (unsigned long)record->last_error,
+               status_error_stage_name(record->error_stage), (unsigned long long)record->received,
+               (unsigned long long)record->sent, (unsigned long long)record->consumed,
+               (unsigned long long)record->send_failures);
+    } else {
+        fputs("null", stdout);
+    }
+    fputs(",\"legacy_text\":", stdout);
+    if (view->has_legacy && !view->has_record)
+        print_json_string(view->legacy);
+    else
+        fputs("null", stdout);
+    puts("}");
 }
 
 static DWORD control_service(bool start) {
@@ -129,8 +211,15 @@ static bool set_icon(HWND window, bool show) {
 
 static void show_status(HWND window) {
     char text[960];
-    int result = read_status(text, sizeof(text));
-    MessageBoxA(window, text, "GoodbyeDPI status", MB_OK | (result ? MB_ICONWARNING : MB_ICONINFORMATION));
+    struct control_status view;
+    read_status(&view);
+    format_status(&view, text, sizeof(text));
+    if (view.has_record && view.record.error_stage != STATUS_ERROR_NONE) {
+        size_t length = strlen(text);
+        snprintf(text + length, sizeof(text) - length, "Last error stage: %s\r\n",
+                 status_error_stage_name(view.record.error_stage));
+    }
+    MessageBoxA(window, text, "GoodbyeDPI status", MB_OK | (view.error ? MB_ICONWARNING : MB_ICONINFORMATION));
 }
 
 static void tray_menu(HWND window) {
@@ -180,13 +269,20 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
 
 int main(int argc, char **argv) {
     SetDllDirectoryA("");
-    if (argc == 2) {
-        if (!strcmp(argv[1], "--status")) {
+    bool json = argc == 3 && !strcmp(argv[2], "--json");
+    if ((argc == 2 || json) && !strcmp(argv[1], "--status")) {
+        struct control_status view;
+        read_status(&view);
+        if (json) {
+            print_status_json(&view);
+        } else {
             char text[960];
-            int result = read_status(text, sizeof(text));
+            format_status(&view, text, sizeof(text));
             fputs(text, stdout);
-            return result;
         }
+        return (int)view.error;
+    }
+    if (argc == 2) {
         if (!strcmp(argv[1], "--start") || !strcmp(argv[1], "--stop")) {
             DWORD result = control_service(!strcmp(argv[1], "--start"));
             if (result)

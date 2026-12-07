@@ -152,7 +152,8 @@ def main():
     run(["-r"], scenario="service-status-storage", expected=13,
         trace=["state 2", "status-event Service diagnostics registry open failed during starting (Windows error 5).",
                "open 1", "status-event Service diagnostics write failed during ready (Windows error 29).",
-               "state 4", "recv 1", "send 40", "recv 2", "close 1", "status-written 3", "state 1",
+               "state 4", "recv 1", "send 40", "recv 2", "close 1", "status-written 3",
+               "status-record-written 2", "state 1",
                "service-exit 13"])
     run(["-9"], scenario="service-stop",
         trace=["state 2", "open 1", "open 2", "state 4", "recv-wait 2", "state 3", "shutdown 2",
@@ -204,7 +205,13 @@ def main():
         control = args.control.resolve(strict=True)
         probe = subprocess.run([str(control), "--invalid"], cwd=control.parent, timeout=15)
         assert probe.returncode == 87, (control, probe.returncode)
-        print(f"Controller startup passed for {control.name}.")
+        probe = subprocess.run([str(control), "--status", "--json"], cwd=control.parent,
+                               capture_output=True, text=True, timeout=15)
+        status = json.loads(probe.stdout)
+        assert status["schema_version"] == 1 and status["query_error"] == probe.returncode, status
+        if probe.returncode == 1060:
+            assert status["service_state"] == "not_installed" and status["engine"] is None, status
+        print(f"Controller startup and status JSON passed for {control.name}.")
 
 
 if __name__ == "__main__":
