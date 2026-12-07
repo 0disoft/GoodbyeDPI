@@ -178,7 +178,19 @@ And for x86_64:
 
 # Package and test
 
-Run `python3 tools/release.py prepare .windivert` to fetch and validate the Windows driver distribution and its corresponding source. Build with the commands above using the extracted `.windivert/WinDivert-2.2.0-D` headers and libraries. Create the portable ZIP and SHA-256 file with `python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist`. Replace `x64` with `x86` for the 32-bit build.
+Run `python3 tools/release.py prepare .windivert` to fetch and validate the Windows driver distribution and its corresponding source. Build with the commands above using the extracted `.windivert/WinDivert-2.2.0-D` headers and libraries. From a committed checkout, run `python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist` to create the portable ZIP, SHA-256 file and build metadata. The `.build.json` file records the version, source commit, architecture and ZIP digest. Replace `x64` with `x86` for the 32-bit build. For a source archive, pass its full Git SHA with `--source-commit`.
+
+CI verifies the ZIP checksum, source commit and both executable file versions.
+Before publishing a candidate, use an elevated PowerShell in a disposable
+Windows VM and run:
+
+~~~powershell
+.\tests\verify-release.ps1 -PreviousPackage PATH_TO_PREVIOUS_ZIP -CurrentPackage PATH_TO_CANDIDATE_ZIP -Architecture x64 -SourceCommit CANDIDATE_GIT_SHA
+~~~
+
+Keep each ZIP's `.sha256` file beside it and include the candidate's
+`.build.json`. The gate opens the driver and tests service start, stop, upgrade
+and rollback. Use the previous managed release for the same architecture.
 
 Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exercise the parsers and connection tracking without WinDivert.
 
@@ -226,8 +238,9 @@ lists. The installer copies them into an administrator-owned revision under
 
 In a disposable Windows VM, `tests/live-management.ps1` exercises installation
 from a previous extracted release, upgrade, validation failure, access as a
-standard user, rollback and uninstall. Use `-PreviousPackage` and
-`-CurrentPackage` to supply the two extracted paths.
+standard user, rollback and uninstall. For a direct invocation, supply the
+extracted paths with `-PreviousPackage` and `-CurrentPackage` and pass the
+candidate's Windows file version with `-ExpectedFileVersion`.
 
 ## Manual service registration
 

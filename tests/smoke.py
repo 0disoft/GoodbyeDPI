@@ -43,7 +43,9 @@ def main():
         assert summary and summary[0].splitlines() == case["summary"], (case["args"], text)
 
     text = run(["--version"])
-    assert text.strip() == "v0.5.0", text
+    header = Path(__file__).resolve().parents[1] / "src" / "version.h"
+    version = re.search(r'^#define GOODBYEDPI_VERSION "([^"]+)"$', header.read_text(), re.M)
+    assert version and text.strip() == version[1], text
     run(["--help"], output=["Usage:", "--check-config"])
     run(["--check-config", "--debug-exit", "-9"], output=["Configuration is valid."])
     run(["--check-config", "-1"], scenario="service-diagnostics",

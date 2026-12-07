@@ -3,11 +3,13 @@
 import argparse
 import hashlib
 from http.client import IncompleteRead
+import json
 from pathlib import Path
 import re
 import shutil
 import socket
 import struct
+import subprocess
 from tempfile import NamedTemporaryFile
 from time import sleep
 from urllib.error import HTTPError, URLError
@@ -122,7 +124,9 @@ def write_zip(destination, files):
             archive.writestr(entry, content, compresslevel=9)
 
 
-def package(cache, executable, arch, output):
+def package(cache, executable, arch, output, source_commit):
+    if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
+        raise ValueError("Expected a full Git commit SHA")
     expected = MACHINES[arch]
     compiled = executable.read_bytes()
     if pe_machine(compiled) != expected:
@@ -165,7 +169,7 @@ def package(cache, executable, arch, output):
             source.name: source.read_bytes(),
         }
 
-    version = re.search(r'^#define GOODBYEDPI_VERSION "(v[0-9.]+)"$',
+    version = re.search(r'^#define GOODBYEDPI_VERSION "(v[0-9]+\.[0-9]+\.[0-9]+)"$',
                         (ROOT / "src/version.h").read_text(), re.M)
     if not version:
         raise ValueError("Cannot identify the release version")
@@ -181,6 +185,17 @@ def package(cache, executable, arch, output):
     destination.with_name(destination.name + ".sha256").write_text(
         f"{digest}  {destination.name}\n", encoding="ascii", newline="\n"
     )
+    metadata = {
+        "schema_version": 1,
+        "version": version[1],
+        "source_commit": source_commit,
+        "architecture": arch,
+        "archive": destination.name,
+        "sha256": digest,
+    }
+    destination.with_suffix(".build.json").write_text(
+        json.dumps(metadata, indent=2) + "\n", encoding="ascii", newline="\n"
+    )
     print(f"Verified {destination} ({len(files)} files).")
 
 
@@ -194,11 +209,22 @@ def main():
     build.add_argument("executable", type=Path)
     build.add_argument("arch", choices=MACHINES)
     build.add_argument("output", type=Path)
+    build.add_argument("--source-commit", help="Full commit SHA, defaults to the checkout's HEAD")
     args = parser.parse_args()
     if args.task == "prepare":
         prepare(args.cache)
     else:
-        package(args.cache, args.executable, args.arch, args.output)
+        commit = args.source_commit
+        if commit is None:
+            dirty = subprocess.check_output(
+                ["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, text=True
+            )
+            if dirty:
+                parser.error("Commit tracked changes before packaging this checkout")
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+            ).strip()
+        package(args.cache, args.executable, args.arch, args.output, commit)
 
 
 if __name__ == "__main__":

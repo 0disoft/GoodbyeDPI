@@ -1,7 +1,8 @@
 # Run against extracted packages in a disposable Windows VM.
 param(
     [Parameter(Mandatory)][string] $PreviousPackage,
-    [Parameter(Mandatory)][string] $CurrentPackage
+    [Parameter(Mandatory)][string] $CurrentPackage,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+\.0$')][string] $ExpectedFileVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -101,8 +102,8 @@ if (Read-Service) { throw 'Use a fresh test VM.' }
 $oldHash = (Get-FileHash -LiteralPath (Join-Path $PreviousPackage 'goodbyedpi.exe')).Hash
 foreach ($exe in 'goodbyedpi.exe','goodbyedpi-control.exe') {
     $version = (Get-Item -LiteralPath (Join-Path $CurrentPackage $exe)).VersionInfo
-    if ($version.ProductVersion -ne '0.5.0.0' -or $version.FileVersion -ne '0.5.0.0') {
-        throw "Missing 0.5.0 product or file version on $exe."
+    if ($version.ProductVersion -ne $ExpectedFileVersion -or $version.FileVersion -ne $ExpectedFileVersion) {
+        throw "Expected product and file version $ExpectedFileVersion on $exe."
     }
 }
 try {

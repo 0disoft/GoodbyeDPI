@@ -1,0 +1,32 @@
+# Run on a disposable elevated Windows VM.
+#Requires -RunAsAdministrator
+param(
+    [Parameter(Mandatory)][string] $PreviousPackage,
+    [Parameter(Mandatory)][string] $CurrentPackage,
+    [Parameter(Mandatory)][ValidateSet('x64','x86')][string] $Architecture,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $SourceCommit
+)
+
+$ErrorActionPreference = 'Stop'
+$previous = Get-Item -LiteralPath $PreviousPackage
+$current = Get-Item -LiteralPath $CurrentPackage
+$build = & "$PSScriptRoot\verify-package.ps1" -Package $current.FullName -Architecture $Architecture -SourceCommit $SourceCommit
+$oldSum = (Get-Content -LiteralPath ($previous.FullName + '.sha256') -Raw).TrimEnd()
+$oldDigest = (Get-FileHash -LiteralPath $previous.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($oldSum -cne "$oldDigest  $($previous.Name)") {
+    throw "Previous package checksum mismatch: $($previous.Name)"
+}
+if ($previous.Name -cnotmatch "-windows-$Architecture\.zip$" -or $previous.Name -ceq $current.Name) {
+    throw 'Choose a different earlier release with the same architecture.'
+}
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$workspace = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-release-' + [Guid]::NewGuid().ToString('N')))
+$before = Join-Path $workspace.FullName 'previous'
+$after = Join-Path $workspace.FullName 'current'
+[IO.Compression.ZipFile]::ExtractToDirectory($previous.FullName, $before)
+[IO.Compression.ZipFile]::ExtractToDirectory($current.FullName, $after)
+
+& "$PSScriptRoot\live-service.ps1" -Executable (Join-Path $after 'goodbyedpi.exe')
+& "$PSScriptRoot\live-management.ps1" -PreviousPackage $before -CurrentPackage $after -ExpectedFileVersion ($build.version.Substring(1) + '.0')
+Write-Output "Release compatibility checks passed for $($build.archive)."
