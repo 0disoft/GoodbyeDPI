@@ -52,7 +52,11 @@ static struct status_record capture_status(struct runtime *runtime, enum status_
 }
 
 static struct status_snapshot capture_snapshot(struct runtime *runtime, enum status_phase phase, int result) {
-    struct status_snapshot snapshot = {.status = capture_status(runtime, phase, result)};
+    struct status_snapshot snapshot = {
+        .status = capture_status(runtime, phase, result), .deployment = runtime->deployment,
+        .settings = runtime->policy_settings, .schema = 2, .rule_count = runtime->policy_rules,
+        .settings_valid = runtime->policy_valid
+    };
     if (runtime->tls_observation) {
         snapshot.tls = (struct tls_status_record){
             .started_at = snapshot.status.started_at, .received = snapshot.status.received,
@@ -64,6 +68,19 @@ static struct status_snapshot capture_snapshot(struct runtime *runtime, enum sta
 
 static void store_status(struct runtime *runtime, const struct status_snapshot *snapshot) {
     const struct status_record *record = &snapshot->status;
+    if (snapshot->deployment.generation) {
+        HKEY key;
+        LSTATUS error = RegCreateKeyExA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, 0, NULL, 0,
+                                       KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL);
+        bool opened = error == ERROR_SUCCESS;
+        if (opened) {
+            error = RegSetValueExA(key, GOODBYEDPI_MANAGED_STATUS_VALUE, 0, REG_BINARY,
+                                  (const BYTE *)snapshot, sizeof(*snapshot));
+            RegCloseKey(key);
+        }
+        report_storage_error(runtime, status_phase_name(record->phase), error, opened);
+        return;
+    }
     char text[GOODBYEDPI_STATUS_TEXT_CAPACITY];
     int size = status_format_text(text, sizeof(text), record);
     if (size < 0 || (size_t)size >= sizeof(text))

@@ -25,6 +25,10 @@ struct runtime {
     size_t filter_count;
     bool publish_status;
     const struct tls_observation *tls_observation;
+    struct deployment deployment;
+    struct compatibility_settings policy_settings;
+    uint32_t policy_rules;
+    bool policy_valid;
     char profile[PROFILE_NAME_MAX + 1];
     unsigned long long received;
     unsigned long long sent;

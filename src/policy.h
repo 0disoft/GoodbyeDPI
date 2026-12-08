@@ -1,0 +1,36 @@
+#ifndef GOODBYEDPI_POLICY_H
+#define GOODBYEDPI_POLICY_H
+
+#include "config.h"
+
+enum { POLICY_LIMIT = 32 };
+#define POLICY_CHECK_OPTION "--check-policy"
+#define POLICY_PREVIEW_OPTION "--preview-policy-json"
+#define MANAGED_SERVICE_OPTION "--managed-service-v2"
+
+enum policy_mode { POLICY_INHERIT, POLICY_PASS, POLICY_HTTP_HOST_CASE };
+enum policy_protocol { POLICY_HTTP = 1, POLICY_TLS = 2, POLICY_BOTH = 3 };
+
+struct policy_rule {
+    char id[PROFILE_NAME_MAX + 1];
+    unsigned priority, fields;
+    enum policy_mode mode;
+    enum policy_protocol protocol;
+    struct domain_policy domains;
+};
+
+struct policy_set {
+    struct app_config base;
+    struct policy_rule rules[POLICY_LIMIT];
+    size_t count;
+    enum policy_mode unmatched;
+    char imported_profile[PROFILE_NAME_MAX + 1];
+};
+
+int policy_load(struct policy_set *policy, const char *file);
+void policy_release(struct policy_set *policy);
+enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host);
+void policy_write_preview(const struct policy_set *policy);
+int policy_check_command(int argc, char **argv);
+
+#endif

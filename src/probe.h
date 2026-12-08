@@ -14,6 +14,7 @@ struct probe_context {
     const char *profile_source;
     DWORD service_pid;
     uint64_t run_id;
+    uint64_t configured_generation, applied_generation;
     char profile[64];
 };
 

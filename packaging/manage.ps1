@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'Recover', 'Rollback', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'Recover', 'Rollback', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory,
     [string] $SettingsDirectory,
@@ -10,6 +10,8 @@ param(
     [string] $Profile,
     [ValidatePattern('^[a-f0-9]{32}$')]
     [string] $ExpectedRevision,
+    [ValidatePattern('^[1-9][0-9]{0,19}$')]
+    [string] $ExpectedGeneration,
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string] $ExpectedReview,
     [switch] $ReviewInDialog,
@@ -342,6 +344,7 @@ function Clear-Diagnostics {
                 $key.DeleteValue('ServiceStatusV2', $false)
                 $key.DeleteValue('TlsObservationV1', $false)
                 $key.DeleteValue('ServiceCompatibilityV1', $false)
+                $key.DeleteValue('ManagedStatusV2', $false)
             } finally {
                 $key.Dispose()
             }
@@ -409,6 +412,7 @@ function Resolve-ServiceChange {
     if (!(Test-Path -LiteralPath $journal)) { return 'none' }
     Assert-RegularFile (Get-Item -LiteralPath $journal -Force)
     $change = Get-Content -LiteralPath $journal -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($change.Schema -eq 2) { return Resolve-DeploymentChange $change }
     $images = Get-ChangeImages $change
     $current = Get-ManagedService
     if ($change.Phase -ceq 'committed') {
@@ -701,6 +705,401 @@ function Confirm-ServiceChange($Review) {
         'OKCancel', 'Question', 'Button2') -eq 'OK'
 }
 
+function Get-ActivationValue([string] $Name = 'ActiveDeploymentV2') {
+    $key = $registry.OpenSubKey('SOFTWARE\0disoft\GoodbyeDPI\Deployment')
+    if ($key) {
+        try { $key.GetValue($Name) } finally { $key.Dispose() }
+    }
+}
+
+function Set-ActivationValue([string] $Name, [string] $Value) {
+    $leaf = 'SOFTWARE\0disoft\GoodbyeDPI\Deployment'
+    $registry.CreateSubKey($leaf).Dispose()
+    $key = $registry.OpenSubKey($leaf, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [Security.AccessControl.RegistryRights]::FullControl)
+    try {
+        $acl = New-Object Security.AccessControl.RegistrySecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+        foreach ($grant in @(@('S-1-5-18', 'FullControl'), @('S-1-5-32-544', 'FullControl'),
+                             @('S-1-5-32-545', 'ReadKey'))) {
+            $id = [Security.Principal.SecurityIdentifier]::new($grant[0])
+            $acl.AddAccessRule([Security.AccessControl.RegistryAccessRule]::new($id, $grant[1], 'Allow'))
+        }
+        $key.SetAccessControl($acl)
+        if ($Value) { $key.SetValue($Name, $Value, [Microsoft.Win32.RegistryValueKind]::String) }
+        else { $key.DeleteValue($Name, $false) }
+        $key.Flush()
+    } finally { $key.Dispose() }
+}
+
+function Convert-Activation($Deployment) {
+    if ($null -eq $Deployment) { return }
+    if ($Deployment.BuildId -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid deployment build ID.' }
+    if ($Deployment.Format -eq 1 -and $Deployment.Profile -cmatch '^[a-zA-Z0-9_-]{1,63}$') { return }
+    if ($Deployment.Format -ne 2 -or $Deployment.PolicyId -cnotmatch '^[0-9a-f]{32}$' -or
+        $Deployment.Generation -cnotmatch '^[0-9a-f]{16}$' -or $Deployment.Generation -ceq '0000000000000000') {
+        throw 'Invalid deployment policy ID or generation.'
+    }
+    "2|$($Deployment.Generation)|$($Deployment.BuildId)|$($Deployment.PolicyId)"
+}
+
+function Get-DeploymentImage($Deployment) {
+    if ($null -eq $Deployment) { return }
+    $activation = Convert-Activation $Deployment
+    $paths = Get-Paths $Deployment.BuildId
+    if ($activation) { '"{0}" --managed-service-v2' -f $paths.Engine }
+    else { Get-ImagePath $paths $Deployment.Profile }
+}
+
+function Get-Deployment($Service) {
+    if (!$Service) { return }
+    if ($Service.PathName -cnotlike '* --managed-service-v2') {
+        $old = Get-ActiveRevision $Service
+        return [pscustomobject]@{ Format = 1; BuildId = $old.Id; Profile = $old.Name }
+    }
+    $value = Get-ActivationValue
+    if ($value -cnotmatch '^2\|([a-f0-9]{16})\|([a-f0-9]{32})\|([a-f0-9]{32})$') {
+        throw 'The service is missing a valid managed activation.'
+    }
+    $active = [pscustomobject]@{ Format = 2; Generation = $Matches[1]; BuildId = $Matches[2]; PolicyId = $Matches[3] }
+    if ($Service.PathName -cne (Get-DeploymentImage $active)) { throw 'The managed service and activation disagree.' }
+    $active
+}
+
+function New-PolicyGeneration {
+    $previous = Get-ActivationValue 'LastGenerationV2'
+    if ($previous -and $previous -cnotmatch '^[a-f0-9]{16}$') { throw 'The policy generation counter is invalid.' }
+    $number = if ($previous) { [Convert]::ToUInt64($previous, 16) } else { [uint64]0 }
+    if ($number -eq [uint64]::MaxValue) { throw 'The policy generation counter is exhausted.' }
+    $next = ([uint64]($number + 1)).ToString('x16')
+    Set-ActivationValue 'LastGenerationV2' $next
+    $next
+}
+
+function Get-PolicyDirectory([string] $Id) {
+    if ($Id -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid policy ID.' }
+    Join-Path $policies $Id
+}
+
+function Remove-PolicyStage([string] $Id) {
+    $path = Get-PolicyDirectory $Id
+    Assert-Directory $path
+    if ((Resolve-Path -LiteralPath $path).ProviderPath -ine (Join-Path ((Resolve-Path -LiteralPath $policies).ProviderPath) $Id)) {
+        throw 'Refusing to remove a path outside the policy directory.'
+    }
+    Remove-Item -LiteralPath $path -Recurse -Force
+}
+
+function Assert-PolicyDirectory([string] $Directory) {
+    Assert-Directory $Directory
+    $files = @(Get-ChildItem -LiteralPath $Directory -Force)
+    foreach ($file in $files) {
+        if ($file.Name -notin 'policy.ini','profiles.ini' -and $file.Name -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_. -]*\.txt$') {
+            throw "Unsupported policy file: $($file.Name)."
+        }
+        Assert-RegularFile $file
+    }
+    $files
+}
+
+function New-PolicyRevision($Active, [string] $Name, [string] $Source) {
+    $id = [Guid]::NewGuid().ToString('N')
+    $directory = Get-PolicyDirectory $id
+    New-Item -ItemType Directory -Path $directory | Out-Null
+    try {
+        if (!$Source -and $Active -and $Active.Format -eq 1) {
+            $old = Get-Paths $Active.BuildId
+            $Source = $old.Settings
+            if (!$Name) { $Name = $Active.Profile }
+        }
+        if ($Source) {
+            foreach ($file in Assert-PolicyDirectory $Source) {
+                Copy-RegularFile $file (Join-Path $directory $file.Name)
+            }
+        }
+        $policyFile = Join-Path $directory 'policy.ini'
+        if (Test-Path -LiteralPath $policyFile) {
+            if ($Name) { throw 'A native policy file supplies its own rules. Omit -Profile.' }
+        } else {
+            if (!$Name) { $Name = 'default' }
+            if (Test-Path -LiteralPath (Join-Path $directory 'profiles.ini')) {
+                @('version = 2', "imported-profile = $Name") | Set-Content -LiteralPath $policyFile -Encoding ASCII
+            } elseif ($Source -or $Name -cnotin 'default','keep-http3') {
+                throw 'Supply policy.ini or a legacy profiles.ini, or choose a built-in preset.'
+            } else {
+                @('version = 2', "preset = $Name", 'unmatched = inherit') | Set-Content -LiteralPath $policyFile -Encoding ASCII
+            }
+        }
+        $id
+    } catch {
+        Remove-PolicyStage $id
+        throw
+    }
+}
+
+function New-BuildRevision([string] $Source, [string] $ActivePublisher) {
+    Assert-Directory $Source
+    $paths = Get-Paths ([Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $paths.Directory | Out-Null
+    try {
+        foreach ($file in $packageFiles + @('WinDivert32.sys', $manifestName, $sealName)) {
+            $item = Get-Item -LiteralPath (Join-Path $Source $file) -ErrorAction SilentlyContinue
+            if ($item) { Copy-RegularFile $item (Join-Path $paths.Directory $file) }
+            elseif ($file -in $packageFiles) { throw "The extracted package is missing $file." }
+        }
+        Test-ReleasePayload $paths -RequireManifest
+        Test-PackagePublisher $paths $ActivePublisher
+        if ([Diagnostics.FileVersionInfo]::GetVersionInfo($paths.Engine).FileMajorPart -lt 1) {
+            throw 'Use Rollback to restore a previously activated legacy build.'
+        }
+        $paths
+    } catch {
+        Remove-UnactivatedRevision $paths
+        throw
+    }
+}
+
+function Read-PolicyPreview($Build, [string] $PolicyId) {
+    $directory = Get-PolicyDirectory $PolicyId
+    Assert-PolicyDirectory $directory | Out-Null
+    $file = Join-Path $directory 'policy.ini'
+    $raw = Invoke-ProfileCommand $Build ('--preview-policy-json "{0}"' -f $file) 'managed policy validation'
+    $preview = $raw | ConvertFrom-Json
+    if ($preview.schema_version -ne 2 -or !$preview.base_settings -or $null -eq $preview.rules) {
+        throw 'The staged engine did not return a valid policy preview.'
+    }
+    $preview
+}
+
+function Assert-Deployment($Deployment) {
+    if ($null -eq $Deployment) { return }
+    $null = Convert-Activation $Deployment
+    $paths = Get-Paths $Deployment.BuildId
+    Assert-Directory $paths.Directory
+    Test-ReleasePayload $paths -RequireManifest:($Deployment.Format -eq 2)
+    if ($Deployment.Format -eq 2) { Read-PolicyPreview $paths $Deployment.PolicyId | Out-Null }
+    else { Test-Profile $paths $Deployment.Profile }
+}
+
+function Wait-DeploymentReady($Deployment) {
+    if ($Deployment.Format -ne 2) { return }
+    $expected = [Convert]::ToUInt64($Deployment.Generation, 16).ToString()
+    $paths = Get-Paths $Deployment.BuildId
+    $control = $paths.Clone()
+    $control.Engine = Join-Path $paths.Directory 'goodbyedpi-control.exe'
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $status = Invoke-ProfileCommand $control '--status --json' 'policy readiness check' | ConvertFrom-Json
+        if ($status.schema_version -eq 2 -and $status.engine.phase -ceq 'ready' -and $status.engine.process_identity_verified -and
+            $status.engine.policy_generation -ceq $expected -and $status.configured_deployment.policy_id -ceq $Deployment.PolicyId) {
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'The service did not acknowledge the expected policy generation.'
+}
+
+function Resolve-DeploymentChange($Change) {
+    if ($Change.Phase -cnotin 'prepared','stopped','configured','started','committed' -or
+        $Change.WasRunning -isnot [bool] -or !$Change.Candidate -or
+        (!$Change.Previous -and !$Change.WasRunning)) { throw 'Invalid deployment journal.' }
+    $previousImage = Get-DeploymentImage $Change.Previous
+    $candidateImage = Get-DeploymentImage $Change.Candidate
+    $previousValue = Convert-Activation $Change.Previous
+    $candidateValue = Convert-Activation $Change.Candidate
+    $current = Get-ManagedService
+    $value = Get-ActivationValue
+    if ($current -and $current.PathName -cne $previousImage -and $current.PathName -cne $candidateImage) {
+        throw 'The service image changed outside this operation. Inspect the deployment journal.'
+    }
+    if ($value -cne $previousValue -and $value -cne $candidateValue) {
+        throw 'The activation changed outside this operation. Inspect the deployment journal.'
+    }
+    if ($Change.Phase -ceq 'committed') {
+        if (!$current -or $current.PathName -cne $candidateImage -or $value -cne $candidateValue) {
+            throw 'The committed deployment does not match the service. Inspect the deployment journal.'
+        }
+        [IO.File]::Delete($journal)
+        return 'committed'
+    }
+    if ($previousImage) {
+        if (!$current) { throw 'The managed service was removed outside this operation.' }
+        if ($current.PathName -cne $previousImage -or $value -cne $previousValue) {
+            Stop-ManagedService
+            Set-ActivationValue 'ActiveDeploymentV2' $previousValue
+            if ($current.PathName -cne $previousImage) { Set-ImagePath $previousImage }
+            Clear-Diagnostics
+        }
+        if ($Change.WasRunning) {
+            Start-ManagedService
+            Wait-DeploymentReady $Change.Previous
+        } else { Stop-ManagedService }
+    } else {
+        if ($current) { Stop-ManagedService; Remove-ManagedService }
+        Set-ActivationValue 'ActiveDeploymentV2' $null
+    }
+    [IO.File]::Delete($journal)
+    'restored'
+}
+
+function Switch-Deployment($Service, $Candidate) {
+    $current = Get-ManagedService
+    if ([bool]$Service -ne [bool]$current -or
+        ($Service -and ($Service.PathName -cne $current.PathName -or $Service.State -cne $current.State))) {
+        throw 'The service changed during validation. Review the change again.'
+    }
+    if ($Service -and $Service.State -cnotin 'Running','Stopped') { throw 'Wait for the service transition to finish.' }
+    $previous = Get-Deployment $current
+    $value = Convert-Activation $Candidate
+    $image = Get-DeploymentImage $Candidate
+    $running = !$Service -or $Service.State -ceq 'Running'
+    $change = [pscustomobject]@{ Schema = 2; Previous = $previous; Candidate = $Candidate; WasRunning = $running; Phase = 'prepared' }
+    Write-ChangeJournal $change 'prepared'
+    try {
+        if ($current) { Stop-ManagedService }
+        Write-ChangeJournal $change 'stopped'
+        Clear-Diagnostics
+        Set-ActivationValue 'ActiveDeploymentV2' $value
+        if (!$current) { New-Service -Name $serviceName -BinaryPathName $image -StartupType Manual | Out-Null }
+        elseif ($current.PathName -cne $image) { Set-ImagePath $image }
+        Write-ChangeJournal $change 'configured'
+        if ($running) {
+            Start-ManagedService
+            Wait-DeploymentReady $Candidate
+        }
+        Write-ChangeJournal $change 'started'
+        if ($Candidate.Format -eq 2) {
+            $record = Join-Path $history ($Candidate.Generation + '.json')
+            [IO.File]::Copy($journal, $record)
+        }
+        Write-ChangeJournal $change 'committed'
+    } catch {
+        $failure = $_
+        try { Resolve-ServiceChange | Out-Null } catch { throw "Activation failed: $failure Recovery also failed: $_" }
+        throw $failure
+    }
+    [IO.File]::Delete($journal)
+    if ($value) { Write-Output "Active policy: $($Candidate.PolicyId)  Generation: $($Candidate.Generation)" }
+    else { Write-Output "Restored legacy build: $($Candidate.BuildId)  Profile: $($Candidate.Profile)" }
+}
+
+function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId) {
+    $view = Read-PolicyPreview $Build $PolicyId
+    if ($Active -and $Active.Format -eq 1 -and !$SettingsDirectory -and !$Profile -and
+        $view.imported_profile -ceq $Active.Profile) {
+        $previous = Read-EffectiveProfile (Get-Paths $Active.BuildId) $Active.Profile
+        if ($previous) {
+            $staged = $Build.Clone()
+            $staged.Config = Join-Path (Get-PolicyDirectory $PolicyId) 'profiles.ini'
+            $effective = Read-EffectiveProfile $staged $Active.Profile
+            $before = [ordered]@{}
+            $after = [ordered]@{}
+            foreach ($section in 'settings','domain_policy','filters') {
+                Add-EffectiveFields $previous.$section $section $before
+                Add-EffectiveFields $effective.$section $section $after
+            }
+            $differences = @(Get-ReviewDifferences $before $after | Where-Object { $before.Contains($_.Name) -and $after.Contains($_.Name) })
+            if ($differences.Count) {
+                throw ('The imported profile changes effective fields: ' + ($differences.Name -join ', ') +
+                       '. Review and supply explicit settings before upgrading.')
+            }
+        }
+    }
+    $buildHashes = [ordered]@{}
+    foreach ($file in $packageFiles + @('WinDivert32.sys', $manifestName, $sealName)) {
+        $path = Join-Path $Build.Directory $file
+        if (Test-Path -LiteralPath $path) { $buildHashes[$file] = (Get-FileHash -LiteralPath $path).Hash }
+    }
+    $settings = [ordered]@{}
+    foreach ($file in Assert-PolicyDirectory (Get-PolicyDirectory $PolicyId) | Sort-Object -Property Name -CaseSensitive) {
+        $settings[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+    $generation = if ($Active.Format -eq 2) { [Convert]::ToUInt64($Active.Generation, 16).ToString() }
+    $token = Get-ReviewDigest ([ordered]@{
+        Schema = 2; Active = $Active; State = $Service.State; Build = $buildHashes; Policy = $settings
+    })
+    [pscustomobject]@{
+        SchemaVersion = 2; ReviewToken = $token; ActiveGeneration = $generation; CurrentBuild = $Active.BuildId
+        ServiceState = $Service.State; RestartRequired = $Service.State -ceq 'Running'; Policy = $view
+        CandidateFiles = $buildHashes; PolicyFiles = $settings
+    }
+}
+
+function Invoke-DeploymentAction($Service) {
+    $active = Get-Deployment $Service
+    if ($Action -eq 'Install' -and $Service) { throw 'GoodbyeDPI already has a service. Use Update.' }
+    if ($Action -ne 'Install' -and !$Service) { throw 'The managed GoodbyeDPI service is not installed.' }
+    if ($ExpectedRevision -and ($active.Format -ne 1 -or $ExpectedRevision -cne $active.BuildId)) {
+        throw 'The legacy revision changed. Review the change again.'
+    }
+    if ($ExpectedGeneration -and ($active.Format -ne 2 -or $ExpectedGeneration -cne [Convert]::ToUInt64($active.Generation, 16).ToString())) {
+        throw 'The policy generation changed. Review the change again.'
+    }
+    switch ($Action) {
+        'Uninstall' {
+            Stop-ManagedService
+            Remove-ManagedService
+            Set-ActivationValue 'ActiveDeploymentV2' $null
+            return
+        }
+        'Rollback' {
+            $path = Join-Path $history ($active.Generation + '.json')
+            if (!(Test-Path -LiteralPath $path)) { throw 'There is no previous deployment to restore.' }
+            Assert-RegularFile (Get-Item -LiteralPath $path -Force)
+            $entry = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($entry.Schema -ne 2 -or !(Convert-Activation $entry.Candidate) -or
+                (Convert-Activation $entry.Candidate) -cne (Convert-Activation $active) -or !$entry.Previous) {
+                throw 'There is no valid previous deployment to restore.'
+            }
+            $candidate = $entry.Previous
+            if ($candidate.Format -eq 2) { $candidate.Generation = New-PolicyGeneration }
+            Assert-Deployment $candidate
+            Switch-Deployment $Service $candidate
+            return
+        }
+        { $_ -in 'Install','PreviewUpdate','Update','PreviewPolicy','ActivatePolicy' } {
+            $policyOnly = $Action -in 'PreviewPolicy','ActivatePolicy'
+            if ($policyOnly -and ($active.Format -ne 2 -or !$SettingsDirectory -or $Profile)) {
+                throw 'Policy changes require a v2 deployment and -SettingsDirectory.'
+            }
+            if ($Action -ne 'Install' -and !$SettingsDirectory -and $active.Format -eq 2 -and $Profile) {
+                throw 'Use a policy file to change the managed configuration.'
+            }
+            $build = $null
+            $newPolicy = $null
+            $usesStage = $false
+            try {
+                if ($policyOnly) { $build = Get-Paths $active.BuildId; Test-ReleasePayload $build -RequireManifest }
+                else {
+                    $publisher = if ($active) { Get-ReleasePublisher (Get-Paths $active.BuildId) }
+                    $build = New-BuildRevision $PackageDirectory $publisher
+                }
+                if ($active.Format -eq 2 -and !$SettingsDirectory) { $policyId = $active.PolicyId }
+                else {
+                    $newPolicy = New-PolicyRevision $active $Profile $SettingsDirectory
+                    $policyId = $newPolicy
+                }
+                $review = Get-PolicyReview $Service $active $build $policyId
+                if ($Action -in 'PreviewUpdate','PreviewPolicy') { Write-ManagementResult $review; return }
+                if ($ExpectedReview -and $ExpectedReview -cne $review.ReviewToken) {
+                    throw 'The reviewed change no longer matches the service or candidate files. Review the change again.'
+                }
+                $candidate = [pscustomobject]@{ Format = 2; BuildId = $build.Id; PolicyId = $policyId; Generation = (New-PolicyGeneration) }
+                $usesStage = $true
+                Switch-Deployment $Service $candidate
+                return
+            } finally {
+                if (!$usesStage) {
+                    if ($newPolicy) { Remove-PolicyStage $newPolicy }
+                    if (!$policyOnly -and $build) { Remove-UnactivatedRevision $build }
+                }
+            }
+        }
+        default { throw 'Use PreviewPolicy or ActivatePolicy for a managed v2 deployment.' }
+    }
+}
+
 function Write-ManagementResult($Result) {
     if ($Json) { ConvertTo-Json -InputObject $Result -Depth 12 }
     else { $Result }
@@ -712,9 +1111,10 @@ $lock = $null
 try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
-    if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile') -or
+    if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy') -or
         ($ReviewInDialog -and ($Action -ne 'SwitchProfile' -or $ExpectedReview)) -or
-        ($Json -and $Action -notin 'PreviewUpdate','PreviewProfile','Recover')) {
+        ($Json -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','Recover') -or
+        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy'))) {
         throw 'Invalid review options for this action.'
     }
     if (($AllowUnsigned -and $ExpectedPublisher) -or
@@ -730,6 +1130,8 @@ try {
     }
     $root = Join-Path $programFiles 'GoodbyeDPI'
     $revisions = Join-Path $root 'revisions'
+    $policies = Join-Path $root 'policies'
+    $history = Join-Path $root 'deployments'
     $journal = Join-Path $root 'service-change.json'
     if (!(Test-Path -LiteralPath $root)) {
         if ($Action -eq 'Recover') { Write-ManagementResult ([pscustomobject]@{ Recovery = 'none' }); return }
@@ -742,7 +1144,7 @@ try {
     if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
     Assert-Directory $revisions
     $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    $preview = $Action -in 'PreviewUpdate','PreviewProfile'
+    $preview = $Action -in 'PreviewUpdate','PreviewProfile','PreviewPolicy'
     if ($preview -and (Test-Path -LiteralPath $journal)) {
         throw 'A service change is pending recovery. Run Recover before reviewing another change.'
     }
@@ -755,6 +1157,23 @@ try {
         if ($recovery -ne 'none') { Write-Warning "Previous service change recovery: $recovery." }
     }
     $service = Get-ManagedService
+    $deploymentAction = ($service -and $service.PathName -clike '* --managed-service-v2') -or
+        $Action -in 'PreviewPolicy','ActivatePolicy'
+    if (!$deploymentAction -and $Action -in 'Install','PreviewUpdate','Update') {
+        $file = Join-Path $PackageDirectory 'goodbyedpi.exe'
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            $deploymentAction = [Diagnostics.FileVersionInfo]::GetVersionInfo($file).FileMajorPart -ge 1
+        }
+    }
+    if ($deploymentAction) {
+        foreach ($directory in $policies,$history) {
+            if (!(Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
+            Assert-Directory $directory
+        }
+        Invoke-DeploymentAction $service
+        return
+    }
+    if ($ExpectedGeneration) { throw 'A v2 deployment is required for -ExpectedGeneration.' }
     if ($Action -eq 'Install') {
         if ($service) { throw 'GoodbyeDPI already has a service. Use Update for a managed installation.' }
         if (!$Profile) { $Profile = 'default' }

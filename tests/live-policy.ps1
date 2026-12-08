@@ -1,0 +1,257 @@
+#Requires -RunAsAdministrator
+param(
+    [Parameter(Mandatory)][string] $PreviousPackage,
+    [Parameter(Mandatory)][string] $CurrentPackage,
+    [switch] $AllowUnsignedCandidate
+)
+
+$ErrorActionPreference = 'Stop'
+$manager = Join-Path $CurrentPackage 'manage.ps1'
+$control = Join-Path $CurrentPackage 'goodbyedpi-control.exe'
+$fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-policy-live-' + [Guid]::NewGuid().ToString('N')))
+$legacy = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'legacy')
+$native = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'native')
+@('version = 1', '[profile local]', 'arg = -r', 'include = names.txt') |
+    Set-Content -LiteralPath (Join-Path $legacy.FullName 'profiles.ini') -Encoding ASCII
+'example.test' | Set-Content -LiteralPath (Join-Path $legacy.FullName 'names.txt') -Encoding ASCII
+$policyPath = Join-Path $native.FullName 'policy.ini'
+@('version = 2','preset = keep-http3','unmatched = pass','observe-tls = true',
+  '[policy local-http]','priority = 10','protocol = http','mode = http-host-case','include = names.txt',
+  '[policy local-tls]','priority = 20','protocol = tls','mode = pass','include = names.txt') |
+    Set-Content -LiteralPath $policyPath -Encoding ASCII
+'example.test' | Set-Content -LiteralPath (Join-Path $native.FullName 'names.txt') -Encoding ASCII
+
+function Read-Service {
+    Get-CimInstance -ClassName Win32_Service -Filter "Name = 'GoodbyeDPI'"
+}
+
+function Invoke-Control([string] $Arguments, [int] $ExitCode = 0) {
+    $launch = [Diagnostics.ProcessStartInfo]::new($control, $Arguments)
+    $launch.UseShellExecute = $false
+    $launch.CreateNoWindow = $true
+    $launch.RedirectStandardOutput = $true
+    $launch.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $launch
+    try {
+        if (!$process.Start()) { throw 'Could not launch the controller.' }
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(45000)) { $process.Kill(); throw 'The controller timed out.' }
+        if ($process.ExitCode -ne $ExitCode) {
+            throw "Controller exited $($process.ExitCode), expected $ExitCode. $($errors.GetAwaiter().GetResult())"
+        }
+        $output.GetAwaiter().GetResult()
+    } finally { $process.Dispose() }
+}
+
+function Read-Status {
+    Invoke-Control '--status --json' | ConvertFrom-Json
+}
+
+function Read-Report {
+    $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork,
+        [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+    try {
+        $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
+        $address = $socket.LocalEndPoint.ToString()
+        $output = Invoke-Control "--compat-report http://$address/private-path?private-value=1" 1
+        if ($output -match '127\.0\.0\.1|private-path|private-value') {
+            throw 'The controlled connection failure or endpoint redaction did not match expectations.'
+        }
+        $report = $output | ConvertFrom-Json
+        if ($report.schema_version -ne 2 -or $report.connection.stages.tcp -cne 'failed' -or
+            !$report.connection.context_stable -or !$report.engine.policy_generation) {
+            throw 'The compatibility report did not identify the active generation.'
+        }
+        $report
+    } finally { $socket.Dispose() }
+}
+
+function Confirm-Rejected([scriptblock] $Command, [string] $Message) {
+    try { & $Command | Out-Null }
+    catch { if ($_.Exception.Message -match $Message) { return }; throw }
+    throw "Unexpectedly accepted operation. Expected error containing '$Message'."
+}
+
+function Confirm-StandardAccess($Status) {
+    $image = (Read-Service).PathName
+    if ($image -cnotmatch '^"([^"]+)" --managed-service-v2$') { throw 'Unexpected controlled service image.' }
+    $installedControl = Join-Path (Split-Path -Parent $Matches[1]) 'goodbyedpi-control.exe'
+    $name = 'gdpi_policy_reader'
+    $password = ConvertTo-SecureString ([Guid]::NewGuid().ToString('N') + 'Z2!') -AsPlainText -Force
+    $user = New-LocalUser -Name $name -Password $password
+    try {
+        $work = New-Item -ItemType Directory -Path (Join-Path 'C:\Users\Public\Documents' ('gdpi-policy-access-' + [Guid]::NewGuid().ToString('N')))
+        & icacls.exe $work.FullName /grant ('*{0}:(OI)(CI)M' -f $user.SID.Value) | Out-Null
+        if ($LASTEXITCODE) { throw 'Could not prepare the unprivileged test directory.' }
+        $test = Join-Path $work.FullName 'read.ps1'
+        @'
+param([string] $Control, [string] $Generation)
+$ErrorActionPreference = 'Stop'
+$base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
+try {
+    $leaf = 'SOFTWARE\0disoft\GoodbyeDPI\Deployment'
+    $value = $base.OpenSubKey($leaf)
+    if (!$value) { exit 10 }
+    $value.Dispose()
+    $statusKey = $base.OpenSubKey('SOFTWARE\0disoft\GoodbyeDPI')
+    if (!$statusKey) { exit 14 }
+    try {
+        if ($statusKey.GetValue('ManagedStatusV2') -isnot [byte[]]) { exit 15 }
+    } finally { $statusKey.Dispose() }
+    try {
+        $write = $base.OpenSubKey($leaf, $true)
+        if ($write) { $write.Dispose(); exit 11 }
+    } catch [System.Security.SecurityException] {}
+      catch [System.UnauthorizedAccessException] {}
+} finally { $base.Dispose() }
+$json = Join-Path (Get-Location) 'status.json'
+$process = Start-Process -FilePath $Control -ArgumentList '--status --json' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $json
+if ($process.ExitCode) { exit 12 }
+$report = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
+if ($report.schema_version -ne 2 -or $report.engine.policy_generation -cne $Generation -or
+    $report.engine.process_identity_verified -isnot [bool]) { exit 13 }
+exit 0
+'@ | Set-Content -LiteralPath $test -Encoding ASCII
+        $launch = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'),
+            ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Control "{1}" -Generation {2}' -f $test, $installedControl, $Status.engine.policy_generation))
+        $launch.WorkingDirectory = $work.FullName
+        $launch.UseShellExecute = $false
+        $launch.CreateNoWindow = $true
+        $launch.LoadUserProfile = $true
+        $launch.Domain = $env:COMPUTERNAME
+        $launch.UserName = $name
+        $launch.Password = $password
+        $process = [Diagnostics.Process]::Start($launch)
+        try {
+            if (!$process.WaitForExit(45000)) { $process.Kill(); throw 'The standard user test timed out.' }
+            if ($process.ExitCode) { throw "The standard user test failed (exit $($process.ExitCode))." }
+        } finally { $process.Dispose() }
+    } finally { Remove-LocalUser -Name $name }
+    Write-Output 'A standard user could read the applied policy but could not open the activation for writing.'
+}
+
+function Interrupt-Deployment {
+    $source = Get-Content -LiteralPath $manager -Raw
+    $anchor = [regex]::Escape("Write-ChangeJournal "+'$change'+" 'configured'") + '\s+if \(\$running\) \{\s+Start-ManagedService\s+Wait-DeploymentReady \$Candidate'
+    $pattern = [regex]::new($anchor)
+    if ($pattern.Matches($source).Count -ne 1) { throw 'Could not find the deployment interruption point.' }
+    $fault = Join-Path $fixture.FullName 'interrupt.ps1'
+    $interrupted = $pattern.Replace($source, { param($match)
+        $match.Value.Replace('Start-ManagedService', 'Stop-Process -Id $PID -Force')
+    }, 1)
+    [IO.File]::WriteAllText($fault, $interrupted)
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action ActivatePolicy -SettingsDirectory "{1}"' -f $fault,$native.FullName
+    $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    try {
+        if (!$process.WaitForExit(90000)) {
+            $process.Kill()
+            throw 'Interrupted deployment did not stop.'
+        }
+    } finally { $process.Dispose() }
+    & $manager Recover -Json | ConvertFrom-Json
+}
+
+if (Read-Service) { throw 'Use a fresh test VM.' }
+$previousPolicy = @{}
+if ((Get-AuthenticodeSignature -LiteralPath (Join-Path $PreviousPackage 'goodbyedpi.exe')).Status -eq 'NotSigned') {
+    $previousPolicy.AllowUnsigned = $true
+}
+$candidatePolicy = @{}
+if ($AllowUnsignedCandidate) { $candidatePolicy.AllowUnsigned = $true }
+
+try {
+    & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $legacy.FullName -Profile local @previousPolicy
+    $oldImage = (Read-Service).PathName
+    $old = Read-Status
+    if ($old.schema_version -ne 1 -or $old.service_state -cne 'running' -or $old.engine.profile -cne 'local') {
+        throw ('Legacy baseline did not start with the requested profile. ' + ($old | ConvertTo-Json -Compress -Depth 6))
+    }
+    if ($AllowUnsignedCandidate) {
+        Confirm-Rejected { & $manager PreviewUpdate -PackageDirectory $CurrentPackage } 'Unsigned development package'
+    }
+    $review = & $manager PreviewUpdate -PackageDirectory $CurrentPackage -Json @candidatePolicy | ConvertFrom-Json
+    if ($review.SchemaVersion -ne 2 -or $review.Policy.imported_profile -cne 'local' -or
+        !$review.Policy.base_settings.rewrite_host_name -or $review.Policy.base_settings.include_count -ne 1 -or
+        (Read-Service).PathName -cne $oldImage) {
+        throw 'Migration preview did not preserve the legacy effective settings.'
+    }
+    & $manager Update -PackageDirectory $CurrentPackage -ExpectedReview $review.ReviewToken @candidatePolicy
+    $migrated = Read-Status
+    $first = Read-Report
+    $v2Image = (Read-Service).PathName
+    if ($migrated.schema_version -ne 2 -or $migrated.engine.phase -cne 'ready' -or !$migrated.engine.process_identity_verified -or
+        $migrated.engine.policy_rule_count -ne 1 -or $v2Image -cnotlike '* --managed-service-v2' -or
+        $first.engine.policy_generation -cne $migrated.engine.policy_generation -or
+        !$first.engine.effective_settings.rewrite_host_name -or $first.engine.effective_settings.include_count -ne 1) {
+        throw 'Migrated policy did not preserve the live effective settings.'
+    }
+    $legacyView = Invoke-Control '--status --json-v1' | ConvertFrom-Json
+    if ($legacyView.schema_version -ne 1 -or $legacyView.engine.profile -cne 'local') {
+        throw 'The explicit legacy projection did not report the imported profile.'
+    }
+    Write-Output 'Legacy migration and live schema-v2 compatibility report passed.'
+
+    $next = & $manager PreviewPolicy -SettingsDirectory $native.FullName -Json | ConvertFrom-Json
+    $generation = $migrated.engine.policy_generation
+    if ($next.ActiveGeneration -cne $generation -or @($next.Policy.rules).Count -ne 2 -or
+        (Read-Status).engine.policy_generation -cne $generation) {
+        throw 'Policy preview staged an unexpected configuration.'
+    }
+    Add-Content -LiteralPath (Join-Path $native.FullName 'names.txt') 'new.example.test'
+    Confirm-Rejected {
+        & $manager ActivatePolicy -SettingsDirectory $native.FullName -ExpectedReview $next.ReviewToken
+    } 'reviewed change no longer matches'
+    Confirm-Rejected {
+        & $manager ActivatePolicy -SettingsDirectory $native.FullName -ExpectedGeneration ([string]([uint64]$generation + 99))
+    } 'policy generation changed'
+    $next = & $manager PreviewPolicy -SettingsDirectory $native.FullName -ExpectedGeneration $generation -Json | ConvertFrom-Json
+    & $manager ActivatePolicy -SettingsDirectory $native.FullName -ExpectedGeneration $generation -ExpectedReview $next.ReviewToken
+    $active = Read-Status
+    $current = Read-Report
+    if ($active.engine.policy_rule_count -ne 2 -or $active.engine.policy_generation -eq $generation -or
+        $active.configured_deployment.build_id -cne $migrated.configured_deployment.build_id -or
+        $active.configured_deployment.policy_id -ceq $migrated.configured_deployment.policy_id -or
+        (Read-Service).PathName -cne $v2Image -or !$current.engine.effective_settings.observe_tls) {
+        throw 'Policy-only activation did not keep the build and acknowledge the new policy.'
+    }
+    Confirm-StandardAccess $active
+    if (Invoke-Control '--status --json-v1' 50) { throw 'A native policy set exported a misleading legacy projection.' }
+    $interrupted = Interrupt-Deployment
+    if ($interrupted.Recovery -cne 'restored' -or
+        (Read-Status).engine.policy_generation -cne $active.engine.policy_generation) {
+        throw 'Interrupted policy activation was not recovered.'
+    }
+    Write-Output 'Review tokens, generation checks, independent policy activation and interrupted recovery passed.'
+
+    & $manager Rollback
+    $reverted = Read-Status
+    if ($reverted.configured_deployment.policy_id -cne $migrated.configured_deployment.policy_id -or
+        [uint64]$reverted.engine.policy_generation -le [uint64]$active.engine.policy_generation) {
+        throw 'Policy rollback did not acknowledge the prior settings under a new generation.'
+    }
+
+    # A fresh migration keeps the old registration as its immediate predecessor.
+    & $manager Uninstall
+    & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $legacy.FullName -Profile local @previousPolicy
+    $oldImage = (Read-Service).PathName
+    Stop-Service -Name GoodbyeDPI
+    & $manager Update -PackageDirectory $CurrentPackage @candidatePolicy
+    if ((Read-Service).State -cne 'Stopped' -or (Read-Status).schema_version -ne 2) {
+        throw 'Migration changed a stopped service into a running service.'
+    }
+    & $manager Rollback
+    if ((Read-Service).State -cne 'Stopped' -or (Read-Service).PathName -cne $oldImage) {
+        throw 'Downgrade did not restore the exact legacy registration and stopped state.'
+    }
+    & $manager Uninstall
+    & $manager Install -PackageDirectory $CurrentPackage -Profile keep-http3 @candidatePolicy
+    $fresh = Read-Report
+    if ($fresh.engine.effective_settings.quic_block -or (Read-Status).engine.phase -cne 'ready') {
+        throw 'Fresh v2 installation did not load its selected preset.'
+    }
+    Write-Output 'Policy rollback, downgrade of a stopped service and fresh v2 installation passed.'
+} finally {
+    if (Read-Service) { & $manager Uninstall }
+}

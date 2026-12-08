@@ -53,7 +53,7 @@ core-test: goodbyedpi-core-test
 CONFIG_OBJECTS = config.o config-preview.o capture-filters.o profile.o utils/repl_str.o \
                  divert.o windows-library.o fakepackets.o protocol.o blackwhitelist.o
 CONTROL_SOURCES = control.c setup.c diagnostics.c managed-profiles.c probe.c probe-dialog.c
-CONTROL_OBJECTS = $(CONTROL_SOURCES:.c=.o) compatibility.o json.o status-record.o control-rc.o $(CONFIG_OBJECTS)
+CONTROL_OBJECTS = $(CONTROL_SOURCES:.c=.o) compatibility.o deployment.o policy.o json.o status-record.o control-rc.o $(CONFIG_OBJECTS)
 OBJECTS = $(patsubst %.c, %.o, $(filter-out $(CONTROL_SOURCES),$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
 TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o service.o status.o,$(OBJECTS)) \
@@ -64,7 +64,7 @@ goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 
 goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c ../tests/driver-tcp-benchmark.c $(HEADERS) divert.o windows-library.o runtime.o \
                          packet.o fakepackets.o protocol.o tls-observer.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o \
-                         config.o capture-filters.o profile.o utils/repl_str.o
+                         config.o capture-filters.o profile.o policy.o compatibility.o json.o utils/repl_str.o
 	$(CC) $(CFLAGS) -I. $(filter %.c %.o,$^) $(LDFLAGS) $(LIBS) -lpsapi -o $@
 
 %.o: %.c $(HEADERS)

@@ -367,18 +367,24 @@ and `Update` when rotating certificates. Rollback can still restore a previously
 activated local revision.
 The service starts immediately and uses manual startup. Run
 `goodbyedpi-control.exe` to open the tray. Its Status menu shows
-the service state, selected profile, driver readiness, last error, and aggregate
+the service state, configured policy generation, driver readiness, and aggregate
 packet counters. The status snapshot is refreshed during traffic and on shutdown.
 Packets dropped directly by driver filters do not reach these counters.
 Reading status needs ordinary service query access. Start and Stop use Windows
 service permissions and prompt for elevation if required.
 
 For scripts, run `goodbyedpi-control.exe --status --json`. The versioned
-response reports the Windows service state and query error. With current
-engine diagnostics, `engine` includes a run ID, phase, profile, last error
-stage, and packet counters. `diagnostics_scope` distinguishes the current run
-from the final snapshot of the last run. When reading a legacy engine,
-`diagnostics_source` is `v1` and `legacy_text` carries its original snapshot.
+response reports the Windows service state and query error. A v1.0 managed
+installation returns schema 2. `configured_deployment` identifies the installed
+build, policy and generation. `engine.policy_generation` identifies the generation
+acknowledged by the running engine. Its counters, TLS observation and effective
+settings come from a single generation-bound snapshot. A caller without
+process-query access can still read the saved status. The field
+`engine.process_identity_verified` indicates whether the controller could verify
+the process creation time. Older and manually
+registered installations continue to use the legacy status format.
+For an imported single-profile deployment, `--status --json-v1` explicitly
+exports the legacy projection. Native policy sets require the schema 2 consumer.
 `--status` continues to print the human-readable view.
 
 Run `goodbyedpi-control.exe --diagnose` or `--diagnose --json` for a local
@@ -411,10 +417,10 @@ change system proxy and DNS settings. Browser proxy, DNS-over-HTTPS and HTTP/3
 behavior may differ. A timeout or reset cannot prove that a site is censored.
 
 The tray keeps the first completed result for a URL as an in-memory baseline.
-Close the check, change the profile from the tray, and reopen the check to
-compare that URL. **Set as baseline** replaces the stored result. The check
-distinguishes a verified running profile from a configured profile and indicates
-a managed service change during measurement. A portable process may be active even when
+Close the check, apply a policy, and reopen the check to compare that URL.
+**Set as baseline** replaces the stored result. On a v1.0 managed installation,
+the JSON records configured and applied generations before and after the test.
+A portable process may be active even when
 no managed service is present. The JSON output includes the before and after
 service contexts. The checker does not upload results or save report files.
 
@@ -424,51 +430,78 @@ connection stages, and the managed engine's version, TLS counters and effective
 settings when available. The report omits the URL, addresses, paths and profile
 names. Settings appear only when a ready managed process supplies a matching
 record. Older engine versions and portable runs can leave those fields empty.
-The command makes the same WinHTTP request as `--probe`. It writes the report
+On a v1.0 managed installation it reports schema 2, the active generation and
+the policy rule count. The command makes the same WinHTTP request as `--probe`. It writes the report
 even when the request fails and returns the same exit codes.
 
-To install with your own profiles, add `-SettingsDirectory PATH -Profile NAME`.
-The settings directory contains `profiles.ini` and its relative `.txt` domain
-lists. The installer copies them into an administrator-owned revision under
-`Program Files\GoodbyeDPI`, where ordinary users have read access.
+### Managed policies and migration
 
-- Open **Profiles** in the tray to choose a profile. For v0.11.0 and later
-  managed revisions, Windows requests elevation and then shows the validated
-  profile change before applying it. A running service restarts and a stopped
-  service stays stopped. The profiles and binaries come from the installed revision.
-- In an elevated shell, use `.\manage.ps1 -Action PreviewProfile -Profile NAME`
-  to read the active revision in place, or run `.\manage.ps1 -Action PreviewUpdate`
-  from a verified, extracted release.
-  Both return current and candidate versions, profiles, candidate file hashes,
-  changed settings files, effective setting differences when supported and the
-  restart requirement. Add `-Json` for machine-readable output. Each preview
-  discards its staging directory.
-- Apply with `.\manage.ps1 -Action SwitchProfile -Profile NAME` or
-  `.\manage.ps1 -Action Update`. Pass the preview's `ReviewToken` as
-  `-ExpectedReview` with the same arguments to require that the reviewed
-  revision, service state, files and settings still match. An update validates
-  the manifest, architecture and selected profile. It carries forward the
-  installed settings unless you pass `-SettingsDirectory` or select another
-  profile with `-Profile`. Scripts can still use `goodbyedpi-control.exe --list-profiles`
-  and `goodbyedpi-control.exe --switch-profile NAME` for an immediate switch.
+Use `-SettingsDirectory PATH` on installation or update to supply a policy
+directory. It contains `policy.ini` and the relative `.txt` lists it names.
+Use `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini` to validate
+the schema or view rule order without opening the driver.
+
+```ini
+version = 2
+preset = keep-http3
+unmatched = pass
+observe-tls = true
+
+[policy local-http]
+priority = 10
+protocol = http
+include = local.txt
+mode = http-host-case
+
+[policy keep-original]
+priority = 5
+protocol = both
+include = exemptions.txt
+mode = pass
+```
+
+`preset` selects `default` or `keep-http3` for service-wide settings.
+For outbound TCP payloads, the lowest matching priority wins. Rules require
+unique priorities and an inclusion list. An exclusion takes precedence within
+its rule. `inherit` uses the preset's payload behavior, `pass` keeps the payload,
+and `http-host-case` applies only the existing Host header name casing option.
+`unmatched` applies to traffic without a matching rule, including payloads
+without an identifiable hostname. Capture filters, passive blocking, QUIC,
+DNS redirection and early TCP processing use the service-wide settings.
+
+- Use `.\manage.ps1 -Action PreviewUpdate -Json` from the extracted 1.0 release
+  to review a 0.x migration. The manager copies the active legacy INI and its
+  lists into a protected policy revision with `imported-profile` referencing the
+  selected profile. The original revision remains usable for rollback. Existing
+  v1.0 installations keep their current policy on binary updates unless an
+  explicit settings directory is supplied.
+- Use `.\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json`
+  to review a policy-only change, then repeat the arguments with
+  `-Action ActivatePolicy -ExpectedReview TOKEN -ExpectedGeneration GENERATION`
+  using the preview's `ReviewToken` and `ActiveGeneration`. The binary revision
+  and service command line stay in place. A running service restarts for the
+  change. A stopped service stays stopped.
+- `PreviewProfile`, `SwitchProfile` and the controller's profile switch are
+  available for legacy service registrations. Use the policy commands for v1.0
+  managed deployments. File-based portable profiles and the portable CLI retain
+  their earlier behavior.
 - If a service change is interrupted, the next mutating command checks the
   journal in the installation directory. `.\manage.ps1 -Action Recover -Json`
   can also do this explicitly. It returns `none`, `restored` for an unfinished
   change or `committed` for a completed change. An unfamiliar service image
   requires administrator review. While a change is pending, preview directs
   you to recovery so that reviewing a change leaves the service alone.
-- Run `.\manage.ps1 -Action Rollback` to restore the previous engine and
-  profile snapshot, including the one before a profile switch. Update and rollback
+- Run `.\manage.ps1 -Action Rollback` to restore the previous build and policy,
+  or the previous legacy service registration after a migration. Update and rollback
   preserve a stopped service.
 - Run `.\manage.ps1 -Action Uninstall` to remove the managed service. The
-  installed revisions and profile snapshots stay in `Program Files\GoodbyeDPI`.
+  installed build and policy revisions stay in `Program Files\GoodbyeDPI`.
 
-In a disposable Windows VM, `tests/live-management.ps1` exercises installation
-from a previous extracted release, upgrade, stale review rejection, recovery
-after a forced manager exit, standard user access, rollback and uninstall.
-For a direct invocation, supply the
-extracted paths with `-PreviousPackage` and `-CurrentPackage` and pass the
-candidate's Windows file version with `-ExpectedFileVersion`.
+In a disposable Windows VM, `tests/live-policy.ps1` exercises migration,
+policy-only activation, stale review rejection, recovery after a forced
+manager exit, downgrade to a stopped 0.x installation, and a clean install.
+`tests/verify-release.ps1` runs it after verifying the package and exercising
+the packaged driver.
 
 ## Manual service registration
 

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "compatibility.h"
+#include "deployment.h"
 #include "tls-observer.h"
 
 #define GOODBYEDPI_SERVICE_NAME "GoodbyeDPI"
@@ -13,6 +14,7 @@
 #define GOODBYEDPI_STATUS_RECORD_VALUE "ServiceStatusV2"
 #define GOODBYEDPI_TLS_RECORD_VALUE "TlsObservationV1"
 #define GOODBYEDPI_COMPATIBILITY_VALUE "ServiceCompatibilityV1"
+#define GOODBYEDPI_MANAGED_STATUS_VALUE "ManagedStatusV2"
 
 enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
 
@@ -63,7 +65,14 @@ _Static_assert(offsetof(struct tls_status_record, counts) == 24 &&
 struct status_snapshot {
     struct status_record status;
     struct tls_status_record tls;
+    struct deployment deployment;
+    struct compatibility_settings settings;
+    uint32_t schema, rule_count, settings_valid;
 };
+
+_Static_assert(offsetof(struct status_snapshot, deployment) == 272 &&
+               offsetof(struct status_snapshot, schema) == 408 &&
+               sizeof(struct status_snapshot) == 424, "Stable managed snapshot layout");
 
 struct compatibility_record {
     uint64_t started_at;

@@ -257,7 +257,9 @@ cleanup:
 bool probe_context_stable(const struct probe_report *report) {
     const struct probe_context *a = &report->before, *b = &report->after;
     return a->service_state && b->service_state && !strcmp(a->service_state, b->service_state) &&
-           a->service_pid == b->service_pid && a->run_id == b->run_id && !strcmp(a->profile, b->profile);
+           a->service_pid == b->service_pid && a->run_id == b->run_id &&
+           a->configured_generation == b->configured_generation &&
+           a->applied_generation == b->applied_generation && !strcmp(a->profile, b->profile);
 }
 
 const char *probe_stage_name(enum probe_stage stage) {
@@ -282,6 +284,14 @@ static void print_context(const struct probe_context *context) {
         printf("\"%llu\"", (unsigned long long)context->run_id);
     else
         fputs("null", stdout);
+    if (context->configured_generation) {
+        printf(",\"configured_generation\":\"%llu\",\"applied_generation\":",
+               (unsigned long long)context->configured_generation);
+        if (context->applied_generation)
+            printf("\"%llu\"", (unsigned long long)context->applied_generation);
+        else
+            fputs("null", stdout);
+    }
     putchar('}');
 }
 
@@ -307,7 +317,7 @@ int probe_print(const wchar_t *url, bool json, probe_read_context read_context) 
     struct probe_report report;
     probe_run(url, NULL, read_context, &report);
     if (json) {
-        fputs("{\"schema_version\":1,", stdout);
+        printf("{\"schema_version\":%u,", report.before.configured_generation || report.after.configured_generation ? 2u : 1u);
         probe_write_result_json(&report);
         fputs(",\"before\":", stdout);
         print_context(&report.before);

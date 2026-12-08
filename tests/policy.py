@@ -1,0 +1,68 @@
+"""Validate policy schema and packet decisions without opening a driver handle."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def run(executable, *arguments, expected=0):
+    result = subprocess.run([str(executable), *map(str, arguments)], capture_output=True,
+                            text=True, cwd=executable.parent, timeout=20)
+    assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
+    return result.stdout
+
+
+def main():
+    control, benchmark = (Path(path).resolve() for path in sys.argv[1:])
+    with TemporaryDirectory(prefix="gdpi-policy-") as temporary:
+        directory = Path(temporary)
+        (directory / "include.txt").write_text("example.test\n", encoding="ascii")
+        (directory / "pass.txt").write_text("pass.example.test\n", encoding="ascii")
+        (directory / "exclude.txt").write_text("excluded.example.test\n", encoding="ascii")
+        native = """version = 2
+preset = keep-http3
+unmatched = pass
+observe-tls = true
+
+[policy change]
+priority = 20
+protocol = http
+mode = http-host-case
+include = include.txt
+exclude = exclude.txt
+
+[policy bypass]
+priority = 10
+protocol = both
+mode = pass
+include = pass.txt
+"""
+        path = directory / "policy.ini"
+        path.write_text(native, encoding="utf-8-sig")
+        report = json.loads(run(control, "--preview-policy-json", path))
+        assert report["schema_version"] == 2 and report["unmatched"] == "pass", report
+        assert [rule["id"] for rule in report["rules"]] == ["bypass", "change"], report
+        assert report["base_settings"]["observe_tls"] and not report["base_settings"]["quic_block"], report
+        run(benchmark, "verify-managed-policy", path)
+
+        for bad in (native.replace("priority = 10", "priority = 20"),
+                    native.replace("include = pass.txt", r"include = ..\pass.txt"),
+                    native.replace("protocol = http", "protocol = tls"),
+                    native.replace("mode = pass", "mode = unknown"),
+                    native.replace("observe-tls = true", "observe-tls = true\nobserve-tls = false"),
+                    native.replace("version = 2", "version = 1")):
+            path.write_text(bad, encoding="ascii")
+            assert not run(control, "--preview-policy-json", path, expected=11)
+
+        (directory / "profiles.ini").write_text(
+            "version = 1\n[profile original]\narg = -r\ninclude = include.txt\nexclude = exclude.txt\n", encoding="ascii")
+        path.write_text("version = 2\nimported-profile = original\n", encoding="ascii")
+        report = json.loads(run(control, "--preview-policy-json", path))
+        assert report["imported_profile"] == "original" and report["base_settings"]["include_count"] == 1, report
+        run(benchmark, "verify-managed-policy", path)
+    print("Policy schema, ordered rules, packet scope and legacy packet replay passed.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,9 +1,11 @@
 /* GoodbyeDPI application entry point and WinDivert receive loop. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "config.h"
 #include "goodbyedpi.h"
 #include "packet.h"
+#include "policy.h"
 #include "runtime.h"
 #include "service.h"
 #include "status.h"
@@ -52,64 +54,90 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
 }
 
 int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void *), void *context) {
-    struct app_config config;
+    struct app_config portable = {0};
+    struct app_config *config = &portable;
+    struct policy_set *policy = NULL;
     struct packet_engine engine = {0};
+    bool managed = argc == 2 && !strcmp(argv[1], MANAGED_SERVICE_OPTION);
+    char policy_file[MAX_PATH];
+    int code = 0;
+    if (managed && (!runtime->publish_status || !deployment_read(&runtime->deployment) ||
+                    !deployment_policy_path(&runtime->deployment, policy_file, sizeof(policy_file)))) {
+        fputs("The managed service activation does not match this executable.\n", stderr);
+        return ERROR_CONFIG;
+    }
     status_publish(runtime, STATUS_STARTING, 0);
-    int code = config_load(&config, argc, argv);
-    memcpy(runtime->profile, config.profile, sizeof(config.profile));
+    if (managed) {
+        policy = calloc(1, sizeof(*policy));
+        if (policy) {
+            config = &policy->base;
+            code = policy_load(policy, policy_file);
+            runtime->policy_valid = code == 0;
+            runtime->policy_rules = (uint32_t)(policy->count + (policy->imported_profile[0] != '\0'));
+            runtime->policy_settings = compatibility_capture(config);
+            memcpy(runtime->profile, policy->imported_profile, sizeof(runtime->profile));
+        } else {
+            code = ERROR_CONFIG;
+        }
+    } else {
+        code = config_load(config, argc, argv);
+        memcpy(runtime->profile, config->profile, sizeof(config->profile));
+    }
     if (code) {
         runtime->error_stage = STATUS_ERROR_CONFIG;
         goto finished;
     }
-    if (config.command == CONFIG_HELP) {
+    if (config->command == CONFIG_HELP) {
         config_print_help();
         goto finished;
     }
-    if (config.command == CONFIG_VERSION) {
+    if (config->command == CONFIG_VERSION) {
         puts(GOODBYEDPI_VERSION);
         goto finished;
     }
-    if (config.command == CONFIG_LIST_PROFILES)
+    if (config->command == CONFIG_LIST_PROFILES)
         goto finished;
-    if (config.command == CONFIG_PREVIEW) {
-        config_print_preview(&config);
+    if (config->command == CONFIG_PREVIEW) {
+        config_print_preview(config);
         goto finished;
     }
 
     printf("GoodbyeDPI " GOODBYEDPI_VERSION "\n");
-    config_print(&config);
-    if (config.command == CONFIG_CHECK) {
+    config_print(config);
+    if (config->command == CONFIG_CHECK) {
         puts("Configuration is valid.");
         goto finished;
     }
 
-    if (!packet_engine_init(&engine, &config)) {
+    if (!packet_engine_init(&engine, config)) {
         fputs("Could not allocate connection tracking tables.\n", stderr);
         code = ERROR_CONFIG;
         runtime->error_stage = STATUS_ERROR_TRACKER;
         goto finished;
     }
+    engine.policy = policy;
     if (engine.tls.capture)
         runtime->tls_observation = &engine.tls.counts;
 
     puts("Opening filters.");
-    code = runtime_open(runtime, &config);
+    code = runtime_open(runtime, config);
     if (code)
         runtime->error_stage = STATUS_ERROR_FILTER;
     if (code || runtime_stopping(runtime))
         goto finished;
 
-    if (config.debug_exit) {
+    if (config->debug_exit) {
         puts("Filter check finished.");
         goto finished;
     }
 
-    if (config.do_dnsv4_redirect || config.do_dnsv6_redirect)
+    if (config->do_dnsv4_redirect || config->do_dnsv6_redirect)
         flush_dns_cache();
 
     puts("Filters active. GoodbyeDPI is running.");
     status_publish(runtime, STATUS_READY, 0);
-    status_publish_compatibility(runtime, &config);
+    if (!managed)
+        status_publish_compatibility(runtime, config);
     if (ready)
         ready(context);
     code = run_packets(runtime, &engine);
@@ -125,7 +153,12 @@ finished:
     status_publish(runtime, code ? STATUS_FAILED : STATUS_STOPPED, code);
     runtime->tls_observation = NULL;
     packet_engine_release(&engine);
-    config_release(&config);
+    if (policy) {
+        policy_release(policy);
+        free(policy);
+    } else {
+        config_release(&portable);
+    }
     return code;
 }
 
@@ -156,6 +189,8 @@ static int run_application(int argc, char *argv[]) {
         fputs("Cannot load a compatible WinDivert.dll beside goodbyedpi.exe.\n", stderr);
         return ERROR_DRIVER_OPEN;
     }
+    if (argc > 1 && (!strcmp(argv[1], POLICY_CHECK_OPTION) || !strcmp(argv[1], POLICY_PREVIEW_OPTION)))
+        return policy_check_command(argc, argv);
 
     // A staged update must validate while the installed service is still running.
     if (argc > 1 && (!strcmp(argv[1], "--check-config") || !strcmp(argv[1], CONFIG_PREVIEW_OPTION) ||

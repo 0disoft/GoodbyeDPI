@@ -6,6 +6,7 @@
 #include "fakepackets.h"
 #include "goodbyedpi.h"
 #include "packet.h"
+#include "policy.h"
 #include "protocol.h"
 #include "ttltrack.h"
 
@@ -347,6 +348,28 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
             is_passive_redirect(view.data, view.data_length))
             return PACKET_CONSUMED;
         return PACKET_FORWARD;
+    }
+
+    if (engine->policy && (engine->policy->count || engine->policy->unmatched != POLICY_INHERIT)) {
+        struct http_field host = {0};
+        enum policy_protocol protocol = POLICY_HTTP;
+        struct text_span name = {0};
+        if (find_http_method_end(view.data, view.data_length, 0) &&
+            http_find_field(view.data, view.data_length, "Host", &host) == PARSE_FOUND) {
+            name = host.value;
+        } else if (looks_like_tls(view.data, view.data_length)) {
+            struct tls_hello hello = tls_classify_hello(view.data, view.data_length);
+            protocol = POLICY_TLS;
+            if (!hello.ech && hello.state == TLS_HELLO_NAME && domain_hostname_valid(hello.name))
+                name = hello.name;
+        }
+        enum policy_mode mode = policy_select(engine->policy, protocol, name);
+        if (mode == POLICY_PASS)
+            return PACKET_FORWARD;
+        if (mode == POLICY_HTTP_HOST_CASE && host.name.length == sizeof("Host") - 1) {
+            memcpy(view.data + (host.name.data - view.data), "hoSt", host.name.length);
+            return PACKET_FORWARD_UPDATED;
+        }
     }
 
     struct text_span sni = {0};

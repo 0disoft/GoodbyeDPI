@@ -4,6 +4,7 @@
 #include <string.h>
 #include "config.h"
 #include "packet.h"
+#include "policy.h"
 #include <psapi.h>
 
 enum { BATCH = 128, BATCHES = 16384, WARMUP_BATCHES = 64, SAMPLE_EVERY = 17, FIXTURE_COUNT = 16 };
@@ -400,9 +401,57 @@ done:
 
 int tcp_driver_benchmark(const char *name);
 
+static int verify_managed_policy(const char *path) {
+    struct policy_set policy;
+    int result = policy_load(&policy, path);
+    if (result) {
+        policy_release(&policy);
+        return result;
+    }
+    struct packet_engine engine, legacy;
+    if (!packet_engine_init(&engine, &policy.base)) {
+        policy_release(&policy);
+        return 1;
+    }
+    if (!packet_engine_init(&legacy, &policy.base)) {
+        packet_engine_release(&engine);
+        policy_release(&policy);
+        return 1;
+    }
+    engine.policy = &policy;
+    const char *hosts[] = {"example.test", "pass.example.test", "excluded.example.test", "unmatched.test"};
+    for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); ++i) {
+        char payload[100];
+        int length = snprintf(payload, sizeof(payload), "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", hosts[i]);
+        struct fixture fixture = {0};
+        bool ipv6 = (i & 1) != 0;
+        make_stream(&fixture, ipv6, 80, payload, (unsigned)length, false);
+        const struct packet_sink unused = {0};
+        enum packet_decision observed = packet_process(&engine, &unused, fixture.input, fixture.length, &fixture.direction, 0);
+        enum packet_decision expected = PACKET_FORWARD;
+        if (policy.imported_profile[0]) {
+            expected = packet_process(&legacy, &unused, fixture.expected, fixture.length, &fixture.direction, 0);
+        } else if (i == 0) {
+            size_t header = (ipv6 ? 60u : 40u) + sizeof("GET / HTTP/1.1\r\n") - 1;
+            memcpy(fixture.expected + header, "hoSt", 4);
+            expected = PACKET_FORWARD_UPDATED;
+        }
+        if (observed != expected || memcmp(fixture.input, fixture.expected, fixture.length)) {
+            fprintf(stderr, "Policy packet fixture %zu failed.\n", i);
+            result = 1;
+        }
+    }
+    packet_engine_release(&engine);
+    packet_engine_release(&legacy);
+    policy_release(&policy);
+    return result;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "driver-tcp") && divert_load())
         return tcp_driver_benchmark(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "verify-managed-policy") && divert_load())
+        return verify_managed_policy(argv[2]);
     const char *name = argc == 2 ? argv[1] : "mixed";
     if (argc > 2 || !divert_load()) {
         fputs("Use [http|dns4|dns6|mixed|default|tls4|tls6|policy|pass|driver] or "
