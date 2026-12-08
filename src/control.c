@@ -290,14 +290,16 @@ static void switch_from_tray(HWND window, const struct managed_profiles *profile
                     "GoodbyeDPI", MB_OK | MB_ICONINFORMATION);
         return;
     }
-    const char *effect = status.service.dwCurrentState == SERVICE_RUNNING
-        ? "The service will restart briefly to apply the profile."
-        : "A stopped service stays stopped.";
-    char text[272];
-    snprintf(text, sizeof(text), "Current profile: %s\r\nNew profile: %s\r\n\r\n%s",
-             profiles->active, profiles->names[index], effect);
-    if (MessageBoxA(window, text, "Switch GoodbyeDPI profile", MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDOK)
-        return;
+    if (!profiles->review_dialog) {
+        const char *effect = status.service.dwCurrentState == SERVICE_RUNNING
+            ? "The service will restart briefly to apply the profile."
+            : "A stopped service stays stopped.";
+        char text[272];
+        snprintf(text, sizeof(text), "Current profile: %s\r\nNew profile: %s\r\n\r\n%s",
+                 profiles->active, profiles->names[index], effect);
+        if (MessageBoxA(window, text, "Switch GoodbyeDPI profile", MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDOK)
+            return;
+    }
     if (!SetTimer(window, PROFILE_SWITCH_TIMER, 250, NULL)) {
         profile_error(window, ERROR_NO_SYSTEM_RESOURCES);
         return;

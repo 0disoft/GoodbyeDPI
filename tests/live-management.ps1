@@ -28,6 +28,40 @@ function Get-InstalledFile([string] $Leaf) {
     Join-Path (Split-Path -Parent $Matches[1]) $Leaf
 }
 
+function Interrupt-ProfileSwitch([string] $Phase) {
+    $copy = Join-Path $fixtures "interrupt-$Phase.ps1"
+    $source = Get-Content -LiteralPath $manager -Raw
+    $anchor = '        Write-ChangeJournal $change ''' + $Phase + ''''
+    $point = [regex]::new('(?m)^[ ]*' + [regex]::Escape($anchor.TrimStart()) + '\r?$')
+    if ($point.Matches($source).Count -ne 1) { throw "Could not locate the $Phase checkpoint." }
+    $hook = '$process = [Diagnostics.Process]::GetCurrentProcess(); $process.Kill()'
+    $source = $point.Replace($source, [System.Text.RegularExpressions.MatchEvaluator] {
+        param($match)
+        $match.Value.TrimEnd() + [Environment]::NewLine + "        $hook"
+    })
+    [IO.File]::WriteAllText($copy, $source)
+    $launch = New-Object Diagnostics.ProcessStartInfo
+    $launch.FileName = Join-Path $PSHOME 'powershell.exe'
+    $launch.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Action SwitchProfile -Profile alternate' -f $copy
+    $launch.UseShellExecute = $false
+    $launch.CreateNoWindow = $true
+    $launch.RedirectStandardOutput = $true
+    $launch.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($launch)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(80000)) { $process.Kill(); throw "The $Phase interruption timed out." }
+        $record = Get-Content -LiteralPath $journal -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+        if ($process.ExitCode -eq 0 -or $record.Phase -cne $Phase) {
+            throw "The manager did not stop at $Phase (exit $($process.ExitCode)). $($stdout.Result) $($stderr.Result)"
+        }
+    } finally {
+        $process.Dispose()
+        [IO.File]::Delete($copy)
+    }
+}
+
 function Invoke-Control([string] $Option, [int] $Expected = 0, [string] $Executable = $control) {
     $launch = New-Object Diagnostics.ProcessStartInfo
     $launch.FileName = $Executable
@@ -128,6 +162,7 @@ exit 0
 
 if (Read-Service) { throw 'Use a fresh test VM.' }
 $previousEngine = Get-Item -LiteralPath (Join-Path $PreviousPackage 'goodbyedpi.exe')
+$changeReview = [version]$ExpectedFileVersion -ge [version]'0.11.0.0'
 $oldHash = (Get-FileHash -LiteralPath $previousEngine.FullName).Hash
 $baselineStructured = [version]$previousEngine.VersionInfo.ProductVersion -ge [version]'0.7.0.0'
 foreach ($exe in 'goodbyedpi.exe','goodbyedpi-control.exe') {
@@ -155,6 +190,7 @@ try {
     $oldImage = (Read-Service).PathName
     $revisions = Split-Path -Parent (Get-InstalledFile 'goodbyedpi.exe')
     $revisions = Split-Path -Parent $revisions
+    $journal = Join-Path (Split-Path -Parent $revisions) 'service-change.json'
     $revisionCount = @(Get-ChildItem -LiteralPath $revisions -Directory).Count
     $preview = & $manager PreviewUpdate -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile after
     $previousVersion = [version]$previousEngine.VersionInfo.ProductVersion
@@ -201,7 +237,38 @@ try {
     if (!$invalid -or (Read-Service).PathName -ne $oldImage -or (Read-Service).State -ne 'Running') {
         throw 'Failed validation changed the running installation.'
     }
-    & $manager Update -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile after -ExpectedRevision $preview.ActiveRevision
+    $update = @{ PackageDirectory = $CurrentPackage; SettingsDirectory = $after; Profile = 'after'
+        ExpectedRevision = $preview.ActiveRevision }
+    if ($changeReview) {
+        $review = & $manager PreviewUpdate @update -Json | ConvertFrom-Json
+        $candidateHash = (Get-FileHash -LiteralPath (Join-Path $CurrentPackage 'goodbyedpi.exe')).Hash
+        if ($review.Action -cne 'Update' -or $review.ReviewToken -notmatch '^[a-f0-9]{64}$' -or
+            $review.ReviewToken -cne $preview.ReviewToken -or $review.CandidateFingerprint -cne $preview.CandidateFingerprint -or
+            $review.CandidateFiles.'goodbyedpi.exe' -ne $candidateHash -or
+            'hosts.txt' -cnotin $review.SettingsFileChanges.Name -or
+            $review.EffectiveChangesAvailable -ne ($previousVersion -ge [version]'0.10.0.0')) {
+            throw 'Update review did not report stable fingerprints and settings changes.'
+        }
+        $update.ExpectedReview = $review.ReviewToken
+        $sample = Join-Path $after 'hosts.txt'
+        $saved = [IO.File]::ReadAllBytes($sample)
+        try {
+            Add-Content -LiteralPath $sample 'another.example.test'
+            $rejected = $false
+            try { & $manager Update @update } catch {
+                if ($_.Exception.Message -notmatch 'reviewed change no longer matches') { throw }
+                $rejected = $true
+            }
+            if (!$rejected -or (Read-Service).PathName -ne $oldImage -or (Read-Service).ProcessId -ne $baseline.service_pid -or
+                @(Get-ChildItem -LiteralPath $revisions -Directory).Count -ne $revisionCount) {
+                throw 'An update with changed settings was applied or left a staged revision.'
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($sample, $saved)
+        }
+        Write-Output 'Update review rejected settings changed after preview.'
+    }
+    & $manager Update @update
     $status = Invoke-Control '--status'
     if ($status -notmatch 'Service: running' -or $status -notmatch 'Engine: ready' -or
         $status -notmatch 'Profile: after' -or $status -notmatch 'Packets received: \d+') {
@@ -272,6 +339,47 @@ try {
         throw 'Rollback did not restore the prior running profile.'
     }
     Write-Output 'Profile listing, rejected switches, running switch and rollback passed.'
+    if ($changeReview) {
+        $review = & $manager PreviewProfile -Profile alternate -Json | ConvertFrom-Json
+        if ($review.Action -cne 'SwitchProfile' -or $review.CurrentProfile -cne 'after' -or
+            $review.CandidateProfile -cne 'alternate' -or !$review.EffectiveChangesAvailable -or
+            !$review.EffectiveChanges.Count -or $review.SettingsFileChanges.Count -or !$review.RestartRequired) {
+            throw 'Profile review did not report the effective settings and restart requirement.'
+        }
+        & $manager SwitchProfile -Profile alternate -ExpectedReview $review.ReviewToken
+        if ((Invoke-Control '--list-profiles') -notmatch '(?m)^\* alternate\r?$') { throw 'The reviewed profile was not applied.' }
+        & $manager Rollback
+        foreach ($phase in 'stopped','configured','started','committed') {
+            Interrupt-ProfileSwitch $phase
+            $interrupted = Read-Service
+            $expectedState = if ($phase -in 'started','committed') { 'Running' } else { 'Stopped' }
+            if ($interrupted.State -ne $expectedState -or ($interrupted.PathName -eq $updatedImage) -ne ($phase -eq 'stopped')) {
+                throw "The service never reached the expected SCM state at $phase."
+            }
+            if ($phase -eq 'stopped') {
+                $blocked = $false
+                try { & $manager PreviewProfile -Profile alternate } catch {
+                    if ($_.Exception.Message -notmatch 'pending recovery') { throw }
+                    $blocked = $true
+                }
+                if (!$blocked -or (Read-Service).State -ne 'Stopped') { throw 'Preview interfered with pending recovery.' }
+            }
+            $recovery = & $manager Recover -Json | ConvertFrom-Json
+            $result = if ($phase -eq 'committed') { 'committed' } else { 'restored' }
+            $image = if ($phase -eq 'committed') { $interrupted.PathName } else { $updatedImage }
+            if ($recovery.Recovery -cne $result -or (Read-Service).PathName -ne $image -or
+                (Read-Service).State -ne 'Running' -or (Test-Path -LiteralPath $journal) -or
+                (& $manager Recover).Recovery -cne 'none') {
+                throw "Recovery was incomplete or not repeatable after $phase."
+            }
+            if ($phase -eq 'committed') {
+                if ((Read-Service).ProcessId -ne $interrupted.ProcessId) { throw 'Recovery restarted a committed service.' }
+                & $manager Rollback
+            }
+            Write-Output "Recovery after forced manager exit at $phase passed."
+        }
+        $live = Invoke-Control '--status --json' | ConvertFrom-Json
+    }
     $tray = Start-Process -FilePath $control -PassThru
     try {
         Start-Sleep -Milliseconds 800
@@ -297,6 +405,15 @@ try {
             $diagnosis.managed_service.engine.run_id -ne $last.engine.run_id) {
             throw 'Local diagnosis did not distinguish the stopped service from its last run.'
         }
+    }
+    if ($changeReview) {
+        Interrupt-ProfileSwitch 'configured'
+        & $manager SwitchProfile -Profile after
+        if ((Read-Service).State -ne 'Stopped' -or (Read-Service).PathName -ne $updatedImage -or
+            (Test-Path -LiteralPath $journal)) {
+            throw 'The next manager invocation did not restore the original stopped service.'
+        }
+        Write-Output 'The next management command recovered an interrupted stopped service.'
     }
     & $manager SwitchProfile -Profile alternate
     if ((Read-Service).State -ne 'Stopped' -or (Invoke-Control '--list-profiles') -notmatch '(?m)^\* alternate\r?$') {

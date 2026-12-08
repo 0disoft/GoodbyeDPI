@@ -5,7 +5,8 @@ $tokens = $null
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($manager, [ref] $tokens, [ref] $errors)
 if ($errors) { throw ($errors | Out-String) }
-$functions = 'Wait-ServiceState','Stop-ManagedService','Start-ManagedService','Clear-Diagnostics','Switch-Revision'
+$functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-ManagedService','Start-ManagedService',
+    'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Switch-Revision'
 foreach ($name in $functions) {
     $definition = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -13,7 +14,13 @@ foreach ($name in $functions) {
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 
+$fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-recovery-' + [Guid]::NewGuid().ToString('N')))
+$journal = Join-Path $fixture.FullName 'service-change.json'
+$marker = Join-Path $fixture.FullName 'file'
+[IO.File]::WriteAllText($marker, 'fixture')
 $serviceName = 'GoodbyeDPI'
+$oldId = '11111111111111111111111111111111'
+$newId = '22222222222222222222222222222222'
 $controller = [pscustomobject] @{}
 $controller | Add-Member ScriptProperty Status { $script:state }
 $controller | Add-Member ScriptMethod Refresh {
@@ -46,7 +53,18 @@ function Get-Service([string] $Name) { $controller }
 function Get-ManagedService {
     if ($script:image) { [pscustomobject] @{ PathName = $script:image; State = $script:state } }
 }
-function Get-ImagePath($Paths, [string] $Name) { $Paths.Id }
+function Get-Paths([string] $Revision) {
+    @{ Id = $Revision; Directory = $fixture.FullName; Settings = $fixture.FullName; Engine = $marker; Config = $marker }
+}
+function Get-ImagePath($Paths, [string] $Name) {
+    if ($Paths.Id -eq $oldId) { 'previous' }
+    elseif ($Paths.Id -eq $newId) { 'candidate' }
+    else { throw 'Unexpected test revision.' }
+}
+function Get-ActiveRevision($Service) {
+    if ($Service.PathName -ne 'previous') { throw 'Unexpected test service.' }
+    @{ Id = $oldId; Name = 'default' }
+}
 function Stop-Service([string] $Name, [switch] $NoWait) {
     if (!$NoWait -or $script:state -ne 'Running') { throw 'Unexpected stop request.' }
     ++$script:stops
@@ -91,22 +109,16 @@ function Check-Recovery([string] $Fault, [string] $Before, [int] $Starts, [int] 
     $script:nextState = $null
     $previous = Get-ManagedService
     try {
-        Switch-Revision $previous @{ Id = 'candidate' } 'default'
+        Switch-Revision $previous (Get-Paths $newId) 'default'
         throw 'Expected activation to fail.'
     } catch {
         if ($_.Exception.GetBaseException().Message -ne "$Fault lost") { throw }
     }
     if ($script:image -ne $previous.PathName -or ($Before -and $script:state -ne $Before) -or
-        $script:starts -ne $Starts -or $script:stops -ne $Stops) {
+        $script:starts -ne $Starts -or $script:stops -ne $Stops -or (Test-Path -LiteralPath $journal)) {
         throw "Recovery failed for $Fault (image $script:image, state $script:state, starts $script:starts, stops $script:stops)."
     }
 }
-
-Check-Recovery 'stop-response' 'Running' 1 1
-Check-Recovery 'change-response' 'Running' 1 1
-Check-Recovery 'change-response' 'Stopped' 0 0
-Check-Recovery 'start-response' 'Running' 2 2
-Check-Recovery 'install-response' '' 0 0
 
 function Check-RecoveryFailure([string] $Fault, [string] $ActivationError, [string] $RecoveryError,
                                [string] $ExpectedImage, [int] $Starts) {
@@ -117,7 +129,7 @@ function Check-RecoveryFailure([string] $Fault, [string] $ActivationError, [stri
     $script:nextState = $null
     $failure = ''
     try {
-        Switch-Revision (Get-ManagedService) @{ Id = 'candidate' } 'default' | Out-Null
+        Switch-Revision (Get-ManagedService) (Get-Paths $newId) 'default' | Out-Null
     } catch {
         $failure = $_.Exception.Message
     }
@@ -125,20 +137,51 @@ function Check-RecoveryFailure([string] $Fault, [string] $ActivationError, [stri
         throw "Both error causes are required for $Fault. Received: $failure"
     }
     if ($script:image -ne $ExpectedImage -or $script:state -ne 'Stopped' -or
-        $script:starts -ne $Starts -or $script:stops -ne 1) {
+        $script:starts -ne $Starts -or $script:stops -ne 1 -or !(Test-Path -LiteralPath $journal)) {
         throw "Unexpected service changes after $Fault (image $script:image, state $script:state, starts $script:starts, stops $script:stops)."
     }
+    [IO.File]::Delete($journal)
 }
 
-Check-RecoveryFailure 'restore-error' 'candidate start failed' 'image restore failed' 'candidate' 1
-Check-RecoveryFailure 'foreign-image' 'change-response lost' 'service image path changed outside this operation' 'foreign' 0
+try {
+    Check-Recovery 'stop-response' 'Running' 1 1
+    Check-Recovery 'change-response' 'Running' 1 1
+    Check-Recovery 'change-response' 'Stopped' 0 0
+    Check-Recovery 'start-response' 'Running' 2 2
+    Check-Recovery 'install-response' '' 0 0
+    Check-RecoveryFailure 'restore-error' 'candidate start failed' 'image restore failed' 'candidate' 1
+    Check-RecoveryFailure 'foreign-image' 'change-response lost' 'service image path changed outside this operation' 'foreign' 0
 
-$script:fault = 'diagnostics'
-$script:image = 'previous'
-$script:state = 'Running'
-$messages = @(Switch-Revision (Get-ManagedService) @{ Id = 'candidate' } 'default' 3>&1)
-if ($script:image -ne 'candidate' -or $script:state -ne 'Running' -or
-    !($messages | Where-Object { $_ -match 'Could not clear service diagnostics' })) {
-    throw 'Diagnostic storage failure prevented activation or was not reported.'
+    $script:fault = 'diagnostics'
+    $script:image = 'previous'
+    $script:state = 'Running'
+    $messages = @(Switch-Revision (Get-ManagedService) (Get-Paths $newId) 'default' 3>&1)
+    if ($script:image -ne 'candidate' -or $script:state -ne 'Running' -or
+        !($messages | Where-Object { $_ -match 'Could not clear service diagnostics' })) {
+        throw 'Diagnostic storage failure prevented activation or was not reported.'
+    }
+
+    $script:fault = $null
+    $record = [pscustomobject]@{ Schema = 1; PreviousRevision = $oldId; PreviousProfile = 'default'
+        CandidateRevision = $newId; CandidateProfile = 'default'; WasRunning = $true; Phase = 'prepared' }
+    Write-ChangeJournal $record 'committed'
+    $script:state = 'Stopped'
+    if ((Resolve-ServiceChange) -ne 'committed' -or (Resolve-ServiceChange) -ne 'none' -or
+        $script:state -ne 'Stopped' -or $script:image -ne 'candidate') {
+        throw 'Recovery did not preserve a committed revision after the service stopped.'
+    }
+
+    $record.CandidateRevision = '..\outside'
+    Write-ChangeJournal $record 'configured'
+    try {
+        Resolve-ServiceChange | Out-Null
+        throw 'Expected an invalid journal to be refused.'
+    } catch {
+        if ($_.Exception.Message -notmatch 'journal is invalid' -or !(Test-Path -LiteralPath $journal)) { throw }
+    }
+    Write-Output 'Managed service recovery checks passed.'
+} finally {
+    [IO.File]::Delete($journal)
+    [IO.File]::Delete($marker)
+    [IO.Directory]::Delete($fixture.FullName)
 }
-Write-Output 'Managed service recovery checks passed.'

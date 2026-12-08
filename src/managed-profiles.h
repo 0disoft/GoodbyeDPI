@@ -3,12 +3,14 @@
 
 #include <windows.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include "profile.h"
 
 struct managed_profiles {
     wchar_t manager[MAX_PATH];
     wchar_t revision[33];
     char active[PROFILE_NAME_MAX + 1];
+    bool review_dialog;
     size_t count;
     char names[PROFILE_MAX_SECTIONS][PROFILE_NAME_MAX + 1];
 };

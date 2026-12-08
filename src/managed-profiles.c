@@ -14,6 +14,31 @@ static bool ordinary_path(const wchar_t *path, bool directory) {
         !!(attributes & FILE_ATTRIBUTE_DIRECTORY) == directory;
 }
 
+static bool supports_review_dialog(const wchar_t *directory) {
+    wchar_t engine[MAX_PATH];
+    if (FAILED(StringCchPrintfW(engine, MAX_PATH, L"%ls\\goodbyedpi.exe", directory)) ||
+        !ordinary_path(engine, false))
+        return false;
+    DWORD unused;
+    DWORD size = GetFileVersionInfoSizeW(engine, &unused);
+    if (!size)
+        return false;
+    void *data = malloc(size);
+    if (!data)
+        return false;
+    void *value;
+    UINT length;
+    bool supported = false;
+    if (GetFileVersionInfoW(engine, 0, size, data) &&
+        VerQueryValueW(data, L"\\", &value, &length) && length >= sizeof(VS_FIXEDFILEINFO)) {
+        const VS_FIXEDFILEINFO *version = value;
+        supported = version->dwSignature == VS_FFI_SIGNATURE &&
+            (HIWORD(version->dwFileVersionMS) > 0 || LOWORD(version->dwFileVersionMS) >= 11);
+    }
+    free(data);
+    return supported;
+}
+
 static bool managed_image(const wchar_t *image, wchar_t *directory, struct managed_profiles *profiles) {
     wchar_t program_files[MAX_PATH], root[MAX_PATH], revisions[MAX_PATH];
     DWORD size = sizeof(program_files);
@@ -122,13 +147,15 @@ DWORD managed_profiles_read(struct managed_profiles *profiles) {
         wchar_t directory[MAX_PATH];
         result = managed_image(config->lpBinaryPathName, directory, profiles)
             ? read_catalog(directory, profiles) : ERROR_NOT_SUPPORTED;
+        if (!result)
+            profiles->review_dialog = supports_review_dialog(directory);
     }
     free(config);
     return result;
 }
 
 DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process) {
-    wchar_t system[MAX_PATH], powershell[MAX_PATH], arguments[MAX_PATH + 232];
+    wchar_t system[MAX_PATH], powershell[MAX_PATH], arguments[MAX_PATH + 256];
     UINT length = GetSystemDirectoryW(system, MAX_PATH);
     if (!length)
         return GetLastError();
@@ -136,8 +163,9 @@ DWORD managed_profile_launch(HWND window, const struct managed_profiles *profile
         L"%ls\\WindowsPowerShell\\v1.0\\powershell.exe", system)) ||
         FAILED(StringCchPrintfW(arguments, _countof(arguments),
             L"-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"%ls\" "
-            L"-Action SwitchProfile -Profile %hs -ExpectedRevision %ls",
-            profiles->manager, profiles->names[index], profiles->revision)))
+            L"-Action SwitchProfile -Profile %hs -ExpectedRevision %ls%ls",
+            profiles->manager, profiles->names[index], profiles->revision,
+            window && profiles->review_dialog ? L" -ReviewInDialog" : L"")))
         return ERROR_BUFFER_OVERFLOW;
 
     SHELLEXECUTEINFOW request = {

@@ -265,24 +265,30 @@ The settings directory contains `profiles.ini` and its relative `.txt` domain
 lists. The installer copies them into an administrator-owned revision under
 `Program Files\GoodbyeDPI`, where ordinary users have read access.
 
-- Open **Profiles** in the tray to see the active profile and preview a switch.
-  Windows prompts for elevation to apply the selection. A running service
-  restarts and a stopped service stays stopped. A failed validation leaves the
-  current revision active. The profiles and binaries come from the installed revision.
-- In scripts, use `goodbyedpi-control.exe --list-profiles` (`*` marks the active
-  profile) and `goodbyedpi-control.exe --switch-profile NAME`. To preview effective
-  settings, run `goodbyedpi.exe --check-config --config FILE --profile NAME` with
-  the installed `settings\profiles.ini`. In an elevated shell you can apply a
-  selection with `manage.ps1 -Action SwitchProfile -Profile NAME`.
-- From a verified, extracted release, run `.\manage.ps1 -Action PreviewUpdate`
-  to check the staged files and profile and see the current and candidate
-  versions, architectures and restart requirement. The preview discards its
-  staged files. Run `.\manage.ps1 -Action Update` to perform the update. It
-  checks the file hashes from `package-manifest.json`, the executable versions,
-  architectures and the selected configuration before switching the
-  service to the staged revision. By default it carries forward the previous
-  profile and list files. Pass `-SettingsDirectory` and `-Profile` to change
-  them. An activation failure attempts to restore the previous running service.
+- Open **Profiles** in the tray to choose a profile. For v0.11.0 and later
+  managed revisions, Windows requests elevation and then shows the validated
+  profile change before applying it. A running service restarts and a stopped
+  service stays stopped. The profiles and binaries come from the installed revision.
+- In an elevated shell, use `.\manage.ps1 -Action PreviewProfile -Profile NAME`
+  or run `.\manage.ps1 -Action PreviewUpdate` from a verified, extracted release.
+  Both return current and candidate versions, profiles, candidate file hashes,
+  changed settings files, effective setting differences when supported and the
+  restart requirement. Add `-Json` for machine-readable output. Each preview
+  discards its staging directory.
+- Apply with `.\manage.ps1 -Action SwitchProfile -Profile NAME` or
+  `.\manage.ps1 -Action Update`. Pass the preview's `ReviewToken` as
+  `-ExpectedReview` with the same arguments to require that the reviewed
+  revision, service state, files and settings still match. An update validates
+  the manifest, architecture and selected profile. It carries forward the
+  installed settings unless you pass `-SettingsDirectory` or select another
+  profile with `-Profile`. Scripts can still use `goodbyedpi-control.exe --list-profiles`
+  and `goodbyedpi-control.exe --switch-profile NAME` for an immediate switch.
+- If a service change is interrupted, the next mutating command checks the
+  journal in the installation directory. `.\manage.ps1 -Action Recover -Json`
+  can also do this explicitly. It returns `none`, `restored` for an unfinished
+  change or `committed` for a completed change. An unfamiliar service image
+  requires administrator review. While a change is pending, preview directs
+  you to recovery so that reviewing a change leaves the service alone.
 - Run `.\manage.ps1 -Action Rollback` to restore the previous engine and
   profile snapshot, including the one before a profile switch. Update and rollback
   preserve a stopped service.
@@ -290,8 +296,9 @@ lists. The installer copies them into an administrator-owned revision under
   installed revisions and profile snapshots stay in `Program Files\GoodbyeDPI`.
 
 In a disposable Windows VM, `tests/live-management.ps1` exercises installation
-from a previous extracted release, upgrade, validation failure, access as a
-standard user, rollback and uninstall. For a direct invocation, supply the
+from a previous extracted release, upgrade, stale review rejection, recovery
+after a forced manager exit, standard user access, rollback and uninstall.
+For a direct invocation, supply the
 extracted paths with `-PreviousPackage` and `-CurrentPackage` and pass the
 candidate's Windows file version with `-ExpectedFileVersion`.
 

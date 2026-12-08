@@ -2,14 +2,18 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'SwitchProfile', 'Rollback', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'Recover', 'Rollback', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory = $PSScriptRoot,
     [string] $SettingsDirectory,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,63}$')]
     [string] $Profile,
     [ValidatePattern('^[a-f0-9]{32}$')]
-    [string] $ExpectedRevision
+    [string] $ExpectedRevision,
+    [ValidatePattern('^[a-f0-9]{64}$')]
+    [string] $ExpectedReview,
+    [switch] $ReviewInDialog,
+    [switch] $Json
 )
 
 $ErrorActionPreference = 'Stop'
@@ -185,7 +189,6 @@ function Test-ReleasePayload($Paths, [switch] $RequireManifest) {
     if ($payload.architecture -eq 'x64' -and (Test-Path -LiteralPath (Join-Path $Paths.Directory 'WinDivert32.sys'))) {
         throw 'Unexpected WinDivert32.sys in an x64 package.'
     }
-    return $payload
 }
 
 function Supports-ManagedProfiles($Paths) {
@@ -306,12 +309,95 @@ function Remove-ManagedService {
     Clear-Diagnostics
 }
 
+function Write-ChangeJournal($Change, [string] $Phase) {
+    $Change.Phase = $Phase
+    $temporary = "$journal.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($Change | ConvertTo-Json -Compress))
+        $file = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+        try {
+            $file.Write($bytes, 0, $bytes.Length)
+            $file.Flush($true)
+        } finally {
+            $file.Dispose()
+        }
+        if (Test-Path -LiteralPath $journal) {
+            Assert-RegularFile (Get-Item -LiteralPath $journal -Force)
+            [IO.File]::Replace($temporary, $journal, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($temporary, $journal)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { [IO.File]::Delete($temporary) }
+    }
+}
+
+function Get-ChangeImages($Change) {
+    if ($Change.Schema -ne 1 -or $Change.Phase -cnotin 'prepared','stopped','configured','started','committed' -or
+        $Change.WasRunning -isnot [bool] -or $Change.CandidateRevision -cnotmatch '^[a-f0-9]{32}$' -or
+        $Change.CandidateProfile -cnotmatch '^[a-zA-Z0-9_-]{1,63}$' -or
+        ($null -eq $Change.PreviousRevision -and ($null -ne $Change.PreviousProfile -or !$Change.WasRunning)) -or
+        ($null -ne $Change.PreviousRevision -and ($Change.PreviousRevision -cnotmatch '^[a-f0-9]{32}$' -or
+         $Change.PreviousProfile -cnotmatch '^[a-zA-Z0-9_-]{1,63}$' -or
+         $Change.PreviousRevision -ceq $Change.CandidateRevision))) {
+        throw 'The service change journal is invalid. Inspect it before changing the service.'
+    }
+    $oldImage = $null
+    if ($Change.PreviousRevision) {
+        $oldImage = Get-ImagePath (Get-Paths $Change.PreviousRevision) $Change.PreviousProfile
+    }
+    return @{
+        Previous = $oldImage
+        Candidate = Get-ImagePath (Get-Paths $Change.CandidateRevision) $Change.CandidateProfile
+    }
+}
+
+function Resolve-ServiceChange {
+    if (!(Test-Path -LiteralPath $journal)) { return 'none' }
+    Assert-RegularFile (Get-Item -LiteralPath $journal -Force)
+    $change = Get-Content -LiteralPath $journal -Raw -Encoding UTF8 | ConvertFrom-Json
+    $images = Get-ChangeImages $change
+    $current = Get-ManagedService
+    if ($change.Phase -ceq 'committed') {
+        if (!$current -or $current.PathName -ne $images.Candidate) {
+            throw 'The committed service image path changed outside this operation. Inspect the service change journal.'
+        }
+        [IO.File]::Delete($journal)
+        return 'committed'
+    }
+    if (($current -and $current.PathName -ne $images.Candidate -and $current.PathName -ne $images.Previous) -or
+        (!$current -and $images.Previous)) {
+        throw 'The service image path changed outside this operation. Inspect the service change journal.'
+    }
+    if ($images.Previous) {
+        $previous = Get-Paths $change.PreviousRevision
+        Assert-Directory $previous.Directory
+        Assert-Directory $previous.Settings
+        Assert-RegularFile (Get-Item -LiteralPath $previous.Engine)
+        Assert-RegularFile (Get-Item -LiteralPath $previous.Config)
+        if ($current.PathName -ne $images.Previous) {
+            Stop-ManagedService
+            Set-ImagePath $images.Previous
+            Clear-Diagnostics
+        }
+        if ($change.WasRunning) { Start-ManagedService }
+        else { Stop-ManagedService }
+    } elseif ($current) {
+        Stop-ManagedService
+        Remove-ManagedService
+    }
+    [IO.File]::Delete($journal)
+    return 'restored'
+}
+
 function Switch-Revision($Service, $Paths, [string] $Name) {
+    $previous = $null
     if ($Service) {
         $current = Get-ManagedService
-        if (!$current -or $current.PathName -ne $Service.PathName) {
-            throw 'The active revision changed during validation.'
+        if (!$current -or $current.PathName -ne $Service.PathName -or $current.State -ne $Service.State) {
+            throw 'The active revision or service state changed during validation. Review the change again.'
         }
+        $previous = Get-ActiveRevision $current
         $Service = $current
     }
     $image = Get-ImagePath $Paths $Name
@@ -319,45 +405,40 @@ function Switch-Revision($Service, $Paths, [string] $Name) {
     if ($Service -and $Service.State -notin 'Running','Stopped') {
         throw "Wait for the service to finish transitioning from $($Service.State)."
     }
-    $installAttempted = $false
+    $change = [pscustomobject]@{
+        Schema = 1
+        PreviousRevision = $previous.Id
+        PreviousProfile = $previous.Name
+        CandidateRevision = $Paths.Id
+        CandidateProfile = $Name
+        WasRunning = $running
+        Phase = 'prepared'
+    }
+    Write-ChangeJournal $change 'prepared'
     try {
         if ($Service) {
             Stop-ManagedService
+            Write-ChangeJournal $change 'stopped'
             Clear-Diagnostics
             Set-ImagePath $image
         } else {
             Clear-Diagnostics
-            $installAttempted = $true
             New-Service -Name $serviceName -BinaryPathName $image -StartupType Manual | Out-Null
         }
+        Write-ChangeJournal $change 'configured'
         if ($running) { Start-ManagedService }
+        Write-ChangeJournal $change 'started'
+        Write-ChangeJournal $change 'committed'
     } catch {
         $failure = $_
         try {
-            if ($Service -or $installAttempted) {
-                # A failed SCM call may already have changed the service.
-                $current = Get-ManagedService
-                if (!$current) {
-                    if ($Service) { throw 'The previous service registration could not be found.' }
-                } elseif ($current.PathName -ne $image -and (!$Service -or $current.PathName -ne $Service.PathName)) {
-                    throw 'The service image path changed outside this operation.'
-                } elseif (!$Service) {
-                    Stop-ManagedService
-                    Remove-ManagedService
-                } else {
-                    if ($current.PathName -ne $Service.PathName) {
-                        Stop-ManagedService
-                        Set-ImagePath $Service.PathName
-                        Clear-Diagnostics
-                    }
-                    if ($running) { Start-ManagedService }
-                }
-            }
+            Resolve-ServiceChange | Out-Null
         } catch {
             throw "Activation failed: $failure Recovery also failed: $_"
         }
         throw $failure
     }
+    [IO.File]::Delete($journal)
     Write-Output "Active revision: $($Paths.Id)  Profile: $Name"
 }
 
@@ -383,7 +464,7 @@ function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $Pa
             if ($source) { Copy-RegularFile $source (Join-Path $paths.Directory $file) }
             elseif ($file -in $legacyFiles) { throw "The extracted package is missing $file." }
         }
-        $paths.Payload = Test-ReleasePayload $paths -RequireManifest:$RequireManifest
+        Test-ReleasePayload $paths -RequireManifest:$RequireManifest
         if ($SettingsDirectory) { $source = $SettingsDirectory }
         elseif ($Previous) { $source = $Previous.Settings }
         else { $source = $null }
@@ -413,12 +494,162 @@ function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $Pa
     }
 }
 
+function Get-ReviewHashes($Paths) {
+    $files = [ordered]@{}
+    foreach ($name in $packageFiles + @('WinDivert32.sys', $manifestName)) {
+        $item = Get-Item -LiteralPath (Join-Path $Paths.Directory $name) -ErrorAction SilentlyContinue
+        if ($item) {
+            Assert-RegularFile $item
+            $files[$name] = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
+    $settings = [ordered]@{}
+    foreach ($item in Get-ChildItem -LiteralPath $Paths.Settings -Force | Sort-Object -Property Name -CaseSensitive) {
+        Assert-RegularFile $item
+        $settings[$item.Name] = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return [ordered]@{ Files = $files; Settings = $settings }
+}
+
+function Get-ReviewDigest($Value) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Value -Compress -Depth 12))
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        return [BitConverter]::ToString($algorithm.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $algorithm.Dispose()
+    }
+}
+
+function Read-EffectiveProfile($Paths, [string] $Name) {
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($Paths.Engine)
+    if ([version]::new($version.FileMajorPart, $version.FileMinorPart) -lt [version]'0.10') { return }
+    $arguments = '--preview-config-json --config "{0}" --profile {1} --managed' -f $Paths.Config, $Name
+    $effective = Invoke-ProfileCommand $Paths $arguments "Could not preview profile '$Name'" | ConvertFrom-Json
+    if ($effective.schema_version -ne 1 -or !$effective.settings -or !$effective.domain_policy) {
+        throw "Unsupported effective configuration report for profile '$Name'."
+    }
+    return $effective
+}
+
+function Add-EffectiveFields($Object, [string] $Prefix, $Fields) {
+    foreach ($property in $Object.PSObject.Properties) {
+        $name = "$Prefix.$($property.Name)"
+        if ($property.Value -is [pscustomobject]) { Add-EffectiveFields $property.Value $name $Fields }
+        else { $Fields[$name] = $property.Value }
+    }
+}
+
+function Get-ReviewDifferences($Before, $After) {
+    foreach ($name in @($Before.Keys) + @($After.Keys) | Sort-Object -CaseSensitive -Unique) {
+        $had = $Before.Contains($name)
+        $has = $After.Contains($name)
+        $old = $Before[$name]
+        $new = $After[$name]
+        if ($had -ne $has -or (ConvertTo-Json -InputObject $old -Compress) -cne (ConvertTo-Json -InputObject $new -Compress)) {
+            [pscustomobject]@{ Name = $name; Current = $old; Candidate = $new }
+        }
+    }
+}
+
+function Get-ChangeReview($Service, $Active, $Candidate, [string] $Name, [string] $Kind) {
+    if ($Service.State -notin 'Running','Stopped') { throw "Wait for the service to finish transitioning from $($Service.State)." }
+    $old = Get-ReviewHashes $Active
+    $new = Get-ReviewHashes $Candidate
+    $candidateDigest = Get-ReviewDigest $new
+    $token = Get-ReviewDigest ([ordered]@{
+        Schema = 1
+        Action = $Kind
+        ActiveRevision = $Active.Id
+        CurrentProfile = $Active.Name
+        CandidateProfile = $Name
+        ServiceState = $Service.State
+        Before = Get-ReviewDigest $old
+        After = $candidateDigest
+    })
+    $before = $null
+    try { $before = Read-EffectiveProfile $Active $Active.Name } catch {
+        # Updating can replace an invalid current configuration.
+        Write-Verbose "Current effective configuration is unavailable: $_"
+    }
+    $after = Read-EffectiveProfile $Candidate $Name
+    $effectiveChanges = @()
+    if ($before -and $after) {
+        $beforeFields = [ordered]@{}
+        $afterFields = [ordered]@{}
+        Add-EffectiveFields $before.settings 'settings' $beforeFields
+        Add-EffectiveFields $before.domain_policy 'domain_policy' $beforeFields
+        Add-EffectiveFields $after.settings 'settings' $afterFields
+        Add-EffectiveFields $after.domain_policy 'domain_policy' $afterFields
+        $effectiveChanges = @(Get-ReviewDifferences $beforeFields $afterFields)
+    }
+    $oldVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($Active.Engine)
+    $newVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($Candidate.Engine)
+    return [pscustomobject]@{
+        SchemaVersion = 1
+        Action = $Kind
+        ActiveRevision = $Active.Id
+        CandidateFingerprint = $candidateDigest
+        ReviewToken = $token
+        CurrentVersion = 'v{0}.{1}.{2}' -f $oldVersion.FileMajorPart, $oldVersion.FileMinorPart, $oldVersion.FileBuildPart
+        CandidateVersion = 'v{0}.{1}.{2}' -f $newVersion.FileMajorPart, $newVersion.FileMinorPart, $newVersion.FileBuildPart
+        CurrentArchitecture = Get-PeArchitecture $Active.Engine
+        CandidateArchitecture = Get-PeArchitecture $Candidate.Engine
+        CurrentProfile = $Active.Name
+        CandidateProfile = $Name
+        ServiceState = $Service.State
+        RestartRequired = $Service.State -eq 'Running' -and ($Kind -eq 'Update' -or $Name -cne $Active.Name)
+        CandidateFiles = $new.Files
+        SettingsFileChanges = @(Get-ReviewDifferences $old.Settings $new.Settings)
+        EffectiveChangesAvailable = [bool]($before -and $after)
+        EffectiveChanges = $effectiveChanges
+    }
+}
+
+function Confirm-ServiceChange($Review) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $effect = if ($Review.RestartRequired) { 'The service will restart to apply this change.' }
+              else { 'The service will remain stopped.' }
+    $lines = @(
+        "Current: $($Review.CurrentVersion) / $($Review.CurrentProfile)"
+        "Candidate: $($Review.CandidateVersion) / $($Review.CandidateProfile)"
+        "Current revision: $($Review.ActiveRevision)"
+        "Candidate fingerprint: $($Review.CandidateFingerprint)"
+        "Settings files changed: $($Review.SettingsFileChanges.Count)"
+        $effect
+    )
+    if ($Review.EffectiveChangesAvailable) {
+        $lines += ''
+        $lines += "Effective settings changed: $($Review.EffectiveChanges.Count)"
+        foreach ($field in $Review.EffectiveChanges | Select-Object -First 8) {
+            $before = ConvertTo-Json -InputObject $field.Current -Compress
+            $after = ConvertTo-Json -InputObject $field.Candidate -Compress
+            $lines += "$($field.Name): $before -> $after"
+        }
+        if ($Review.EffectiveChanges.Count -gt 8) { $lines += 'See PreviewProfile for the full list.' }
+    } else {
+        $lines += 'Effective settings comparison unavailable.'
+    }
+    return [Windows.Forms.MessageBox]::Show(($lines -join [Environment]::NewLine), 'Review GoodbyeDPI service change',
+        'OKCancel', 'Question', 'Button2') -eq 'OK'
+}
+
+function Write-ManagementResult($Result) {
+    if ($Json) { ConvertTo-Json -InputObject $Result -Depth 12 }
+    else { $Result }
+}
+
 $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
 try {
     # The controller can launch this action across an elevation boundary.
-    if ($Action -eq 'SwitchProfile') { $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') }
+    if ($Action -in 'SwitchProfile','PreviewProfile') { $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') }
+    if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile') -or
+        ($ReviewInDialog -and ($Action -ne 'SwitchProfile' -or $ExpectedReview)) -or
+        ($Json -and $Action -notin 'PreviewUpdate','PreviewProfile','Recover')) {
+        throw 'Invalid review options for this action.'
+    }
     $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
     $windows = $registry.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion')
@@ -428,7 +659,9 @@ try {
     }
     $root = Join-Path $programFiles 'GoodbyeDPI'
     $revisions = Join-Path $root 'revisions'
+    $journal = Join-Path $root 'service-change.json'
     if (!(Test-Path -LiteralPath $root)) {
+        if ($Action -eq 'Recover') { Write-ManagementResult ([pscustomobject]@{ Recovery = 'none' }); return }
         if ($Action -ne 'Install') { throw 'The managed GoodbyeDPI service is not installed.' }
         New-Item -ItemType Directory -Path $root | Out-Null
         Protect-Root
@@ -438,6 +671,18 @@ try {
     if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
     Assert-Directory $revisions
     $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $preview = $Action -in 'PreviewUpdate','PreviewProfile'
+    if ($preview -and (Test-Path -LiteralPath $journal)) {
+        throw 'A service change is pending recovery. Run Recover before reviewing another change.'
+    }
+    if (!$preview) {
+        $recovery = Resolve-ServiceChange
+        if ($Action -eq 'Recover') {
+            Write-ManagementResult ([pscustomobject]@{ Recovery = $recovery })
+            return
+        }
+        if ($recovery -ne 'none') { Write-Warning "Previous service change recovery: $recovery." }
+    }
     $service = Get-ManagedService
     if ($Action -eq 'Install') {
         if ($service) { throw 'GoodbyeDPI already has a service. Use Update for a managed installation.' }
@@ -446,48 +691,54 @@ try {
     } else {
         $active = Get-ActiveRevision $service
         switch ($Action) {
-            { $_ -in 'Update','PreviewUpdate' } {
-                if (!$Profile) { $Profile = (Get-Content -LiteralPath $active.Profile -Raw).Trim() }
-                if ($Profile -notmatch '^[a-zA-Z0-9_-]{1,63}$') { throw 'Invalid stored profile name.' }
+            { $_ -in 'Update','PreviewUpdate','SwitchProfile','PreviewProfile' } {
+                $switchProfile = $Action -in 'SwitchProfile','PreviewProfile'
                 if ($ExpectedRevision -and $ExpectedRevision -cne $active.Id) {
-                    throw 'The active revision changed. Preview the update again.'
+                    throw 'The active revision changed. Review the service change again.'
                 }
-                $candidate = New-Revision $active $Profile -RequireManifest
-                if ($Action -eq 'PreviewUpdate') {
-                    try {
-                        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($active.Engine)
-                        [pscustomobject]@{
-                            ActiveRevision = $active.Id
-                            CurrentVersion = 'v{0}.{1}.{2}' -f $version.FileMajorPart, $version.FileMinorPart, $version.FileBuildPart
-                            CandidateVersion = $candidate.Payload.version
-                            CurrentArchitecture = Get-PeArchitecture $active.Engine
-                            CandidateArchitecture = $candidate.Payload.architecture
-                            CurrentProfile = $active.Name
-                            CandidateProfile = $Profile
-                            ServiceState = $service.State
-                            RestartRequired = $service.State -eq 'Running'
-                        }
-                    } finally {
-                        Remove-UnactivatedRevision $candidate
+                if ($switchProfile) {
+                    if (!$Profile -or $SettingsDirectory -or $PSBoundParameters.ContainsKey('PackageDirectory')) {
+                        throw "$Action requires -Profile and uses the installed settings and files."
                     }
-                } else {
-                    Switch-Revision $service $candidate $Profile
+                    if ($Profile -cne $active.Name -and (!(Supports-ManagedProfiles $active) -or
+                        $Profile -cnotin (Get-Content -LiteralPath $active.Catalog))) {
+                        throw "Profile '$Profile' is not available in the active revision."
+                    }
+                } elseif (!$Profile) {
+                    $Profile = (Get-Content -LiteralPath $active.Profile -Raw).Trim()
+                    if ($Profile -notmatch '^[a-zA-Z0-9_-]{1,63}$') { throw 'Invalid stored profile name.' }
                 }
-            }
-            'SwitchProfile' {
-                if (!$Profile -or $SettingsDirectory -or $PSBoundParameters.ContainsKey('PackageDirectory')) {
-                    throw 'SwitchProfile requires -Profile and uses the installed settings and files.'
-                }
-                if ($ExpectedRevision -and $ExpectedRevision -cne $active.Id) {
-                    throw 'The active revision changed. Refresh the profile list and try again.'
-                }
-                if ($Profile -ceq $active.Name) {
+                $noChange = $switchProfile -and $Profile -ceq $active.Name
+                if ($noChange -and !$preview -and !$ExpectedReview) {
                     Write-Output "Profile '$Profile' is already active."
-                } elseif (!(Supports-ManagedProfiles $active) -or
-                    $Profile -cnotin (Get-Content -LiteralPath $active.Catalog)) {
-                    throw "Profile '$Profile' is not available in the active revision."
-                } else {
-                    Switch-Revision $service (New-Revision $active $Profile $active.Directory) $Profile
+                    break
+                }
+                $source = if ($switchProfile) { $active.Directory } else { $PackageDirectory }
+                $kind = if ($switchProfile) { 'SwitchProfile' } else { 'Update' }
+                $candidate = New-Revision $active $Profile $source -RequireManifest:(!$switchProfile)
+                $activating = $false
+                try {
+                    if ($preview -or $ExpectedReview -or $ReviewInDialog) {
+                        $review = Get-ChangeReview $service $active $candidate $Profile $kind
+                        if ($preview) { Write-ManagementResult $review; break }
+                        if ($ExpectedReview -and $review.ReviewToken -cne $ExpectedReview) {
+                            throw 'The reviewed change no longer matches the service or candidate files. Review the service change again.'
+                        }
+                        if ($ReviewInDialog) {
+                            if (!(Confirm-ServiceChange $review)) { break }
+                            Test-ReleasePayload $candidate | Out-Null
+                            Test-Profile $candidate $Profile
+                            $verified = Get-ChangeReview $service $active $candidate $Profile $kind
+                            if ($verified.ReviewToken -cne $review.ReviewToken) {
+                                throw 'The reviewed changes are stale. Review the service change again.'
+                            }
+                        }
+                    }
+                    if ($noChange) { Write-Output "Profile '$Profile' is already active."; break }
+                    $activating = $true
+                    Switch-Revision $service $candidate $Profile
+                } finally {
+                    if (!$activating) { Remove-UnactivatedRevision $candidate }
                 }
             }
             'Rollback' {
@@ -509,5 +760,5 @@ try {
 } finally {
     if ($lock) { $lock.Dispose() }
     if ($registry) { $registry.Dispose() }
-    if ($Action -eq 'SwitchProfile') { $env:PSModulePath = $modulePath }
+    if ($Action -in 'SwitchProfile','PreviewProfile') { $env:PSModulePath = $modulePath }
 }
