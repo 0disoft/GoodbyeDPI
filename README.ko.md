@@ -1,0 +1,282 @@
+# GoodbyeDPI
+
+[English](README.md) | **한국어** | [Español](README.es.md) | [中文](README.zh.md) | [Français](README.fr.md) | [हिन्दी](README.hi.md)
+
+> [ValdikSS/GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI)의 비공식 포크입니다.
+
+수동 DPI(HTTP 리디렉션 / 위조 TCP RST 주입)와 능동 인라인 DPI를 모두 우회하는 Windows용 심층 패킷 검사(DPI) 우회 유틸리티입니다.
+
+Windows x64 및 x86 빌드를 제공합니다. 패킷 엔진을 실행하거나 Windows 서비스를 관리하려면 관리자 권한과 Windows PowerShell 5.1이 필요합니다(Windows 7/8/8.1 호환성은 검증되지 않았습니다).
+
+## 빠른 시작
+
+1. [최신 릴리스](https://github.com/0disoft/GoodbyeDPI/releases/latest)에서 아키텍처에 맞는 ZIP 파일과 `.zip.sha256` 파일을 다운로드합니다.
+2. 체크섬을 검증한 뒤 모든 파일을 한 폴더에 압축 해제합니다(`WinDivert` DLL과 드라이버 파일은 실행 파일과 같은 폴더에 두어야 합니다).
+   ```powershell
+   Get-FileHash -Algorithm SHA256 PATH_TO_ZIP
+   ```
+3. `goodbyedpi-control.exe`를 실행합니다.
+   - 처음 사용하는 포터블 번들에서는 **Setup**이 자동으로 열립니다. **Check settings**로 프로필을 검증하거나 **Run once**로 포터블 엔진을 시작하세요(`Filters active. GoodbyeDPI is running.`이 표시되며, 콘솔 창에서 `Ctrl+C`를 누르면 중지됩니다).
+   - **Choose profile**에서 **TCP compatibility**(`default`, QUIC 차단 포함 `-9` 프리셋)와 **Keep HTTP/3**(`keep-http3`, QUIC 허용 유지)을 선택할 수 있습니다.
+   - 트레이 아이콘이나 `goodbyedpi-control.exe --setup` 명령으로 언제든지 Setup을 다시 열 수 있습니다(스크립트용은 `--setup --json` / `--setup-run`).
+
+> [!NOTE]
+> `v1.3.0` 릴리스에는 서명되지 않은 실행 파일이 포함되어 있습니다. 서명되지 않은 패키지로 서비스를 설치하려면 `.\manage.ps1 -Action Install -AllowUnsigned`를 사용하세요([Windows 서비스 및 트레이](#windows-서비스-및-트레이) 참고). 서명된 패키지는 Setup의 **Install service**를 사용하면 됩니다.
+
+관리자 권한 터미널에서 `start.cmd` 또는 `goodbyedpi.exe`를 직접 실행할 수도 있습니다. 기본적으로 DNS 리디렉션 플래그를 지정하지 않으면 DNS 설정은 변경되지 않습니다.
+
+## CLI 사용법 및 옵션
+
+드라이버를 열지 않고 유효 설정을 검증하거나 확인할 수 있습니다.
+
+```sh
+goodbyedpi.exe --version
+goodbyedpi.exe --check-config -9
+goodbyedpi.exe --preview-config -9 --keep-quic
+goodbyedpi.exe --preview-config-json -9 --keep-quic
+```
+
+`--check-config`, `--preview-config`, 또는 `--preview-config-json`을 맨 앞에 두고 그 뒤에 평가할 옵션을 지정합니다. `goodbyedpi-control.exe`는 관리자 권한 없이 `--preview-config`와 `--preview-config-json`을 지원합니다.
+
+### 지원되는 인수
+
+현재 빌드에서 인식하는 옵션을 보려면 `goodbyedpi.exe --help`를 실행하세요.
+
+```text
+Usage: goodbyedpi.exe [OPTION...]
+ -h, --help               show usage
+ --version                show the program version
+ --check-config           validate settings without opening the driver
+ --preview-config         put first to validate settings and explain their sources
+ --preview-config-json    put first to validate and print effective settings as JSON
+ -p          block passive DPI
+ -q          block QUIC/HTTP3
+ -r          replace Host with hoSt
+ -s          remove space between host header and its value
+ -m          mix Host header case (test.com -> tEsT.cOm)
+ -f <value>  set HTTP fragmentation to value
+ -k <value>  enable HTTP persistent (keep-alive) fragmentation and set it to value
+ -n          do not wait for first segment ACK when -k is enabled
+ -e <value>  set HTTPS fragmentation to value
+ -a          additional space between Method and Request-URI (enables -s, may break sites)
+ -w          try to find and parse HTTP traffic on all processed ports (not only on port 80)
+ --port        <value>    additional TCP port to perform fragmentation on (and HTTP tricks with -w)
+ --ip-id       <value>    handle additional IP ID (decimal, drop redirects and TCP RSTs with this ID).
+                          This option can be supplied multiple times.
+ --dns-addr    <value>    redirect UDPv4 DNS requests to the supplied IPv4 address (experimental)
+ --dns-port    <value>    redirect UDPv4 DNS requests to the supplied port (53 by default)
+ --dnsv6-addr  <value>    redirect UDPv6 DNS requests to the supplied IPv6 address (experimental)
+ --dnsv6-port  <value>    redirect UDPv6 DNS requests to the supplied port (53 by default)
+ --dns-verb               print verbose DNS redirection messages
+ --blacklist   <txtfile>  perform circumvention tricks only to host names and subdomains from
+                          supplied text file (HTTP Host/TLS SNI).
+                          This option can be supplied multiple times.
+ --config FILE            load a local versioned profile file.
+ --profile NAME           choose a profile from that file (default: default).
+ --print-builtin-profiles print the built-in profiles in profiles.ini format.
+ --list-profiles          list names from the profile file without opening the driver.
+ --include-domains FILE   apply HTTP Host/TLS SNI handling to listed domains.
+ --exclude-domains FILE   skip listed domains before checking includes.
+ --keep-quic              disable the separate QUIC blocking rule.
+ --allow-no-sni           allow complete ClientHello messages without SNI when exclusions are empty.
+ --observe-tls            report bounded ClientHello observation for captured TCP traffic.
+ --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.
+ --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.
+                          DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).
+ --auto-ttl    [a1-a2-m]  activate Fake Request Mode, automatically detect TTL and decrease
+                          it based on a distance. If the distance is shorter than a2, TTL is decreased
+                          by a2. If it's longer, (a1; a2) scale is used with the distance as a weight.
+                          If the resulting TTL is more than m(ax), set it to m.
+                          Default (if set): --auto-ttl 1-4-10. Also sets --min-ttl 3.
+                          DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).
+ --min-ttl     <value>    minimum TTL distance (128/64 - TTL) for which to send Fake Request
+                          in --set-ttl and --auto-ttl modes.
+ --wrong-chksum           activate Fake Request Mode and send it with incorrect TCP checksum.
+                          May not work in a VM or with some routers, but is safer than set-ttl.
+ --wrong-seq              activate Fake Request Mode and send it with TCP SEQ/ACK in the past.
+ --native-frag            fragment (split) the packets by sending them in smaller packets, without
+                          shrinking the Window Size. Works faster (does not slow down the connection)
+                          and better.
+ --reverse-frag           fragment (split) the packets just as --native-frag, but send them in the
+                          reversed order. Works with the websites which could not handle segmented
+                          HTTPS TLS ClientHello (because they receive the TCP flow "combined").
+ --fake-from-hex <value>  Load fake packets for Fake Request Mode from HEX values (like 1234abcDEF).
+                          This option can be supplied multiple times, in this case each fake packet
+                          would be sent on every request in the command line argument order.
+ --fake-with-sni <value>  Generate fake packets for Fake Request Mode with given SNI domain name.
+                          The packets mimic Mozilla Firefox 130 TLS ClientHello packet
+                          (with random generated fake SessionID, key shares and ECH grease).
+                          Can be supplied multiple times for multiple fake packets.
+ --fake-gen <value>       Generate random-filled fake packets for Fake Request Mode, value of them
+                          (up to 30).
+ --fake-resend <value>    Send each fake packet value number of times.
+                          Default: 1 (send each packet once).
+ --max-payload [value]    packets with TCP payload data more than [value] won't be processed.
+                          Use this option to reduce CPU usage by skipping huge amount of data
+                          (like file transfers) in already established sessions.
+                          May skip some huge HTTP requests from being processed.
+                          Default (if set): --max-payload 1200.
+
+LEGACY modesets:
+ -1          -p -r -s -f 2 -k 2 -n -e 2 (most compatible mode)
+ -2          -p -r -s -f 2 -k 2 -n -e 40 (better speed for HTTPS yet still compatible)
+ -3          -p -r -s -e 40 (better speed for HTTP and HTTPS)
+ -4          -p -r -s (best speed)
+
+Modern modesets (more stable, more compatible, faster):
+ -5          -f 2 -e 2 --auto-ttl --reverse-frag --max-payload
+ -6          -f 2 -e 2 --wrong-seq --reverse-frag --max-payload
+ -7          -f 2 -e 2 --wrong-chksum --reverse-frag --max-payload
+ -8          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload
+ -9          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload -q (this is the default)
+
+ Note: combination of --wrong-seq and --wrong-chksum generates two different fake packets.
+```
+
+## 로컬 프로필 (`profiles.ini`)
+
+옵션 세트와 도메인 목록을 재사용하려면 `version = 1` 프로필 파일을 작성하세요.
+
+```ini
+version = 1
+
+[profile default]
+arg = -8
+include = domains.txt
+exclude = exceptions.txt
+
+[profile legacy]
+arg = -4
+```
+
+프로필 검증 및 실행:
+
+```sh
+goodbyedpi.exe --check-config --config profiles.ini --profile default
+goodbyedpi.exe --config profiles.ini --profile default
+```
+
+- 프로필 인수는 CLI 플래그보다 먼저 평가됩니다(예: `-9` 뒤에 `--keep-quic`을 지정하면 QUIC 차단이 비활성화됩니다).
+- 도메인 파일(`include`, `exclude`, `--blacklist`)은 한 줄에 하나의 ASCII 도메인을 입력하며(`#` 주석과 UTF-8 BOM 지원), 서브도메인을 포함해 대소문자를 구분하지 않고 일치시키며, 제외 목록(`exclude`)이 우선합니다.
+- 도메인 규칙은 패킷에 읽을 수 있는 HTTP `Host` 또는 TLS ClientHello SNI가 노출된 경우에만 적용됩니다. Encrypted ClientHello(ECH, [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.html))는 SNI 기반 규칙으로부터 호스트명을 숨깁니다.
+- `--observe-tls`는 제한된 ClientHello 원격 측정(개수만 기록, 최대 64개 플로우 / 5초)을 콘솔 종료 출력 및 관리형 `--status --json` / `--diagnose --json` 스냅샷(`engine.tls_observation`)에 추가합니다.
+
+## Windows 서비스 및 트레이
+
+### 서비스 설치 및 관리 (`manage.ps1`)
+
+체크섬이 검증된 압축 해제 디렉터리에서 관리자 권한 Windows PowerShell 5.1 세션을 열어 실행하세요.
+
+```powershell
+# 서명된 릴리스:
+.\manage.ps1 -Action Install
+
+# 서명되지 않은 릴리스(예: v1.3.0):
+.\manage.ps1 -Action Install -AllowUnsigned
+```
+
+- **업그레이드 및 게시자 고정**: 서명된 빌드는 기본적으로 동일 게시자의 업데이트만 허용합니다. 서명 인증서를 고정하거나 교체하려면 `-ExpectedPublisher THUMBPRINT`를, 서명되지 않은 설치를 업데이트하려면 `-AllowUnsigned`를 사용하세요.
+- **0.x에서 마이그레이션**: `.\manage.ps1 -Action PreviewUpdate -Json`(미서명 시 `-AllowUnsigned` 추가)을 실행하면 기존 INI 프로필을 관리형 `imported-profile` 리비전으로 복사할 수 있습니다.
+- **복구, 롤백 및 제거**:
+  - `.\manage.ps1 -Action Recover -Json` — 중단된 서비스 변경 사항을 확인하고 해결합니다(`none`, `restored`, `committed`).
+  - `.\manage.ps1 -Action Rollback` — 이전 빌드와 정책을 복원합니다.
+  - `.\manage.ps1 -Action Uninstall` — Windows 서비스 등록을 제거합니다(파일은 `Program Files\GoodbyeDPI`에 유지됩니다).
+
+### 컨트롤러 진단 및 연결 확인
+
+`goodbyedpi-control.exe`를 실행해 트레이를 열거나, 명령줄에서 상태와 연결을 조회하세요.
+
+| 명령 | 용도 |
+| --- | --- |
+| `goodbyedpi-control.exe --status [--json]` | 서비스 상태, 활성 `policy_generation`, 드라이버 준비 상태, 패킷 카운터(관리형 v1.x에서는 schema 2, 레거시용 `--json-v1`) |
+| `goodbyedpi-control.exe --diagnose [--json]` | 관리자 권한, 아키텍처, 번들 파일, BFE, WinDivert 및 관리형 서비스 준비 상태 확인(관리자 권한 불필요) |
+| `goodbyedpi-control.exe --probe URL [--json]` | TCP 기반 직접 WinHTTP 검사로 DNS/TCP/TLS/HTTP 단계 표시(HTTP 응답 시 종료 코드 `0`, 실패 시 `1`, 잘못된 인수는 `87`) |
+| `goodbyedpi-control.exe --compat-report URL` | 익명화된 로컬 호환성 JSON 저장(URL, 주소, 경로, 프로필 이름 제외) |
+
+### 관리형 정책 (`policy.ini`)
+
+`-SettingsDirectory PATH`로 `policy.ini`와 상대 경로 `.txt` 목록이 들어 있는 정책 디렉터리를 지정하고, `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`로 오프라인 검증을 수행하세요.
+
+```ini
+version = 2
+preset = keep-http3
+unmatched = pass
+observe-tls = true
+
+[policy local-http]
+priority = 10
+protocol = http
+include = local.txt
+mode = http-host-case
+
+[policy keep-original]
+priority = 5
+protocol = both
+include = exemptions.txt
+mode = pass
+```
+
+- 아웃바운드 TCP 페이로드는 `priority` 값이 가장 낮은 규칙부터 일치시킵니다(`inherit`, `pass`, 또는 `http-host-case`). 일치하는 규칙이 없는 트래픽은 `unmatched`를 따릅니다.
+- 라이브 활성화로 정책 전용 업데이트를 미리 보고 적용할 수 있습니다(최대 16,384개 추적 연결 및 4개 정책 슬롯 지원; `preset`, `observe-tls`, 캡처 필터가 변경되지 않으면 서비스 재시작 불필요).
+
+```powershell
+.\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json
+.\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
+```
+
+모든 정책 슬롯이 활성 연결로 차 있는 경우 서비스 재시작을 강제하려면 `-Restart`를 추가하세요. `--status --json`은 `policy_activation` 항목 아래에 결과를 보고합니다.
+
+### 수동 서비스 등록
+
+관리자 권한 명령 프롬프트에서 실행하세요(먼저 `--check-config`로 플래그를 검증하세요).
+
+```batch
+sc.exe create GoodbyeDPI binPath= "\"C:\Tools\GoodbyeDPI\goodbyedpi.exe\" -9" start= demand
+sc.exe start GoodbyeDPI
+sc.exe query GoodbyeDPI
+```
+
+중지 및 삭제는 `sc.exe stop GoodbyeDPI` 후 `sc.exe delete GoodbyeDPI`를 실행합니다.
+
+## 동작 방식
+
+- **수동 DPI**: IP ID가 `0x0000` / `0x0001`인 위조 HTTP `302` 리디렉션과 TCP `RST` 패킷을 드롭합니다.
+- **능동 DPI**: TCP 분할(첫 번째 패킷 및 지속 HTTP 연결), `Host` 헤더 대소문자/공백 변형(`-a`는 요청 라인에 공백을 추가하며 엄격한 [RFC 9112 §3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3) 서버에서 거부될 수 있음), 그리고 위조 HTTP/HTTPS 패킷(TTL, 잘못된 체크섬, 과거 TCP 시퀀스/ACK)을 사용합니다.
+- 패킷 캡처 및 재주입은 Windows 필터링 플랫폼(WFP)의 [WinDivert](https://github.com/basil00/Divert)를 통해 동작합니다.
+
+## 소스에서 빌드 및 테스트
+
+C17, **GNU Make**, [MinGW-w64 GCC](https://mingw-w64.org) 및 Python 3이 필요합니다.
+
+```sh
+# 1. 검증된 WinDivert 헤더/바이너리 준비
+python3 tools/release.py prepare .windivert
+
+# 2. 실행 파일 빌드 (x64 <-> x86 전환 전 `make -C src clean` 실행)
+make -C src CPREFIX=x86_64-w64-mingw32- BIT64=1 WINDIVERTHEADERS="$PWD/.windivert/WinDivert-2.2.0-D/include"
+make -C src CPREFIX=i686-w64-mingw32- WINDIVERTHEADERS="$PWD/.windivert/WinDivert-2.2.0-D/include"
+
+# 3. 포터블 ZIP + SHA-256 + .build.json 패키징
+python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
+```
+
+- **호스트 파서/트래커 테스트**: `make -C src core-test`
+- **Windows 스텁 회귀 테스트 스위트**: `default test-exe`를 빌드하고 바이너리 옆에 맞는 `WinDivert.dll`을 둔 뒤 `python tests/smoke.py src/goodbyedpi-test.exe --control src/goodbyedpi-control.exe`를 실행합니다.
+- **일회용 VM 릴리스 및 라이브 정책 게이트**: `.\tests\verify-release.ps1 -PreviousPackage ... -CurrentPackage ... -Architecture x64 -SourceCommit ...`, `tests/live-service.ps1`, `tests/live-policy.ps1`, `tests/live-reload.ps1`.
+- **벤치마크**: `packet-benchmark`를 빌드하고 `tests/compare-packet-benchmark.py` 또는 `tests/compare-driver-tcp.ps1`을 사용합니다.
+- **서명된 릴리스**: `src/version.h`와 일치하는 태그에서 **Sign and verify a GoodbyeDPI release** 워크플로를 트리거하거나 다음 명령으로 서명된 다운로드를 검증하세요.
+  ```sh
+  gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
+  ```
+
+## 알려진 문제
+
+- **Intel/Qualcomm Killer NIC**: Killer Control Center에서 `Advanced Stream Detect`를 비활성화하세요([자세히 보기](https://github.com/ValdikSS/GoodbyeDPI/issues/541#issuecomment-2296038239)).
+- **QUIK 트레이딩 소프트웨어**: GoodbyeDPI보다 먼저 QUIK을 실행하세요([자세히 보기](https://github.com/ValdikSS/GoodbyeDPI/issues/677#issuecomment-2390595606)).
+- ~~분할된 ClientHello 패킷을 처리하지 못하는 일부 SSL/TLS 스택 ([#4](https://github.com/ValdikSS/GoodbyeDPI/issues/4), [#64](https://github.com/ValdikSS/GoodbyeDPI/issues/64))~~ — v0.1.7에서 수정됨.
+- ~~ESET 안티바이러스와 WinDivert 간 비호환성 ([#91](https://github.com/ValdikSS/GoodbyeDPI/issues/91))~~.
+
+## 유사 프로젝트 및 크레딧
+
+- 유사 도구: [zapret](https://github.com/bol-van/zapret) · [Green Tunnel](https://github.com/SadeghHayeri/GreenTunnel) · [DPI Tunnel (CLI](https://github.com/nomoresat/DPITunnel-cli) / [Android)](https://github.com/nomoresat/DPITunnel-android) · [PowerTunnel (Desktop](https://github.com/krlvm/PowerTunnel) / [Android)](https://github.com/krlvm/PowerTunnel-Android) · [SpoofDPI](https://github.com/xvzc/SpoofDPI) / [SpoofDPI-Platform](https://github.com/r3pr3ss10n/SpoofDPI-Platform) · [GhosTCP](https://github.com/macronut/ghostcp) · [ByeDPI](https://github.com/hufrea/byedpi) / [ByeDPIAndroid](https://github.com/dovecoteescapee/ByeDPIAndroid/) / [ByeByeDPI](https://github.com/romanvht/ByeByeDPI/) · [youtubeUnblock](https://github.com/Waujito/youtubeUnblock/)
+- 크레딧: [WinDivert](https://github.com/basil00/Divert)를 만든 @basil00, 그리고 [BlockCheck](https://github.com/ValdikSS/blockcheck) 기여자 여러분.

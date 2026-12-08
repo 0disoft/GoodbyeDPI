@@ -1,5 +1,7 @@
 # GoodbyeDPI
 
+**English** | [한국어](README.ko.md) | [Español](README.es.md) | [中文](README.zh.md) | [Français](README.fr.md) | [हिन्दी](README.hi.md)
+
 > Unofficial fork of [ValdikSS/GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI).
 
 Windows utility for bypassing Deep Packet Inspection (DPI)—covering both passive DPI (HTTP redirects / injected TCP resets) and active inline DPI.
