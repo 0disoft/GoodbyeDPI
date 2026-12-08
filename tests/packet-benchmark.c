@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 #include "config.h"
@@ -14,7 +15,24 @@ struct fixture {
     enum packet_decision decision;
 };
 
-enum workload { HTTP, DNS4, DNS6, MIXED };
+enum workload { HTTP, DNS4, DNS6, MIXED, DEFAULT, TLS4, TLS6, POLICY, PASS };
+enum { DOMAIN_RULES = 32768, EXCLUDED_RULES = 4096 };
+
+// Output fingerprints from the v0.11.0 engine with these same fixtures.
+static const struct {
+    const char *name;
+    uint64_t signature;
+} workloads[] = {
+    [HTTP] = {"http", UINT64_C(0x4b6c3d0af8f1dd85)},
+    [DNS4] = {"dns4", UINT64_C(0x7df9d99aac3c5e10)},
+    [DNS6] = {"dns6", UINT64_C(0x8ffb6cf477642f15)},
+    [MIXED] = {"mixed", UINT64_C(0x6c0e3b79ea2c9310)},
+    [DEFAULT] = {"default", UINT64_C(0x1cc1905c0c6f062d)},
+    [TLS4] = {"tls4", UINT64_C(0x81071cf618e6207b)},
+    [TLS6] = {"tls6", UINT64_C(0xeb7b0d84e25587b0)},
+    [POLICY] = {"policy", UINT64_C(0xef994f9aaaa3eae5)},
+    [PASS] = {"pass", UINT64_C(0x6b150f02a828b56d)}
+};
 
 static const unsigned char client4[] = {192, 0, 2, 1};
 static const unsigned char original4[] = {192, 0, 2, 2};
@@ -97,14 +115,161 @@ static void make_tcp(struct fixture *fixture, bool http) {
     }
 }
 
+static void make_stream(struct fixture *fixture, bool ipv6, unsigned int port,
+                        const void *payload, unsigned int size, bool matched) {
+    unsigned char *tcp = make_ip(fixture->input, ipv6, false, ipv6 ? original6 : original4, 6, 20 + size);
+    put_u16(tcp, 49152);
+    put_u16(tcp + 2, port);
+    tcp[7] = 1;
+    tcp[11] = 1;
+    tcp[12] = 0x50;
+    tcp[13] = 0x10;
+    put_u16(tcp + 14, 8192);
+    if (size)
+        memcpy(tcp + 20, payload, size);
+    fixture->length = (ipv6 ? 40u : 20u) + 20 + size;
+    fixture->direction.Outbound = 1;
+    fixture->direction.IPv6 = ipv6;
+    fixture->decision = matched ? PACKET_CONSUMED : PACKET_FORWARD;
+    memcpy(fixture->expected, fixture->input, fixture->length);
+}
+
+static void make_tls(struct fixture *fixture, bool ipv6, const char *hostname, bool matched) {
+    unsigned char hello[96] = {[0] = 22, [1] = 3, [2] = 3, [5] = 1, [9] = 3, [10] = 3,
+        [45] = 2, [46] = 0x13, [47] = 1, [48] = 1};
+    unsigned int host_size = (unsigned int)strlen(hostname), length = 61 + host_size;
+    put_u16(hello + 3, length - 5);
+    put_u16(hello + 7, length - 9);
+    put_u16(hello + 50, 9 + host_size);
+    put_u16(hello + 54, 5 + host_size);
+    put_u16(hello + 56, 3 + host_size);
+    put_u16(hello + 59, host_size);
+    memcpy(hello + 61, hostname, host_size);
+    make_stream(fixture, ipv6, 443, hello, length, matched);
+}
+
+static void make_http_stream(struct fixture *fixture, bool ipv6, const char *host, bool matched) {
+    char request[80];
+    int size = snprintf(request, sizeof(request), "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", host);
+    make_stream(fixture, ipv6, 80, request, (unsigned int)size, matched);
+}
+
+static bool load_rules(struct domain_list *list, size_t count) {
+    list->names = calloc(count, sizeof(*list->names));
+    if (!list->names)
+        return false;
+    list->capacity = count;
+    for (size_t i = 0; i < count; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "node%05u.example.test", (unsigned int)i);
+        char *copy = malloc(strlen(name) + 1);
+        if (!copy)
+            return false;
+        strcpy(copy, name);
+        list->names[list->count++] = copy;
+    }
+    return true;
+}
+
+static void make_workload_fixture(struct fixture *fixture, size_t workload, unsigned int index) {
+    if (workload <= MIXED) {
+        unsigned int pair = index / 2;
+        if (workload == HTTP || (workload == MIXED && pair % 4 >= 2))
+            make_tcp(fixture, index % 4 == 0);
+        else
+            make_dns(fixture, workload == DNS6 || (workload == MIXED && pair % 4 == 1), index % 2 != 0, pair);
+        return;
+    }
+    if (workload == PASS) {
+        static const unsigned char application_record[] = {23, 3, 3, 0, 4, 1, 2, 3, 4};
+        bool data = index % 4 >= 2;
+        make_stream(fixture, index % 2 != 0, 443, application_record, data ? sizeof(application_record) : 0, false);
+        return;
+    }
+    if (workload == DEFAULT) {
+        switch (index % 4) {
+            case 0: make_http_stream(fixture, false, "example.test", true); break;
+            case 1: make_tls(fixture, false, "example.test", true); break;
+            case 2: make_tls(fixture, true, "example.test", true); break;
+            case 3: make_stream(fixture, true, 443, NULL, 0, false); break;
+        }
+        return;
+    }
+
+    char host[32];
+    bool matched = index % 4 == 0 || index % 4 == 3;
+    if (index % 4 == 1)
+        snprintf(host, sizeof(host), "miss%02u.example.test", index);
+    else if (index % 4 == 2)
+        snprintf(host, sizeof(host), "node%05u.example.test", index);
+    else
+        snprintf(host, sizeof(host), "%snode%05u.example.test", index % 4 == 3 ? "Sub." : "", 20000 + index * 127);
+    if (workload == POLICY)
+        make_http_stream(fixture, index % 2 != 0, host, matched);
+    else
+        make_tls(fixture, workload == TLS6, host, matched);
+}
+
+struct replay_output {
+    uint64_t signature;
+    unsigned int emitted;
+    bool verify;
+};
+
+static void hash_bytes(struct replay_output *output, const void *buffer, size_t length) {
+    const unsigned char *bytes = buffer;
+    for (size_t i = 0; i < length; ++i) {
+        output->signature ^= bytes[i];
+        output->signature *= UINT64_C(1099511628211);
+    }
+}
+
+static void hash_packet(struct replay_output *output, const void *buffer, UINT length, const WINDIVERT_ADDRESS *address) {
+    unsigned char metadata[] = {(unsigned char)length, (unsigned char)(length >> 8),
+        (unsigned char)address->Outbound, (unsigned char)address->IPv6};
+    hash_bytes(output, metadata, sizeof(metadata));
+    hash_bytes(output, buffer, length);
+}
+
+static bool record_output(void *context, const void *buffer, UINT length, const WINDIVERT_ADDRESS *address) {
+    struct replay_output *output = context;
+    ++output->emitted;
+    if (output->verify)
+        hash_packet(output, buffer, length, address);
+    return true;
+}
+
 static enum packet_decision replay(struct packet_engine *engine, const struct fixture *fixture, uint64_t now,
-                                    unsigned char packet[160]) {
+                                    unsigned char packet[160], struct replay_output *output) {
     memcpy(packet, fixture->input, fixture->length);
     WINDIVERT_ADDRESS address = fixture->direction;
-    enum packet_decision decision = packet_process(engine, NULL, packet, fixture->length, &address, now);
+    const struct packet_sink sink = {.context = output, .send = record_output};
+    enum packet_decision decision = packet_process(engine, &sink, packet, fixture->length, &address, now);
     if (decision == PACKET_FORWARD_UPDATED)
         divert.calc_checksums(packet, fixture->length, &address, 0);
+    if (output->verify) {
+        unsigned char marker = (unsigned char)decision;
+        hash_bytes(output, &marker, sizeof(marker));
+        hash_packet(output, packet, fixture->length, &address);
+    }
     return decision;
+}
+
+static bool verify_fixtures(struct packet_engine *engine, const struct fixture *fixtures, uint64_t now,
+                            const char *name, struct replay_output *output) {
+    *output = (struct replay_output){.signature = UINT64_C(14695981039346656037), .verify = true};
+    unsigned char packet[160];
+    for (size_t i = 0; i < FIXTURE_COUNT; ++i) {
+        const struct fixture *fixture = &fixtures[i];
+        unsigned int before = output->emitted;
+        enum packet_decision decision = replay(engine, fixture, now, packet, output);
+        if (decision != fixture->decision || memcmp(packet, fixture->expected, fixture->length) ||
+            output->emitted - before != (fixture->decision == PACKET_CONSUMED ? 4u : 0u)) {
+            fprintf(stderr, "%s fixture %zu changed.\n", name, i);
+            return false;
+        }
+    }
+    return true;
 }
 
 static int compare_ticks(const void *left, const void *right) {
@@ -234,28 +399,22 @@ done:
 }
 
 int main(int argc, char **argv) {
-    static const char *const names[] = {"http", "dns4", "dns6", "mixed"};
     const char *name = argc == 2 ? argv[1] : "mixed";
     if (argc > 2 || !divert_load()) {
-        fputs("Use [http|dns4|dns6|mixed|driver] with WinDivert.dll beside the benchmark.\n", stderr);
+        fputs("Use [http|dns4|dns6|mixed|default|tls4|tls6|policy|pass|driver] with WinDivert.dll beside the benchmark.\n", stderr);
         return 1;
     }
     if (!strcmp(name, "driver"))
         return benchmark_driver();
     size_t workload = 0;
-    while (workload < sizeof(names) / sizeof(*names) && strcmp(name, names[workload]))
+    while (workload < sizeof(workloads) / sizeof(*workloads) && strcmp(name, workloads[workload].name))
         ++workload;
-    if (workload == sizeof(names) / sizeof(*names))
+    if (workload == sizeof(workloads) / sizeof(*workloads))
         return 1;
 
     struct fixture fixtures[FIXTURE_COUNT] = {0};
-    for (unsigned int i = 0; i < FIXTURE_COUNT; ++i) {
-        unsigned int pair = i / 2;
-        if (workload == HTTP || (workload == MIXED && pair % 4 >= 2))
-            make_tcp(&fixtures[i], i % 4 == 0);
-        else
-            make_dns(&fixtures[i], workload == DNS6 || (workload == MIXED && pair % 4 == 1), i % 2 != 0, pair);
-    }
+    for (unsigned int i = 0; i < FIXTURE_COUNT; ++i)
+        make_workload_fixture(&fixtures[i], workload, i);
     struct app_config config = {
         .do_host = 1, .do_dnsv4_redirect = workload == DNS4 || workload == MIXED,
         .do_dnsv6_redirect = workload == DNS6 || workload == MIXED,
@@ -263,21 +422,33 @@ int main(int argc, char **argv) {
     };
     memcpy(&config.dnsv4_addr, resolver4, sizeof(resolver4));
     memcpy(&config.dnsv6_addr, resolver6, sizeof(resolver6));
+    int result = 1;
+    if (workload >= DEFAULT) {
+        char *preset[] = {"packet-benchmark", "-9", NULL};
+        if (config_load(&config, 2, preset))
+            goto release_config;
+        if (workload == TLS4 || workload == TLS6 || workload == POLICY) {
+            if (!load_rules(&config.domains.include, DOMAIN_RULES) ||
+                !load_rules(&config.domains.exclude, EXCLUDED_RULES))
+                goto release_config;
+            domain_policy_sort(&config.domains);
+        }
+    }
     struct packet_engine engine;
     if (!packet_engine_init(&engine, &config))
-        return 1;
+        goto release_config;
     unsigned int expected_counts[3] = {0}, counts[3] = {0};
-    unsigned char packet[160];
-    for (size_t i = 0; i < FIXTURE_COUNT; ++i) {
-        const struct fixture *fixture = &fixtures[i];
-        if (replay(&engine, fixture, 0, packet) != fixture->decision ||
-            memcmp(packet, fixture->expected, fixture->length)) {
-            fprintf(stderr, "%s fixture %zu changed.\n", name, i);
-            packet_engine_release(&engine);
-            return 1;
-        }
-        expected_counts[fixture->decision] += BATCHES * BATCH / FIXTURE_COUNT;
+    struct replay_output verified, output = {0};
+    if (!verify_fixtures(&engine, fixtures, 0, name, &verified))
+        goto release_engine;
+    if (verified.signature != workloads[workload].signature) {
+        fprintf(stderr, "%s output differs from the reference fixture bytes (signature %016" PRIx64 ").\n",
+                name, verified.signature);
+        goto release_engine;
     }
+    unsigned char packet[160];
+    for (size_t i = 0; i < FIXTURE_COUNT; ++i)
+        expected_counts[fixtures[i].decision] += BATCHES * BATCH / FIXTURE_COUNT;
 
     LARGE_INTEGER frequency, start, finish;
     QueryPerformanceFrequency(&frequency);
@@ -286,36 +457,50 @@ int main(int argc, char **argv) {
     for (unsigned int batch = 0; batch < BATCHES + WARMUP_BATCHES; ++batch) {
         bool measured = batch >= WARMUP_BATCHES;
         if (batch == WARMUP_BATCHES) {
+            output.emitted = 0;
             cpu_start = process_cpu_ticks();
             QueryPerformanceCounter(&start);
         }
         unsigned int index = measured ? batch - WARMUP_BATCHES : batch;
-        bool sample = measured && index % SAMPLE_EVERY == 0;
-        LARGE_INTEGER first, last;
-        if (sample)
-            QueryPerformanceCounter(&first);
+        unsigned int sample = measured && index % SAMPLE_EVERY == 0 ? index / SAMPLE_EVERY % FIXTURE_COUNT : BATCH;
         for (unsigned int i = 0; i < BATCH; ++i) {
-            enum packet_decision result = replay(&engine, &fixtures[i % FIXTURE_COUNT], batch, packet);
+            LARGE_INTEGER first, last;
+            if (i == sample)
+                QueryPerformanceCounter(&first);
+            enum packet_decision decision = replay(&engine, &fixtures[i % FIXTURE_COUNT], batch, packet, &output);
+            if (i == sample) {
+                QueryPerformanceCounter(&last);
+                samples[index / SAMPLE_EVERY] = last.QuadPart - first.QuadPart;
+            }
             if (measured)
-                ++counts[result];
-        }
-        if (sample) {
-            QueryPerformanceCounter(&last);
-            samples[index / SAMPLE_EVERY] = last.QuadPart - first.QuadPart;
+                ++counts[decision];
         }
     }
     QueryPerformanceCounter(&finish);
     uint64_t cpu = process_cpu_ticks() - cpu_start;
     PROCESS_MEMORY_COUNTERS memory = {.cb = sizeof(memory)};
     BOOL memory_ok = GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory));
-    packet_engine_release(&engine);
+    struct replay_output checked;
+    if (!verify_fixtures(&engine, fixtures, BATCHES + WARMUP_BATCHES, name, &checked))
+        goto release_engine;
+    if (checked.signature != verified.signature ||
+        output.emitted != verified.emitted * (BATCHES * BATCH / FIXTURE_COUNT) ||
+        memcmp(counts, expected_counts, sizeof(counts))) {
+        fprintf(stderr, "%s output or packet decisions changed after replay.\n", name);
+        goto release_engine;
+    }
     size_t count = sizeof(samples) / sizeof(*samples);
     qsort(samples, count, sizeof(*samples), compare_ticks);
     double wall_ms = (double)(finish.QuadPart - start.QuadPart) * 1000.0 / (double)frequency.QuadPart;
-    double p95_us = (double)samples[(count * 95 + 99) / 100 - 1] * 1000000.0 / (double)frequency.QuadPart / BATCH;
-    printf("mode=engine workload=%s packets=%u updated=%u consumed=%u cpu_ns_per_packet=%.2f "
+    double p95_us = (double)samples[(count * 95 + 99) / 100 - 1] * 1000000.0 / (double)frequency.QuadPart;
+    printf("mode=engine workload=%s packets=%u updated=%u consumed=%u emitted=%u signature=%016" PRIx64 " cpu_ns_per_packet=%.2f "
            "wall_ms=%.2f peak_kib=%zu p95_us_per_packet=%.4f\n", name, (unsigned int)(BATCHES * BATCH), counts[PACKET_FORWARD_UPDATED],
-           counts[PACKET_CONSUMED], (double)cpu * 100.0 / (BATCHES * BATCH), wall_ms,
+           counts[PACKET_CONSUMED], output.emitted, verified.signature, (double)cpu * 100.0 / (BATCHES * BATCH), wall_ms,
            (size_t)(memory.PeakWorkingSetSize / 1024), p95_us);
-    return !memory_ok || memcmp(counts, expected_counts, sizeof(counts));
+    result = !memory_ok;
+release_engine:
+    packet_engine_release(&engine);
+release_config:
+    config_release(&config);
+    return result;
 }

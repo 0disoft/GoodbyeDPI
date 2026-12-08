@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include <process.h>
 #include "runtime.h"
 #include "status.h"
 #include "version.h"
@@ -30,9 +31,7 @@ static void report_storage_error(struct runtime *runtime, const char *phase, LST
     DeregisterEventSource(log);
 }
 
-void status_publish(struct runtime *runtime, enum status_phase phase, int result) {
-    if (!runtime->publish_status)
-        return;
+static struct status_record capture_status(struct runtime *runtime, enum status_phase phase, int result) {
 
     if (!runtime->status_started_at) {
         FILETIME start, end, kernel, user;
@@ -49,8 +48,12 @@ void status_publish(struct runtime *runtime, enum status_phase phase, int result
     };
     _Static_assert(sizeof(record.profile) == sizeof(runtime->profile), "Status profile size");
     memcpy(record.profile, runtime->profile, sizeof(record.profile));
+    return record;
+}
+
+static void store_status(struct runtime *runtime, const struct status_record *record) {
     char text[GOODBYEDPI_STATUS_TEXT_CAPACITY];
-    int size = status_format_text(text, sizeof(text), &record);
+    int size = status_format_text(text, sizeof(text), record);
     if (size < 0 || (size_t)size >= sizeof(text))
         return;
 
@@ -62,8 +65,69 @@ void status_publish(struct runtime *runtime, enum status_phase phase, int result
         error = RegSetValueExA(key, GOODBYEDPI_STATUS_VALUE, 0, REG_SZ, (const BYTE *)text, (DWORD)size + 1);
         if (error == ERROR_SUCCESS)
             error = RegSetValueExA(key, GOODBYEDPI_STATUS_RECORD_VALUE, 0, REG_BINARY,
-                                   (const BYTE *)&record, sizeof(record));
+                                   (const BYTE *)record, sizeof(*record));
         RegCloseKey(key);
     }
-    report_storage_error(runtime, status_phase_name(phase), error, writing);
+    report_storage_error(runtime, status_phase_name(record->phase), error, writing);
+}
+
+void status_publish(struct runtime *runtime, enum status_phase phase, int result) {
+    if (runtime->publish_status) {
+        struct status_record record = capture_status(runtime, phase, result);
+        store_status(runtime, &record);
+    }
+}
+
+static unsigned int __stdcall write_snapshots(void *context) {
+    struct runtime *runtime = context;
+    struct status_writer *writer = &runtime->writer;
+    AcquireSRWLockExclusive(&writer->lock);
+    while (!writer->stopping) {
+        if (!writer->pending) {
+            SleepConditionVariableSRW(&writer->available, &writer->lock, INFINITE, 0);
+            continue;
+        }
+        struct status_record record = writer->latest;
+        writer->pending = false;
+        ReleaseSRWLockExclusive(&writer->lock);
+        store_status(runtime, &record);
+        AcquireSRWLockExclusive(&writer->lock);
+    }
+    ReleaseSRWLockExclusive(&writer->lock);
+    return 0;
+}
+
+bool status_writer_start(struct runtime *runtime) {
+    if (!runtime->publish_status)
+        return false;
+    struct status_writer *writer = &runtime->writer;
+    *writer = (struct status_writer){.lock = SRWLOCK_INIT, .available = CONDITION_VARIABLE_INIT};
+    writer->thread = (HANDLE)_beginthreadex(NULL, 0, write_snapshots, runtime, 0, NULL);
+    if (!writer->thread)
+        perror("Cannot start the service diagnostics writer");
+    return writer->thread != NULL;
+}
+
+void status_writer_offer(struct runtime *runtime) {
+    struct status_record record = capture_status(runtime, STATUS_READY, 0);
+    struct status_writer *writer = &runtime->writer;
+    AcquireSRWLockExclusive(&writer->lock);
+    writer->latest = record;
+    writer->pending = true;
+    WakeConditionVariable(&writer->available);
+    ReleaseSRWLockExclusive(&writer->lock);
+}
+
+void status_writer_stop(struct runtime *runtime) {
+    struct status_writer *writer = &runtime->writer;
+    if (!writer->thread)
+        return;
+    AcquireSRWLockExclusive(&writer->lock);
+    writer->stopping = true;
+    WakeConditionVariable(&writer->available);
+    ReleaseSRWLockExclusive(&writer->lock);
+    // Join the in-flight write before storing the terminal record.
+    WaitForSingleObject(writer->thread, INFINITE);
+    CloseHandle(writer->thread);
+    writer->thread = NULL;
 }

@@ -209,13 +209,29 @@ Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exerci
 To run the Windows regression suite, build `test-exe` using the same Make variables, copy the matching `WinDivert.dll` beside `goodbyedpi-test.exe`, and run `python tests/smoke.py src/goodbyedpi-test.exe` on Windows. The test executable replaces the driver I/O and service dispatcher with in-process stubs. In a disposable Windows VM with an elevated PowerShell, run `tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged driver and two service start/stop cycles.
 
 Build `packet-benchmark` with the same Make variables and place the matching
-`WinDivert.dll` beside `goodbyedpi-benchmark.exe`. Select `http`, `dns4`,
-`dns6` or `mixed` for a replay of about two million synthetic packets. Each
-run checks the output bytes for every fixture and reports CPU per packet, wall
-time, peak working set, p95 sampled batch time per packet and packet decisions.
-Use `python tests/compare-packet-benchmark.py BASELINE_EXE CANDIDATE_EXE --require-targets`
-with the same benchmark harness and toolchain for both builds. It alternates the
-builds and compares medians against the DNS CPU and p95 targets.
+`WinDivert.dll` beside `goodbyedpi-benchmark.exe`. Each workload replays about
+two million synthetic packets. The original `http`, `dns4`, `dns6` and `mixed`
+workloads are joined by `default` for the default preset, `tls4` and `tls6`
+for TLS with domain policies, `policy` for HTTP with domain policies, and
+`pass` for traffic forwarded by the default preset. The scoped workloads use
+32,768 inclusion entries and 4,096 exclusions, with hits, misses, and exclusions.
+
+The replay checks packet decisions and compares the bytes of transformed and
+emitted fixture packets against output from v0.11.0. It checks before and
+after measuring CPU per packet, sampled per-packet p95, elapsed time and peak
+working set. Build both revisions with the same benchmark harness and toolchain,
+then run `python tests/compare-packet-benchmark.py BASELINE_EXE CANDIDATE_EXE`.
+The comparison alternates the execution order, checks output fingerprints and
+reports medians. `--require-targets` also checks the DNS CPU and engine p95 targets.
+To reproduce this comparison against v0.11.0, copy the current
+`src/Makefile`, `tests/packet-benchmark.c`, `tests/windows-stubs.c` and
+`tests/windows-stubs.h` over a disposable v0.11.0 checkout and build both test
+targets there. Keep the v0.11.0 engine and service code as the baseline.
+
+Add `--status-benchmark BASELINE_TEST_EXE CANDIDATE_TEST_EXE` to measure the
+service receive loop with a 15 ms delay injected into each periodic registry
+write. Use each build's `goodbyedpi-test.exe`. This reports the receive interval
+p95 with the driver replaced by a stub, and verifies the final packet counters.
 
 In an elevated session in a disposable Windows VM, run
 `goodbyedpi-benchmark.exe driver` for a separate IPv4 UDP loopback measurement
@@ -229,6 +245,11 @@ The portable ZIP contains the engine, the matching WinDivert files and source, t
 licensing notices, the control tool, and the service management script. Compare
 the ZIP with its SHA-256 file before extracting it. Both executables expose the
 release version in their Windows file properties.
+
+The service stores periodic packet counters on a worker that keeps the latest
+pending snapshot. The service joins the worker before storing the final
+counters and reporting its stopped state. If a registry write is already in
+progress at shutdown, it completes before the final counters are written.
 
 From an elevated Windows PowerShell 5.1 session in the verified, extracted
 directory, run `.\manage.ps1 -Action Install`. If the shell blocks unsigned

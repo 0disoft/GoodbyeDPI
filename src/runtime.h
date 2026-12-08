@@ -8,6 +8,15 @@
 
 struct app_config;
 
+struct status_writer {
+    SRWLOCK lock;
+    CONDITION_VARIABLE available;
+    HANDLE thread;
+    bool pending;
+    bool stopping;
+    struct status_record latest;
+};
+
 struct runtime {
     SRWLOCK lock;
     LONG stopping;
@@ -26,6 +35,7 @@ struct runtime {
     uint64_t status_started_at;
     LSTATUS status_store_error;
     bool status_store_writing;
+    struct status_writer writer;
 };
 
 bool runtime_stopping(struct runtime *runtime);

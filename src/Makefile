@@ -60,14 +60,16 @@ goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
 
 goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c $(HEADERS) divert.o windows-library.o \
-                         packet.o fakepackets.o protocol.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o
+                         packet.o fakepackets.o protocol.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o \
+                         config.o capture-filters.o profile.o utils/repl_str.o
 	$(CC) $(CFLAGS) -I. $(filter %.c %.o,$^) $(LDFLAGS) $(LIBS) -lpsapi -o $@
 
 %.o: %.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-goodbyedpi-test.o: goodbyedpi.c $(HEADERS)
-	$(CC) $(CFLAGS) -Ddivert_load=stub_divert_load -Dflush_dns_cache=stub_flush_dns_cache -c $< -o $@
+goodbyedpi-test.o: goodbyedpi.c ../tests/windows-stubs.h $(HEADERS)
+	$(CC) $(CFLAGS) -DAPP_TEST_APIS -Ddivert_load=stub_divert_load -Dflush_dns_cache=stub_flush_dns_cache \
+	      -include ../tests/windows-stubs.h -c $< -o $@
 
 service-test.o: service.c ../tests/windows-stubs.h $(HEADERS)
 	$(CC) $(CFLAGS) -include ../tests/windows-stubs.h -c $< -o $@

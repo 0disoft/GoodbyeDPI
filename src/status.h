@@ -54,5 +54,8 @@ int status_format_text(char *text, size_t capacity, const struct status_record *
 
 struct runtime;
 void status_publish(struct runtime *runtime, enum status_phase phase, int result);
+bool status_writer_start(struct runtime *runtime);
+void status_writer_offer(struct runtime *runtime);
+void status_writer_stop(struct runtime *runtime);
 
 #endif

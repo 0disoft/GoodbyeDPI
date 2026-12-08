@@ -18,6 +18,12 @@ static unsigned int status_writes;
 static LPHANDLER_FUNCTION_EX service_control;
 static void *service_context;
 static HANDLE receive_shutdown;
+static HANDLE status_entered;
+static HANDLE status_release;
+static HANDLE status_coalesced;
+static unsigned int live_status_writes;
+enum { STATUS_BENCH_PACKETS = 128 };
+static LARGE_INTEGER receive_times[STATUS_BENCH_PACKETS + 1];
 static const char *capture_filter;
 static __typeof__(&WinDivertHelperEvalFilter) eval_filter;
 
@@ -52,10 +58,31 @@ static void trace(const char *event, unsigned long detail) {
     fprintf(stderr, "stub %s %lu\n", event, detail);
 }
 
+static bool status_coalesce_case(void) {
+    return !strcmp(scenario(), "service-status-coalesce");
+}
+
+static bool status_latency_case(void) {
+    return !strcmp(scenario(), "service-status-latency");
+}
+
+ULONGLONG WINAPI stub_status_tick_count(void) {
+    if (!strcmp(scenario(), "service-status-storage"))
+        return 0;
+    return status_entered ? (ULONGLONG)reads * 1000 : GetTickCount64();
+}
+
+static void require_signal(HANDLE event) {
+    if (WaitForSingleObject(event, 3000) != WAIT_OBJECT_0) {
+        fputs("A diagnostics test barrier was not reached.\n", stderr);
+        ExitProcess(ERROR_TIMEOUT);
+    }
+}
+
 void status_publish(struct runtime *runtime, enum status_phase phase, int result) {
     if (!runtime->publish_status)
         return;
-    if (!strcmp(scenario(), "service-status-storage")) {
+    if (status_entered || !strcmp(scenario(), "service-status-storage")) {
         stubbed_status_publish(runtime, phase, result);
         return;
     }
@@ -73,9 +100,44 @@ LSTATUS WINAPI stub_status_open_key(HKEY key, LPCSTR subkey, DWORD reserved, LPS
         reserved || class_name || options || access != (KEY_SET_VALUE | KEY_WOW64_64KEY) ||
         security || !result || disposition)
         return ERROR_INVALID_PARAMETER;
-    if (++status_key_opens == 1)
+    if (!status_entered && ++status_key_opens == 1)
         return ERROR_ACCESS_DENIED;
     *result = (HKEY)(uintptr_t)1;
+    return ERROR_SUCCESS;
+}
+
+static LSTATUS check_delayed_record(const struct status_record *record) {
+    if (record->consumed || record->send_failures || record->sent != record->received)
+        return ERROR_INVALID_DATA;
+    if (record->phase == STATUS_STARTING || (record->phase == STATUS_READY && !record->received))
+        return ERROR_SUCCESS;
+    if (record->phase == STATUS_READY) {
+        ++live_status_writes;
+        if (status_coalesce_case()) {
+            trace("live-snapshot", (unsigned long)record->received);
+            if (live_status_writes == 1 && record->received == 1) {
+                SetEvent(status_entered);
+                require_signal(status_release);
+            } else if (live_status_writes == 2 && record->received == 3) {
+                SetEvent(status_coalesced);
+            } else {
+                return ERROR_INVALID_DATA;
+            }
+        } else {
+            SetEvent(status_entered);
+            Sleep(15);
+        }
+        return ERROR_SUCCESS;
+    }
+    bool stopped = status_coalesce_case();
+    uint64_t total = stopped ? 3 : STATUS_BENCH_PACKETS;
+    if (record->phase != (stopped ? STATUS_STOPPED : STATUS_FAILED) ||
+        record->result != (stopped ? 0u : ERROR_DRIVER_RECV) ||
+        record->last_error != (stopped ? 0u : ERROR_GEN_FAILURE) ||
+        record->error_stage != (stopped ? STATUS_ERROR_NONE : STATUS_ERROR_RECEIVE) ||
+        record->received != total || !live_status_writes)
+        return ERROR_INVALID_DATA;
+    trace("final-snapshot", (unsigned long)total);
     return ERROR_SUCCESS;
 }
 
@@ -88,8 +150,11 @@ LSTATUS WINAPI stub_status_write_key(HKEY key, LPCSTR name, DWORD reserved, DWOR
         if (type != REG_BINARY || size != sizeof(record))
             return ERROR_INVALID_PARAMETER;
         memcpy(&record, data, sizeof(record));
-        if (!status_record_valid(&record) || record.pid != GetCurrentProcessId() ||
-            record.phase != STATUS_FAILED || record.result != ERROR_DRIVER_RECV ||
+        if (!status_record_valid(&record) || record.pid != GetCurrentProcessId())
+            return ERROR_INVALID_DATA;
+        if (status_entered)
+            return check_delayed_record(&record);
+        if (record.phase != STATUS_FAILED || record.result != ERROR_DRIVER_RECV ||
             record.error_stage != STATUS_ERROR_RECEIVE || record.last_error != ERROR_GEN_FAILURE ||
             record.received != 1 || record.sent != 1 || record.consumed || record.send_failures)
             return ERROR_INVALID_DATA;
@@ -98,7 +163,9 @@ LSTATUS WINAPI stub_status_write_key(HKEY key, LPCSTR name, DWORD reserved, DWOR
     }
     if (strcmp(name, GOODBYEDPI_STATUS_VALUE) || type != REG_SZ || !size || data[size - 1])
         return ERROR_INVALID_PARAMETER;
-    if (++status_writes <= 2)
+    if (status_entered)
+        return ERROR_SUCCESS;
+    if (++status_writes == 1)
         return ERROR_WRITE_FAULT;
     trace("status-written", status_writes);
     return ERROR_SUCCESS;
@@ -472,15 +539,57 @@ static BOOL wait_for_receive_shutdown(HANDLE handle) {
     return FALSE;
 }
 
+static int compare_intervals(const void *left, const void *right) {
+    LONGLONG a = *(const LONGLONG *)left, b = *(const LONGLONG *)right;
+    return (a > b) - (a < b);
+}
+
+static void report_receive_latency(void) {
+    LARGE_INTEGER frequency;
+    QueryPerformanceFrequency(&frequency);
+    LONGLONG intervals[STATUS_BENCH_PACKETS];
+    for (size_t i = 0; i < STATUS_BENCH_PACKETS; ++i)
+        intervals[i] = receive_times[i + 1].QuadPart - receive_times[i].QuadPart;
+    qsort(intervals, STATUS_BENCH_PACKETS, sizeof(*intervals), compare_intervals);
+    double total = (double)(receive_times[STATUS_BENCH_PACKETS].QuadPart - receive_times[0].QuadPart);
+    size_t p95 = (STATUS_BENCH_PACKETS * 95 + 99) / 100 - 1;
+    printf("mode=status workload=registry-delay packets=%u receive_ms=%.4f p95_us_per_packet=%.4f\n",
+           (unsigned int)STATUS_BENCH_PACKETS, total * 1000.0 / (double)frequency.QuadPart,
+           (double)intervals[p95] * 1000000.0 / (double)frequency.QuadPart);
+}
+
 BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
                WINDIVERT_ADDRESS *address) {
     if (!strcmp(scenario(), "service-stop"))
         return wait_for_receive_shutdown(handle);
 
-    trace("recv", ++reads);
+    ++reads;
     memset(address, 0, sizeof(*address));
     address->Layer = WINDIVERT_LAYER_NETWORK;
     address->Outbound = 1;
+    if (status_entered) {
+        if (reads == 2)
+            require_signal(status_entered);
+        if (status_coalesce_case()) {
+            if (reads <= 3)
+                return capture_fixture(ipv4, sizeof(ipv4), packet, capacity, length, address);
+            trace("producer-progress", reads - 1);
+            SetEvent(status_release);
+            require_signal(status_coalesced);
+            if (service_control(SERVICE_CONTROL_STOP, 0, NULL, service_context) != NO_ERROR)
+                ExitProcess(ERROR_OPERATION_ABORTED);
+            SetLastError(ERROR_NO_DATA);
+            return FALSE;
+        } else {
+            QueryPerformanceCounter(&receive_times[reads - 1]);
+            if (reads <= STATUS_BENCH_PACKETS)
+                return capture_fixture(ipv4, sizeof(ipv4), packet, capacity, length, address);
+            report_receive_latency();
+        }
+        SetLastError(ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+    trace("recv", reads);
     unsigned char fixture[MAX_FIXTURE];
     if (reads <= tls_fixture_count()) {
         address->IPv6 = 1;
@@ -532,7 +641,11 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
     bool outbound = true;
     unsigned int failed_fragment = failed_http_fragment();
     unsigned char fixture[MAX_FIXTURE];
-    if (reads <= tls_fixture_count()) {
+    if (status_entered) {
+        expected = ipv4;
+        size = sizeof(ipv4);
+        v6 = false;
+    } else if (reads <= tls_fixture_count()) {
         v6 = true;
         bool split = (reads == 1 && !strcmp(scenario(), "tls-ipv6-scope")) ||
                      !strcmp(scenario(), "tls-ipv6-allow-no-sni");
@@ -572,7 +685,8 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
         SetLastError(ERROR_INVALID_DATA);
         return FALSE;
     }
-    trace("send", length);
+    if (!status_entered)
+        trace("send", length);
     if (failed_fragment && fragments_sent == failed_fragment) {
         if (failed_fragment == 2 && sent) {
             *sent = length - 1;
@@ -607,7 +721,19 @@ BOOL WINAPI stub_start_dispatcher(const SERVICE_TABLE_ENTRYA *table) {
         SetLastError(ERROR_FAILED_SERVICE_CONTROLLER_CONNECT);
         return FALSE;
     }
+    if (status_coalesce_case() || status_latency_case()) {
+        status_entered = CreateEventW(NULL, TRUE, FALSE, NULL);
+        status_release = CreateEventW(NULL, TRUE, FALSE, NULL);
+        status_coalesced = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!status_entered || !status_release || !status_coalesced)
+            ExitProcess(ERROR_NOT_ENOUGH_MEMORY);
+    }
     table[0].lpServiceProc(0, NULL);
+    if (status_entered) {
+        CloseHandle(status_entered);
+        CloseHandle(status_release);
+        CloseHandle(status_coalesced);
+    }
     return TRUE;
 }
 

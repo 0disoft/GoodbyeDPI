@@ -16,6 +16,11 @@ SERVICE_STATUS_HANDLE WINAPI stub_register_handler(const char *name,
     LPHANDLER_FUNCTION_EX handler, void *context);
 BOOL WINAPI stub_set_service_status(SERVICE_STATUS_HANDLE handle, SERVICE_STATUS *status);
 
+#ifdef APP_TEST_APIS
+ULONGLONG WINAPI stub_status_tick_count(void);
+#define GetTickCount64 stub_status_tick_count
+#endif
+
 __typeof__(RegCreateKeyExA) stub_status_open_key;
 __typeof__(RegSetValueExA) stub_status_write_key;
 __typeof__(RegCloseKey) stub_status_close_key;

@@ -15,8 +15,9 @@ static bool emit_packet(void *context, const void *buffer, UINT length, const WI
 
 static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
     const struct packet_sink sink = {.context = runtime, .send = emit_packet};
-    uint64_t next_snapshot = 0;
-    bool timed = engine->dns.capacity || engine->tcp.capacity || runtime->publish_status;
+    const bool snapshots = status_writer_start(runtime);
+    uint64_t next_snapshot = snapshots ? GetTickCount64() + 1000 : 0;
+    bool timed = engine->dns.capacity || engine->tcp.capacity || snapshots;
     char packet[MAX_PACKET_SIZE];
     while (!runtime_stopping(runtime)) {
         WINDIVERT_ADDRESS address;
@@ -41,8 +42,8 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
         if (runtime->publish_status) {
             ++runtime->received;
             runtime->consumed += decision == PACKET_CONSUMED;
-            if (now >= next_snapshot) {
-                status_publish(runtime, STATUS_READY, 0);
+            if (snapshots && now >= next_snapshot) {
+                status_writer_offer(runtime);
                 next_snapshot = now + 1000;
             }
         }
@@ -112,6 +113,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
 
 finished:
     runtime_close(runtime);
+    status_writer_stop(runtime);
     status_publish(runtime, code ? STATUS_FAILED : STATUS_STOPPED, code);
     packet_engine_release(&engine);
     config_release(&config);
