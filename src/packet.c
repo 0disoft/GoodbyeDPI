@@ -316,11 +316,13 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
     }
 
     const struct policy_set *policy = engine->policy;
+    struct policy_decision *cached = NULL;
     if (engine->policy_flows) {
         struct endpoint source = packet_endpoint(&view, true, view.tcp->SrcPort);
         struct endpoint target = packet_endpoint(&view, false, view.tcp->DstPort);
         policy = policy_flows_select(engine->policy_flows, &source, &target, ipv6,
-                                    view.tcp->Syn, view.tcp->Ack, view.tcp->Rst, view.tcp->SeqNum, now);
+                                    view.tcp->Syn, view.tcp->Ack, view.tcp->Rst, view.tcp->SeqNum, now,
+                                    view.data_length && address->Outbound ? &cached : NULL);
     }
 
     if (engine->tls.capture)
@@ -372,7 +374,7 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
             if (!hello.ech && hello.state == TLS_HELLO_NAME && domain_hostname_valid(hello.name))
                 name = hello.name;
         }
-        enum policy_mode mode = policy_select(policy, protocol, name);
+        enum policy_mode mode = policy_decide(policy, protocol, name, cached);
         if (mode == POLICY_PASS)
             return PACKET_FORWARD;
         if (mode == POLICY_HTTP_HOST_CASE && host.name.length == sizeof("Host") - 1) {

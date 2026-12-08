@@ -16,6 +16,11 @@ def run(executable, *arguments, expected=0):
 def main():
     control, benchmark = (Path(path).resolve() for path in sys.argv[1:])
     run(benchmark, "verify-policy-flows")
+    reference, optimized = (
+        dict(field.split("=", 1) for field in run(benchmark, "policy-generations", mode).split())
+        for mode in ("reference", "optimized")
+    )
+    assert reference["signature"] == optimized["signature"], (reference, optimized)
     with TemporaryDirectory(prefix="gdpi-policy-") as temporary:
         directory = Path(temporary)
         (directory / "include.txt").write_text("example.test\n", encoding="ascii")
@@ -47,6 +52,14 @@ include = pass.txt
         assert report["base_settings"]["observe_tls"] and not report["base_settings"]["quic_block"], report
         assert report["reload_contract"] == {"preset": "keep-http3", "observe_tls": True}, report
         run(benchmark, "verify-managed-policy", path)
+
+        (directory / "equivalent.txt").write_bytes(b"# alternate source\r\nEXAMPLE.test.\r\nexample.test\r\n")
+        first = directory / "first.ini"
+        second = directory / "second.ini"
+        first.write_text(native.split("[policy bypass]", 1)[0], encoding="ascii")
+        second.write_text(first.read_text(encoding="ascii").replace("include.txt", "equivalent.txt")
+                          .replace("exclude.txt", "pass.txt").replace("http-host-case", "pass"), encoding="ascii")
+        run(benchmark, "verify-policy-sharing", first, second)
 
         for bad in (native.replace("priority = 10", "priority = 20"),
                     native.replace("include = pass.txt", r"include = ..\pass.txt"),

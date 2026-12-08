@@ -32,6 +32,7 @@ static unsigned __stdcall monitor_deployment(void *context) {
             release_policy(candidate);
             continue;
         }
+        policy_share_domains(candidate, reload->domains);
         struct compatibility_settings settings = compatibility_capture(&candidate->base);
         uint32_t rule_count = (uint32_t)candidate->count;
         struct deployment latest;
@@ -50,10 +51,13 @@ static unsigned __stdcall monitor_deployment(void *context) {
     return 0;
 }
 
-bool policy_reload_start(struct policy_reload *reload, struct runtime *runtime, const struct policy_set *startup) {
-    *reload = (struct policy_reload){.runtime = runtime, .lock = SRWLOCK_INIT};
+bool policy_reload_start(struct policy_reload *reload, struct runtime *runtime, struct policy_set *startup,
+                         struct domain_pool *domains) {
+    *reload = (struct policy_reload){.runtime = runtime, .domains = domains, .lock = SRWLOCK_INIT};
     if (!policy_flows_init(&reload->flows, startup, runtime->deployment.policy))
         return false;
+    policy_share_domains(startup, domains);
+    policy_flows_enable_cache(&reload->flows);
     reload->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (reload->stop)
         reload->worker = (HANDLE)_beginthreadex(NULL, 0, monitor_deployment, reload, 0, NULL);

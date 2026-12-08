@@ -250,6 +250,11 @@ void policy_release(struct policy_set *policy) {
     config_release(&policy->base);
 }
 
+void policy_share_domains(struct policy_set *policy, struct domain_pool *pool) {
+    for (size_t i = 0; i < policy->count; ++i)
+        domain_policy_share(&policy->rules[i].domains, pool);
+}
+
 bool policy_reload_compatible(const struct policy_set *previous, const struct policy_set *candidate) {
     return !previous->imported_profile[0] && !candidate->imported_profile[0] &&
         previous->preset == candidate->preset && previous->base.observe_tls == candidate->base.observe_tls &&
@@ -266,6 +271,24 @@ enum policy_mode policy_select(const struct policy_set *policy, enum policy_prot
         }
     }
     return policy->unmatched;
+}
+
+enum policy_mode policy_decide(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host,
+                               struct policy_decision *cached) {
+    bool eligible = cached && policy->count && host.length && host.length <= sizeof(cached->host);
+    if (eligible && cached->protocol == protocol && cached->length == host.length &&
+        !memcmp(cached->host, host.data, host.length))
+        return cached->mode;
+
+    enum policy_mode mode = policy_select(policy, protocol, host);
+    // The packet parser supplies a TLS name only after successful SNI validation.
+    if (eligible && (protocol == POLICY_TLS || domain_http_hostname_valid(host))) {
+        cached->protocol = protocol;
+        cached->mode = mode;
+        cached->length = (unsigned char)host.length;
+        memcpy(cached->host, host.data, host.length);
+    }
+    return mode;
 }
 
 void policy_write_preview(const struct policy_set *policy) {

@@ -492,6 +492,11 @@ DNS redirection and early TCP processing use the service-wide settings.
   `-Restart` also applies to `Rollback`. During a live change, controller status
   can show different configured and applied generations until the service
   acknowledges the new policy.
+- Starting with v1.2, native policy revisions share immutable domain lists
+  with identical normalized contents. A tracked connection can reuse one
+  decision for the same HTTP Host or TLS SNI and protocol. The service still
+  reads each packet's host before using that decision and evaluates a changed,
+  unknown or longer host normally.
 - `PreviewProfile`, `SwitchProfile` and the controller's profile switch are
   available for legacy service registrations. Use the policy commands for v1.0
   managed deployments. File-based portable profiles and the portable CLI retain
@@ -515,6 +520,11 @@ manager exit, downgrade to a stopped 0.x installation, and a clean install.
 the packaged driver. On v1.1 and later it also runs `tests/live-reload.ps1`,
 which checks activation and recovery with the same service PID, generation
 changes during diagnostics, and restart and stopped-service cases.
+Run `goodbyedpi-benchmark.exe policy-generations reference` and
+`goodbyedpi-benchmark.exe policy-generations optimized` with `WinDivert.dll`
+beside the executable to compare four concurrent revisions. The replay
+checks packet bytes and reports CPU per packet, private memory and p95
+packet-processing latency.
 
 ## Manual service registration
 

@@ -473,6 +473,7 @@ int live_policy_benchmark(const char *before, const char *after) {
     static const char original_id[] = "00000000000000000000000000000000";
     static const char candidate_id[] = "11111111111111111111111111111111";
     struct policy_set startup = {0};
+    struct domain_pool pool = {0};
     struct policy_set *candidate = calloc(1, sizeof(*candidate));
     struct policy_flows flows = {0};
     struct policy_driver_job job = {.runtime.lock = SRWLOCK_INIT, .lock = SRWLOCK_INIT};
@@ -489,6 +490,11 @@ int live_policy_benchmark(const char *before, const char *after) {
         !policy_reload_compatible(&startup, candidate) || !policy_flows_init(&flows, &startup, original_id) ||
         !packet_engine_init(&job.engine, &startup.base) ||
         !open_listener(&listeners[0], AF_INET) || !open_listener(&listeners[1], AF_INET6))
+        goto done;
+    policy_share_domains(&startup, &pool);
+    policy_share_domains(candidate, &pool);
+    policy_flows_enable_cache(&flows);
+    if (!flows.decisions)
         goto done;
     job.engine.policy_flows = &flows;
     char expression[256];

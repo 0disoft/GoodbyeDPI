@@ -67,6 +67,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     struct policy_set *policy = NULL;
     struct packet_engine engine = {0};
     struct policy_reload reload = {0};
+    struct domain_pool domains = {0};
     bool managed = argc == 2 && !strcmp(argv[1], MANAGED_SERVICE_OPTION);
     char policy_file[MAX_PATH];
     int code = 0;
@@ -149,7 +150,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
         status_publish_compatibility(runtime, config);
     bool snapshots = status_writer_start(runtime);
     if (policy && !policy->imported_profile[0]) {
-        if (!snapshots || !policy_reload_start(&reload, runtime, policy)) {
+        if (!snapshots || !policy_reload_start(&reload, runtime, policy, &domains)) {
             fputs("Cannot start managed policy monitoring.\n", stderr);
             runtime->error_stage = STATUS_ERROR_TRACKER;
             code = ERROR_CONFIG;

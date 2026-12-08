@@ -11,6 +11,13 @@ enum { POLICY_LIMIT = 32 };
 enum policy_mode { POLICY_INHERIT, POLICY_PASS, POLICY_HTTP_HOST_CASE };
 enum policy_protocol { POLICY_HTTP = 1, POLICY_TLS = 2, POLICY_BOTH = 3 };
 
+struct policy_decision {
+    enum policy_protocol protocol;
+    enum policy_mode mode;
+    unsigned char length;
+    char host[63];
+};
+
 struct policy_rule {
     char id[PROFILE_NAME_MAX + 1];
     unsigned priority, fields;
@@ -30,8 +37,11 @@ struct policy_set {
 
 int policy_load(struct policy_set *policy, const char *file);
 void policy_release(struct policy_set *policy);
+void policy_share_domains(struct policy_set *policy, struct domain_pool *pool);
 bool policy_reload_compatible(const struct policy_set *previous, const struct policy_set *candidate);
 enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host);
+enum policy_mode policy_decide(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host,
+                               struct policy_decision *cached);
 void policy_write_preview(const struct policy_set *policy);
 int policy_check_command(int argc, char **argv);
 

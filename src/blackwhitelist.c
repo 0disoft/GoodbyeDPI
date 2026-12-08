@@ -1,10 +1,19 @@
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "blackwhitelist.h"
 #include "goodbyedpi.h"
 
 enum { MAX_DOMAINS = 65536, MAX_DOMAIN_LINE = 1024 };
+
+struct shared_domain_list {
+    struct shared_domain_list *next;
+    struct domain_pool *pool;
+    struct domain_list list;
+    uint64_t hash;
+    size_t references;
+};
 
 static bool space(char ch) {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
@@ -70,6 +79,11 @@ bool domain_hostname_valid(struct text_span host) {
     return normalize(host, false, name);
 }
 
+bool domain_http_hostname_valid(struct text_span host) {
+    char name[HOST_MAXLEN + 1];
+    return normalize(host, true, name);
+}
+
 static bool add_name(struct domain_list *list, const char *name) {
     if (list->count == MAX_DOMAINS)
         return false;
@@ -91,6 +105,8 @@ static bool add_name(struct domain_list *list, const char *name) {
 }
 
 bool domain_list_load(struct domain_list *list, const char *filename) {
+    if (list->shared)
+        return false;
     FILE *file = fopen(filename, "rb");
     if (!file)
         return false;
@@ -141,7 +157,7 @@ static int compare_names(const void *left, const void *right) {
 }
 
 static void sort_list(struct domain_list *list) {
-    if (list->count < 2)
+    if (list->shared || list->count < 2)
         return;
     qsort(list->names, list->count, sizeof(*list->names), compare_names);
     size_t unique = 1;
@@ -159,10 +175,73 @@ void domain_policy_sort(struct domain_policy *policy) {
     sort_list(&policy->exclude);
 }
 
-static void clear_list(struct domain_list *list) {
+static void free_names(const struct domain_list *list) {
     for (size_t i = 0; i < list->count; ++i)
         free(list->names[i]);
     free(list->names);
+}
+
+static uint64_t list_hash(const struct domain_list *list) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < list->count; ++i) {
+        const unsigned char *name = (const unsigned char *)list->names[i];
+        do {
+            hash = (hash ^ *name) * UINT64_C(1099511628211);
+        } while (*name++);
+    }
+    return hash;
+}
+
+static bool same_names(const struct domain_list *left, const struct domain_list *right) {
+    if (left->count != right->count)
+        return false;
+    for (size_t i = 0; i < left->count; ++i)
+        if (strcmp(left->names[i], right->names[i]))
+            return false;
+    return true;
+}
+
+static void share_list(struct domain_list *list, struct domain_pool *pool) {
+    if (!list->count || list->shared)
+        return;
+    uint64_t hash = list_hash(list);
+    for (struct shared_domain_list *shared = pool->lists; shared; shared = shared->next) {
+        if (shared->hash != hash || !same_names(list, &shared->list))
+            continue;
+        free_names(list);
+        *list = shared->list;
+        list->shared = shared;
+        ++shared->references;
+        return;
+    }
+
+    struct shared_domain_list *shared = malloc(sizeof(*shared));
+    if (!shared)
+        return;
+    *shared = (struct shared_domain_list){
+        .next = pool->lists, .pool = pool, .list = *list, .hash = hash, .references = 1
+    };
+    pool->lists = shared;
+    list->shared = shared;
+}
+
+void domain_policy_share(struct domain_policy *policy, struct domain_pool *pool) {
+    share_list(&policy->include, pool);
+    share_list(&policy->exclude, pool);
+}
+
+static void clear_list(struct domain_list *list) {
+    struct shared_domain_list *shared = list->shared;
+    if (!shared) {
+        free_names(list);
+    } else if (!--shared->references) {
+        struct shared_domain_list **link = &shared->pool->lists;
+        while (*link != shared)
+            link = &(*link)->next;
+        *link = shared->next;
+        free_names(&shared->list);
+        free(shared);
+    }
     *list = (struct domain_list){0};
 }
 
