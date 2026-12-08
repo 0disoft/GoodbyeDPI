@@ -29,6 +29,7 @@ struct tracker_slot tracker_probe(struct tracker *table, const void *key, size_t
 bool tracker_store_slot(struct tracker *table, struct tracker_slot slot, const void *key,
                         size_t length, uint64_t now, uint64_t lifetime, const void *value);
 void tracker_consume_slot(struct tracker *table, struct tracker_slot slot);
+bool tracker_next_active(const struct tracker *table, size_t *next, uint64_t now, void *value);
 bool tracker_lookup(struct tracker *table, const void *key, size_t length,
                     uint64_t now, void *value, bool consume);
 bool tracker_store(struct tracker *table, const void *key, size_t length,

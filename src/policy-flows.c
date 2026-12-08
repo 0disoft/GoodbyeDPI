@@ -31,6 +31,19 @@ void policy_flows_release(struct policy_flows *flows) {
     }
 }
 
+static size_t find_unbound_generation(const struct policy_flows *flows, uint64_t now) {
+    unsigned eligible = ((1u << POLICY_GENERATION_SLOTS) - 1u) & ~(1u | (1u << flows->current));
+    // Scan only during a full-slot activation. The packet path keeps its fixed bucket access.
+    size_t next = 0;
+    struct binding binding;
+    while (eligible && tracker_next_active(&flows->bindings, &next, now, &binding))
+        eligible &= ~(1u << binding.generation);
+    for (size_t i = 1; i < POLICY_GENERATION_SLOTS; ++i)
+        if (eligible & (1u << i))
+            return i;
+    return POLICY_GENERATION_SLOTS;
+}
+
 bool policy_flows_activate(struct policy_flows *flows, struct policy_set *candidate, const char *id,
                            uint64_t now, struct policy_set **release) {
     // The startup policy is the fallback for traffic whose handshake was not seen.
@@ -47,6 +60,8 @@ bool policy_flows_activate(struct policy_flows *flows, struct policy_set *candid
             (!generation->used || now - generation->last_seen >= POLICY_FLOW_IDLE_MS))
             vacant = i;
     }
+    if (candidate && vacant == POLICY_GENERATION_SLOTS)
+        vacant = find_unbound_generation(flows, now);
     if (vacant == POLICY_GENERATION_SLOTS || !candidate) {
         *release = candidate;
         return false;

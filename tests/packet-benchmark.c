@@ -454,7 +454,7 @@ static int verify_policy_flows(void) {
     static const char ids[][33] = {
         "00000000000000000000000000000000", "11111111111111111111111111111111",
         "22222222222222222222222222222222", "33333333333333333333333333333333",
-        "44444444444444444444444444444444"
+        "44444444444444444444444444444444", "55555555555555555555555555555555"
     };
     struct policy_set startup = {0};
     struct policy_flows flows;
@@ -479,6 +479,11 @@ static int verify_policy_flows(void) {
             client.port = htons((uint16_t)(55000 + i));
             retained[i] = policy_flows_select(&flows, &client, &server, false, true, false, false, 100, 20 + i, NULL);
             pass = pass && retained[i] == candidate;
+            if (i == 2) {
+                client.port = htons(55102);
+                pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 200,
+                                                   20 + i, NULL) == candidate;
+            }
         } else {
             pass = !applied && release == candidate;
         }
@@ -492,8 +497,27 @@ static int verify_policy_flows(void) {
     pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 45, NULL) == retained[3];
     client.port = htons(55003);
     pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 100, 46, NULL) == retained[3];
+    struct policy_set *early = calloc(1, sizeof(*early));
+    if (early && pass) {
+        client.port = htons(55002);
+        pass = policy_flows_select(&flows, &client, &server, false, false, true, true, 0, 47, NULL) == retained[2];
+        bool applied = policy_flows_activate(&flows, early, ids[5], 48, &release);
+        pass = pass && !applied && release == early;
+        if (!applied) {
+            client.port = htons(55102);
+            pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, true, 0, 49, NULL) == retained[2];
+            applied = policy_flows_activate(&flows, early, ids[5], 50, &release);
+            pass = pass && applied && release == retained[2];
+        }
+        free(release);
+        client.port = htons(55003);
+        pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 51, NULL) == retained[3];
+    } else {
+        pass = false;
+        free(early);
+    }
     struct policy_set *candidate = calloc(1, sizeof(*candidate));
-    uint64_t after_idle = POLICY_FLOW_IDLE_MS + UINT64_C(50);
+    uint64_t after_idle = POLICY_FLOW_IDLE_MS + UINT64_C(52);
     if (candidate && pass) {
         pass = policy_flows_activate(&flows, candidate, ids[4], after_idle, &release);
         free(release);
@@ -505,7 +529,7 @@ static int verify_policy_flows(void) {
     }
     policy_flows_release(&flows);
     if (pass)
-        puts("TCP generation pinning, retransmission, tuple reuse, rollback, capacity and idle retirement passed.");
+        puts("TCP policy pinning, rollback, capacity, reset and idle retirement passed.");
     return pass ? 0 : 1;
 }
 
@@ -603,19 +627,11 @@ static bool prepare_generation(struct policy_set *policy, size_t generation) {
     return load_rules(&last->domains.exclude, EXCLUDED_RULES);
 }
 
-static void prepare_flow(struct packet_engine *engine, struct fixture *fixture, unsigned int index,
-                         bool renamed, struct replay_output *output) {
-    bool ipv6 = index % 2 != 0;
-    unsigned int port = 49152 + index;
-    struct fixture syn = {0};
-    make_stream(&syn, ipv6, 80, NULL, 0, false);
-    set_fixture_port(&syn, ipv6, port);
-    syn.input[(ipv6 ? 40 : 20) + 13] = 2;
-    unsigned char packet[160];
-    replay(engine, &syn, 1, packet, output);
-    make_http_stream(fixture, ipv6, index % 4 == 2 ? "node99999.example.test" : "Sub.Node20000.EXAMPLE.test.:80", false);
+static void generation_request(struct fixture *fixture, bool ipv6, unsigned int port, bool matched, bool rename) {
+    *fixture = (struct fixture){0};
+    make_http_stream(fixture, ipv6, matched ? "Sub.Node20000.EXAMPLE.test.:80" : "node99999.example.test", false);
     set_fixture_port(fixture, ipv6, port);
-    if (renamed && index % 4 != 2) {
+    if (rename && matched) {
         fixture->decision = PACKET_FORWARD_UPDATED;
         memcpy(fixture->expected + (ipv6 ? 60 : 40) + sizeof("GET / HTTP/1.1\r\n") - 1, "hoSt", 4);
         WINDIVERT_ADDRESS address = fixture->direction;
@@ -623,14 +639,40 @@ static void prepare_flow(struct packet_engine *engine, struct fixture *fixture, 
     }
 }
 
-static int benchmark_policy_generations(bool optimized) {
-    enum { GENERATION_BATCHES = 4096 };
+static void flow_boundary(struct packet_engine *engine, bool ipv6, unsigned int port, uint8_t flags,
+                          uint64_t now, struct replay_output *output) {
+    struct fixture control = {0};
+    make_stream(&control, ipv6, 80, NULL, 0, false);
+    set_fixture_port(&control, ipv6, port);
+    control.input[(ipv6 ? 40 : 20) + 13] = flags;
+    unsigned char packet[160];
+    replay(engine, &control, now, packet, output);
+}
+
+static bool replay_short_connection(struct packet_engine *engine, unsigned int batch, uint64_t now,
+                                    size_t generation, struct replay_output *output) {
+    const unsigned int port = 61000 + batch % 512;
+    bool ipv6 = batch % 2 != 0;
+    struct fixture request;
+    generation_request(&request, ipv6, port, batch % 4 != 0, generation % 2 == 0);
+    flow_boundary(engine, ipv6, port, 2, now, output);
+    unsigned char packet[160];
+    enum packet_decision decision = replay(engine, &request, now, packet, output);
+    flow_boundary(engine, ipv6, port, 0x14, now, output);
+    return decision == request.decision && !memcmp(packet, request.expected, request.length);
+}
+
+static int benchmark_policy_generations(bool optimized, bool transition) {
+    enum { GENERATION_BATCHES = 4096, SWITCH_INTERVAL = 32, SWITCH_SAMPLES = GENERATION_BATCHES / SWITCH_INTERVAL };
     struct domain_pool pool = {0};
     struct policy_set startup = {0};
     struct policy_flows flows = {0};
     struct packet_engine engine = {0};
     struct fixture fixtures[FIXTURE_COUNT] = {0};
+    struct fixture alternate[FIXTURE_COUNT];
+    char ids[POLICY_GENERATION_SLOTS][33];
     struct replay_output output = {0};
+    struct policy_set *overflow = NULL;
     int result = 1;
     if (!prepare_generation(&startup, 0) || !policy_flows_init(&flows, &startup, "00000000000000000000000000000000") ||
         !packet_engine_init(&engine, &startup.base))
@@ -643,6 +685,7 @@ static int benchmark_policy_generations(bool optimized) {
     }
     engine.policy_flows = &flows;
     for (unsigned int generation = 0; generation < POLICY_GENERATION_SLOTS; ++generation) {
+        snprintf(ids[generation], sizeof(ids[generation]), "%032u", generation);
         if (generation) {
             struct policy_set *policy = calloc(1, sizeof(*policy));
             if (!policy)
@@ -654,10 +697,8 @@ static int benchmark_policy_generations(bool optimized) {
             }
             if (optimized)
                 policy_share_domains(policy, &pool);
-            char id[33];
-            snprintf(id, sizeof(id), "%032u", generation);
             struct policy_set *retired;
-            if (!policy_flows_activate(&flows, policy, id, 1, &retired) || retired) {
+            if (!policy_flows_activate(&flows, policy, ids[generation], 1, &retired) || retired) {
                 if (retired) {
                     policy_release(retired);
                     free(retired);
@@ -671,29 +712,69 @@ static int benchmark_policy_generations(bool optimized) {
         unsigned int group = FIXTURE_COUNT / POLICY_GENERATION_SLOTS;
         for (unsigned int j = 0; j < group; ++j) {
             unsigned int index = generation * group + j;
-            prepare_flow(&engine, &fixtures[index], index, generation % 2 == 0, &output);
+            bool ipv6 = index % 2 != 0;
+            unsigned int port = 49152 + index;
+            flow_boundary(&engine, ipv6, port, 2, 1, &output);
+            generation_request(&fixtures[index], ipv6, port, index % 4 != 2, generation % 2 == 0);
+            if (transition)
+                generation_request(&alternate[index], ipv6, port, index % 4 == 2, generation % 2 == 0);
         }
     }
 
     struct replay_output verified;
     if (!verify_fixtures(&engine, fixtures, 2, "concurrent policies", &verified))
         goto finished;
+    if (transition) {
+        overflow = calloc(1, sizeof(*overflow));
+        if (!overflow)
+            goto finished;
+    }
     LARGE_INTEGER frequency, first, last;
     QueryPerformanceFrequency(&frequency);
     LONGLONG samples[GENERATION_BATCHES];
+    LONGLONG pressure[SWITCH_SAMPLES];
     unsigned char packet[160];
+    size_t current = POLICY_GENERATION_SLOTS - 1;
     uint64_t start = process_cpu_ticks();
     for (unsigned int batch = 0; batch < GENERATION_BATCHES; ++batch) {
+        uint64_t now = UINT64_C(3) + batch;
+        if (transition) {
+            if (batch % SWITCH_INTERVAL == 0) {
+                struct policy_set *retired = NULL;
+                QueryPerformanceCounter(&first);
+                bool allocated = policy_flows_activate(&flows, overflow, "ffffffffffffffffffffffffffffffff", now, &retired);
+                QueryPerformanceCounter(&last);
+                if (allocated) {
+                    overflow = NULL;
+                    if (retired) {
+                        policy_release(retired);
+                        free(retired);
+                    }
+                    goto finished;
+                }
+                if (retired != overflow)
+                    goto finished;
+                pressure[batch / SWITCH_INTERVAL] = last.QuadPart - first.QuadPart;
+
+                current = (current + 1) % POLICY_GENERATION_SLOTS;
+                if (!policy_flows_activate(&flows, NULL, ids[current], now, &retired) || retired)
+                    goto finished;
+            }
+            if (!replay_short_connection(&engine, batch, now, current, &output))
+                goto finished;
+        }
         unsigned int sample = batch % FIXTURE_COUNT;
         for (unsigned int i = 0; i < BATCH; ++i) {
+            const struct fixture *fixture = transition && (batch + i / FIXTURE_COUNT) % 3
+                ? &alternate[i % FIXTURE_COUNT] : &fixtures[i % FIXTURE_COUNT];
             if (i == sample)
                 QueryPerformanceCounter(&first);
-            enum packet_decision decision = replay(&engine, &fixtures[i % FIXTURE_COUNT], 3 + batch, packet, &output);
+            enum packet_decision decision = replay(&engine, fixture, now, packet, &output);
             if (i == sample) {
                 QueryPerformanceCounter(&last);
                 samples[batch] = last.QuadPart - first.QuadPart;
             }
-            if (decision != fixtures[i % FIXTURE_COUNT].decision)
+            if (decision != fixture->decision || (i == sample && memcmp(packet, fixture->expected, fixture->length)))
                 goto finished;
         }
     }
@@ -705,14 +786,26 @@ static int benchmark_policy_generations(bool optimized) {
     if (!verify_fixtures(&engine, fixtures, 3 + GENERATION_BATCHES, "concurrent policies", &checked) ||
         checked.signature != verified.signature || output.emitted)
         goto finished;
+    struct replay_output alternate_result = {0};
+    if (transition && !verify_fixtures(&engine, alternate, 3 + GENERATION_BATCHES, "changing hosts", &alternate_result))
+        goto finished;
     qsort(samples, GENERATION_BATCHES, sizeof(*samples), compare_ticks);
     double p95 = (double)samples[(GENERATION_BATCHES * 95 + 99) / 100 - 1] * 1000000.0 / (double)frequency.QuadPart;
+    unsigned int packets = GENERATION_BATCHES * (BATCH + (transition ? 3u : 0u));
     printf("mode=generations evaluator=%s packets=%u signature=%016" PRIx64
-           " cpu_ns_per_packet=%.2f private_kib=%zu p95_us_per_packet=%.4f\n",
-           optimized ? "optimized" : "reference", (unsigned int)(GENERATION_BATCHES * BATCH), verified.signature,
-           (double)cpu * 100.0 / (GENERATION_BATCHES * BATCH), (size_t)(memory.PrivateUsage / 1024), p95);
+           " cpu_ns_per_packet=%.2f private_kib=%zu p95_us_per_packet=%.4f",
+           transition ? "transition" : optimized ? "optimized" : "reference",
+           packets, verified.signature ^ alternate_result.signature,
+           (double)cpu * 100.0 / packets, (size_t)(memory.PrivateUsage / 1024), p95);
+    if (transition) {
+        qsort(pressure, SWITCH_SAMPLES, sizeof(*pressure), compare_ticks);
+        LONGLONG pressure_p95 = pressure[(SWITCH_SAMPLES * 95 + 99) / 100 - 1];
+        printf(" p95_full_slots_us=%.4f", (double)pressure_p95 * 1000000.0 / (double)frequency.QuadPart);
+    }
+    putchar('\n');
     result = 0;
 finished:
+    free(overflow);
     packet_engine_release(&engine);
     policy_flows_release(&flows);
     policy_release(&startup);
@@ -727,8 +820,9 @@ int main(int argc, char **argv) {
     if (argc == 4 && !strcmp(argv[1], "verify-policy-sharing") && divert_load())
         return verify_policy_sharing(argv[2], argv[3]);
     if (argc == 3 && !strcmp(argv[1], "policy-generations") && divert_load()) {
-        if (!strcmp(argv[2], "optimized") || !strcmp(argv[2], "reference"))
-            return benchmark_policy_generations(!strcmp(argv[2], "optimized"));
+        bool transition = !strcmp(argv[2], "transition");
+        if (transition || !strcmp(argv[2], "optimized") || !strcmp(argv[2], "reference"))
+            return benchmark_policy_generations(transition || !strcmp(argv[2], "optimized"), transition);
         return 1;
     }
     if (argc == 4 && !strcmp(argv[1], "verify-live-policy") && divert_load())

@@ -346,6 +346,7 @@ function Clear-Diagnostics {
                 $key.DeleteValue('TlsObservationV1', $false)
                 $key.DeleteValue('ServiceCompatibilityV1', $false)
                 $key.DeleteValue('ManagedStatusV2', $false)
+                $key.DeleteValue('PolicyActivationResultV1', $false)
             } finally {
                 $key.Dispose()
             }
@@ -894,6 +895,15 @@ function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
         $status = Invoke-ProfileCommand $control '--status --json' 'policy readiness check' | ConvertFrom-Json
         if ($SameProcess -and $status.service_pid -ne $SameProcess) {
             throw 'The service process changed during live policy activation.'
+        }
+        if ($status.engine.process_identity_verified -and $status.configured_deployment.policy_id -ceq $Deployment.PolicyId -and
+            $status.policy_activation.generation -ceq $expected) {
+            switch -CaseSensitive ($status.policy_activation.result) {
+                'policy_load_failed' { throw 'Live policy activation failed (policy_load_failed). Check the staged policy and domain lists, then review the change again.' }
+                'restart_required' { throw 'Live policy activation requires a restart (restart_required). Review and apply the change with -Restart.' }
+                'policy_slots_full' { throw 'All policy slots are in use (policy_slots_full). Wait for old connections to close or review and apply the change with -Restart.' }
+                'out_of_memory' { throw 'The service could not allocate the staged policy (out_of_memory). Free memory and retry after reviewing the change.' }
+            }
         }
         if ($status.schema_version -eq 2 -and $status.service_state -ceq 'running' -and
             $status.engine.phase -ceq 'ready' -and $status.engine.process_identity_verified -and

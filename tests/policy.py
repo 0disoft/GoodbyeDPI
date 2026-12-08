@@ -21,6 +21,7 @@ def main():
         for mode in ("reference", "optimized")
     )
     assert reference["signature"] == optimized["signature"], (reference, optimized)
+    run(benchmark, "policy-generations", "transition")
     with TemporaryDirectory(prefix="gdpi-policy-") as temporary:
         directory = Path(temporary)
         (directory / "include.txt").write_text("example.test\n", encoding="ascii")

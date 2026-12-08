@@ -11,12 +11,14 @@ $fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-live-r
 $before = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'before')
 $after = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'after')
 $cold = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'cold')
+$reject = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'rejected')
 foreach ($entry in @(@($before,'keep-http3','http-host-case'),@($after,'keep-http3','pass'),@($cold,'default','pass'))) {
     @('version = 2', "preset = $($entry[1])", 'unmatched = pass', '[policy fixture]', 'priority = 1',
       'protocol = http', "mode = $($entry[2])", 'include = hosts.txt') |
         Set-Content -LiteralPath (Join-Path $entry[0].FullName 'policy.ini') -Encoding ASCII
     'example.test' | Set-Content -LiteralPath (Join-Path $entry[0].FullName 'hosts.txt') -Encoding ASCII
 }
+Copy-Item -LiteralPath (Join-Path $after.FullName 'policy.ini'),(Join-Path $after.FullName 'hosts.txt') -Destination $reject.FullName
 
 function Read-Service {
     Get-CimInstance -ClassName Win32_Service -Filter "Name = 'GoodbyeDPI'"
@@ -81,6 +83,37 @@ function Interrupt-LiveChange {
         if (!$worker.WaitForExit(90000)) { $worker.Kill(); throw 'Interrupted activation timed out.' }
         if ($worker.ExitCode -eq 0) { throw 'The interruption did not terminate the manager.' }
     } finally { $worker.Dispose() }
+}
+
+function Assert-ActivationRejected([string] $Kind, [string] $InvalidPolicy) {
+    $old = Read-Status
+    $fault = Join-Path $fixture.FullName "$Kind.ps1"
+    $source = Get-Content -LiteralPath $manager -Raw
+    $point = [regex]'if \(\$Live\) \{\s+Set-ActivationValue ''ActiveDeploymentV2'' \$value'
+    if ($point.Matches($source).Count -ne 1) { throw 'Missing activation rejection test point.' }
+    $replacement = @'
+if ($Live) {
+            [IO.File]::Copy((Join-Path $PSScriptRoot 'invalid-policy.ini'),
+                (Join-Path (Get-PolicyDirectory $Candidate.PolicyId) 'policy.ini'), $true)
+            Set-ActivationValue 'ActiveDeploymentV2' $value
+'@
+    Set-Content -LiteralPath (Join-Path $fixture.FullName 'invalid-policy.ini') -Value $InvalidPolicy -Encoding Ascii
+    [IO.File]::WriteAllText($fault, $point.Replace($source, { $replacement }, 1))
+    $message = $null
+    try {
+        & $fault ActivatePolicy -SettingsDirectory $reject.FullName
+    } catch { $message = $_.Exception.Message }
+    if (!$message -or !$message.Contains("($Kind)")) {
+        throw "The manager did not report the engine's rejection ($Kind). Result was [$message]."
+    }
+    $restored = Read-Status
+    Assert-SameProcess $old $restored
+    if ($restored.configured_deployment.policy_id -cne $old.configured_deployment.policy_id -or
+        [uint64]$restored.engine.policy_generation -le [uint64]$old.engine.policy_generation -or
+        $restored.policy_activation.result -ceq $Kind) {
+        throw 'A rejection did not restore the previous policy or left a stale result.'
+    }
+    Write-Output "The engine reported $Kind and the manager recovered in place."
 }
 
 if (Read-Service) { throw 'Use a disposable Windows VM without an installed GoodbyeDPI service.' }
@@ -172,6 +205,11 @@ try {
         throw 'Recovered history did not preserve the previous committed rollback target.'
     }
     Write-Output 'Interrupted live activation and compensation history passed.'
+
+    if ([version](Get-Item -LiteralPath $control).VersionInfo.ProductVersion -ge [version]'1.3') {
+        Assert-ActivationRejected 'policy_load_failed' 'version = invalid'
+        Assert-ActivationRejected 'restart_required' (@('version = 2','preset = default','unmatched = pass') -join [Environment]::NewLine)
+    }
 
     $review = & $manager PreviewPolicy -SettingsDirectory $cold.FullName -Json | ConvertFrom-Json
     if (!$review.RestartRequired -or $review.LiveActivation) { throw 'A global change must use the restart path.' }

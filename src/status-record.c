@@ -2,6 +2,17 @@
 #include <string.h>
 #include "status.h"
 
+const char *activation_result_name(uint32_t result) {
+    switch (result) {
+        case ACTIVATION_APPLIED: return "applied";
+        case ACTIVATION_LOAD_FAILED: return "policy_load_failed";
+        case ACTIVATION_RESTART_REQUIRED: return "restart_required";
+        case ACTIVATION_SLOTS_FULL: return "policy_slots_full";
+        case ACTIVATION_NO_MEMORY: return "out_of_memory";
+        default: return NULL;
+    }
+}
+
 const char *status_phase_name(uint32_t phase) {
     static const char *const names[] = {
         [STATUS_STARTING] = "starting", [STATUS_READY] = "ready",

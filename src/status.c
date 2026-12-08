@@ -129,6 +129,22 @@ void status_publish_compatibility(struct runtime *runtime, const struct app_conf
     report_storage_error(runtime, "compatibility snapshot", error, writing);
 }
 
+void status_publish_activation(uint64_t started_at, const struct deployment *request, enum activation_result result) {
+    struct activation_status record = {
+        .request = *request, .started_at = started_at, .pid = GetCurrentProcessId(), .result = result
+    };
+    HKEY key;
+    LSTATUS error = RegCreateKeyExA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, 0, NULL, 0,
+                                   KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL);
+    if (error == ERROR_SUCCESS) {
+        error = RegSetValueExA(key, GOODBYEDPI_ACTIVATION_STATUS_VALUE, 0, REG_BINARY,
+                              (const BYTE *)&record, sizeof(record));
+        RegCloseKey(key);
+    }
+    if (error != ERROR_SUCCESS)
+        fprintf(stderr, "Cannot store policy activation result (Windows error %lu).\n", (unsigned long)error);
+}
+
 static unsigned int __stdcall write_snapshots(void *context) {
     struct runtime *runtime = context;
     struct status_writer *writer = &runtime->writer;

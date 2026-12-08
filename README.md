@@ -488,10 +488,17 @@ DNS redirection and early TCP processing use the service-wide settings.
   loaded when the service started. Tracking allows up to 16,384 connections and
   expires idle entries after two minutes. The service retains up to four policy
   revisions including the startup revision. When all slots are in use, wait for
-  idle connections to expire or use `-Restart` in both preview and activation.
+  old connections to close or expire, or use `-Restart` in both preview and
+  activation. From v1.3, a full-slot check can reuse an older revision as soon
+  as it has no tracked connections. The startup revision and the currently
+  applied revision remain available throughout the switch.
   `-Restart` also applies to `Rollback`. During a live change, controller status
   can show different configured and applied generations until the service
   acknowledges the new policy.
+- If v1.3 declines a live activation, the manager reports the reason before
+  restoring the previous policy. `--status --json` includes a
+  `policy_activation` object with the generation and result when the current
+  service has reported an outcome for the configured request.
 - Starting with v1.2, native policy revisions share immutable domain lists
   with identical normalized contents. A tracked connection can reuse one
   decision for the same HTTP Host or TLS SNI and protocol. The service still
@@ -524,7 +531,8 @@ Run `goodbyedpi-benchmark.exe policy-generations reference` and
 `goodbyedpi-benchmark.exe policy-generations optimized` with `WinDivert.dll`
 beside the executable to compare four concurrent revisions. The replay
 checks packet bytes and reports CPU per packet, private memory and p95
-packet-processing latency.
+packet-processing latency. The `transition` variant switches policies while
+replaying short connections and persistent connections with changing hosts.
 
 ## Manual service registration
 

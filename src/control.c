@@ -57,6 +57,7 @@ struct control_status {
     struct tls_status_record tls;
     struct deployment configured;
     struct status_snapshot managed;
+    const char *activation_result;
     char legacy[GOODBYEDPI_STATUS_TEXT_CAPACITY];
 };
 
@@ -108,6 +109,16 @@ static void read_managed_status(struct control_status *view) {
     view->has_tls = tls_status_matches(&snapshot->tls, &snapshot->status);
     if (view->has_tls)
         view->tls = snapshot->tls;
+    if (view->service.dwCurrentState == SERVICE_RUNNING && snapshot->status.phase == STATUS_READY) {
+        struct activation_status activation;
+        size = sizeof(activation);
+        if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_STATUS_VALUE,
+                        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &activation, &size) == ERROR_SUCCESS &&
+            size == sizeof(activation) && activation.pid == snapshot->status.pid &&
+            activation.started_at == snapshot->status.started_at &&
+            deployment_matches(&activation.request, &view->configured))
+            view->activation_result = activation_result_name(activation.result);
+    }
 }
 
 static bool legacy_matches_service(const char *text, const SERVICE_STATUS_PROCESS *service) {
@@ -177,6 +188,9 @@ static void format_status(const struct control_status *view, char *text, size_t 
                 ? status_phase_name(view->record.phase) : "unconfirmed",
             status_error_stage_name(view->record.error_stage), (unsigned long)view->record.last_error,
             (unsigned long long)view->record.received, (unsigned long long)view->record.sent);
+        if (view->activation_result && length >= 0 && (size_t)length < capacity)
+            length += snprintf(text + length, capacity - (size_t)length,
+                               "Policy activation: %s\r\n", view->activation_result);
         if (view->has_tls && length >= 0 && (size_t)length < capacity)
             status_format_tls(text + length, capacity - (size_t)length, &view->tls.counts);
         return;
@@ -248,6 +262,12 @@ static void write_status_json(const struct control_status *view) {
         fputs(",\"policy_id\":", stdout);
         json_write_string(view->configured.policy);
         putchar('}');
+        if (view->activation_result) {
+            printf(",\"policy_activation\":{\"generation\":\"%llu\",\"result\":",
+                   (unsigned long long)view->configured.generation);
+            json_write_string(view->activation_result);
+            putchar('}');
+        }
     }
     fputs(",\"legacy_text\":", stdout);
     json_write_string(view->has_legacy && !view->has_record ? view->legacy : NULL);

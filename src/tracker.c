@@ -99,6 +99,17 @@ void tracker_consume_slot(struct tracker *table, struct tracker_slot slot) {
         table->entries[slot.index].expires = 0;
 }
 
+bool tracker_next_active(const struct tracker *table, size_t *next, uint64_t now, void *value) {
+    size_t index = *next;
+    while (index < table->capacity && table->entries[index].expires <= now)
+        ++index;
+    if (index >= table->capacity)
+        return false;
+    *next = index + 1;
+    memcpy(value, record_at(table, index) + table->key_capacity, table->value_size);
+    return true;
+}
+
 bool tracker_lookup(struct tracker *table, const void *key, size_t length,
                     uint64_t now, void *value, bool consume) {
     struct tracker_slot slot = tracker_probe(table, key, length, now, value);
