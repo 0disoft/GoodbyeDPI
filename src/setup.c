@@ -122,7 +122,7 @@ static DWORD wait_for_install(HWND parent, HANDLE process, bool graphical) {
     return result;
 }
 
-DWORD setup_launch(HWND parent, bool install, bool graphical, enum builtin_profile_id selected) {
+DWORD setup_launch(HWND parent, bool install, bool graphical, enum builtin_profile_id selected, bool allow_unsigned) {
     const struct setup_options options = get_setup_options();
     if (options.service_error && options.service_error != ERROR_SERVICE_DOES_NOT_EXIST)
         return options.service_error;
@@ -148,8 +148,8 @@ DWORD setup_launch(HWND parent, bool install, bool graphical, enum builtin_profi
         if (!length || length >= _countof(system) ||
             FAILED(StringCchPrintfW(program, _countof(program), L"%ls\\WindowsPowerShell\\v1.0\\powershell.exe", system)) ||
             FAILED(StringCchPrintfW(arguments, _countof(arguments),
-                L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%lsmanage.ps1\" -Action Install -Profile %hs",
-                directory, profile->name)))
+                L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%lsmanage.ps1\" -Action Install -Profile %hs%ls",
+                directory, profile->name, allow_unsigned ? L" -AllowUnsigned" : L"")))
             return ERROR_INSUFFICIENT_BUFFER;
         parameters = arguments;
     } else if (FAILED(StringCchPrintfW(program, _countof(program), L"%lsgoodbyedpi.exe", directory))) {
@@ -213,7 +213,7 @@ void setup_show(HWND parent) {
         {SETUP_PROFILE, L"Choose profile\nSwitch between TCP compatibility and keeping HTTP/3."},
         {SETUP_PREVIEW, L"Check settings\nValidate the selected profile without elevation."},
         {SETUP_RUN, L"Run once\nStart the portable engine in a console."},
-        {SETUP_INSTALL, L"Install service\nInstall and start the service with the selected profile."}
+        {SETUP_INSTALL, L"Install service\nVerify the publisher and start the service with the selected profile."}
     };
     enum builtin_profile_id selected = BUILTIN_DEFAULT;
     for (;;) {
@@ -250,7 +250,7 @@ void setup_show(HWND parent) {
         }
         if (button != SETUP_RUN && button != SETUP_INSTALL)
             return;
-        DWORD result = setup_launch(parent, button == SETUP_INSTALL, true, selected);
+        DWORD result = setup_launch(parent, button == SETUP_INSTALL, true, selected, false);
         if (result == ERROR_CANCELLED)
             continue;
         if (result) {

@@ -36,6 +36,7 @@ $stage = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-sign-' +
 $files = 'goodbyedpi.exe','goodbyedpi-control.exe','manage.ps1'
 $cache = Join-Path $stage.FullName 'cache'
 $candidate = Join-Path $stage.FullName 'candidate'
+$seal = Join-Path $stage.FullName 'package-integrity.psd1'
 try {
     $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
     try {
@@ -63,6 +64,19 @@ try {
         '--management-script', (Join-Path $stage.FullName 'manage.ps1'))
     & python @packageArguments
     if ($LASTEXITCODE) { throw "Signed package creation failed (exit $LASTEXITCODE)." }
+    $bundle = [IO.Compression.ZipFile]::OpenRead((Join-Path $candidate $build.archive))
+    try {
+        $manifest = $bundle.GetEntry('package-manifest.json').Open()
+        try { $digest = (Get-FileHash -InputStream $manifest -Algorithm SHA256).Hash.ToLowerInvariant() }
+        finally { $manifest.Dispose() }
+    } finally {
+        $bundle.Dispose()
+    }
+    @("# SHA256: $digest", '@{}') | Set-Content -LiteralPath $seal -Encoding ASCII
+    & $executable @arguments $seal
+    if ($LASTEXITCODE) { throw "Authenticode signing failed for the manifest digest (exit $LASTEXITCODE)." }
+    & python @packageArguments --manifest-seal $seal
+    if ($LASTEXITCODE) { throw "Sealed package creation failed (exit $LASTEXITCODE)." }
     $signed = @{ Package = Join-Path $candidate $build.archive; Architecture = $Architecture
         SourceCommit = $SourceCommit; SignerThumbprint = $SignerThumbprint }
     & $verify @signed | Out-Null

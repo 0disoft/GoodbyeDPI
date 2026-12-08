@@ -124,7 +124,7 @@ def write_zip(destination, files):
             archive.writestr(entry, content, compresslevel=9)
 
 
-def package(cache, executable, arch, output, source_commit, management_script=None):
+def package(cache, executable, arch, output, source_commit, management_script=None, manifest_seal=None):
     if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise ValueError("Expected a full Git commit SHA")
     expected = MACHINES[arch]
@@ -180,7 +180,14 @@ def package(cache, executable, arch, output, source_commit, management_script=No
         "architecture": arch,
         "files": {name: hashlib.sha256(content).hexdigest() for name, content in sorted(files.items())},
     }
-    files["package-manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode("ascii")
+    manifest_data = (json.dumps(manifest, indent=2) + "\n").encode("ascii")
+    files["package-manifest.json"] = manifest_data
+    if manifest_seal:
+        signed_seal = manifest_seal.read_bytes()
+        expected_header = f"# SHA256: {hashlib.sha256(manifest_data).hexdigest()}".encode("ascii")
+        if signed_seal.partition(b"\n")[0].rstrip(b"\r") != expected_header:
+            raise ValueError("The signed package integrity file does not match the manifest")
+        files["package-integrity.psd1"] = signed_seal
     output.mkdir(parents=True, exist_ok=True)
     destination = output / f"goodbyedpi-{version[1]}-windows-{arch}.zip"
     write_zip(destination, files)
@@ -219,6 +226,7 @@ def main():
     build.add_argument("output", type=Path)
     build.add_argument("--source-commit", help="Full commit SHA, defaults to the checkout's HEAD")
     build.add_argument("--management-script", type=Path, help="Use the management script from the signing stage")
+    build.add_argument("--manifest-seal", type=Path, help="Include the Authenticode-signed manifest digest")
     args = parser.parse_args()
     if args.task == "prepare":
         prepare(args.cache)
@@ -233,7 +241,7 @@ def main():
             commit = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
             ).strip()
-        package(args.cache, args.executable, args.arch, args.output, commit, args.management_script)
+        package(args.cache, args.executable, args.arch, args.output, commit, args.management_script, args.manifest_seal)
 
 
 if __name__ == "__main__":

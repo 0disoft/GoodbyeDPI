@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string] $PreviousPackage,
     [Parameter(Mandatory)][string] $CurrentPackage,
-    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+\.0$')][string] $ExpectedFileVersion
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+\.0$')][string] $ExpectedFileVersion,
+    [switch] $AllowUnsignedCandidate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -182,6 +183,13 @@ $previousEngine = Get-Item -LiteralPath (Join-Path $PreviousPackage 'goodbyedpi.
 $changeReview = [version]$ExpectedFileVersion -ge [version]'0.11.0.0'
 $oldHash = (Get-FileHash -LiteralPath $previousEngine.FullName).Hash
 $baselineStructured = [version]$previousEngine.VersionInfo.ProductVersion -ge [version]'0.7.0.0'
+$publisherPolicy = [version]$ExpectedFileVersion -ge [version]'0.15.0.0'
+$candidatePolicy = @{}
+if ($AllowUnsignedCandidate) { $candidatePolicy.AllowUnsigned = $true }
+$previousPolicy = @{}
+if ($publisherPolicy -and (Get-AuthenticodeSignature -LiteralPath $previousEngine.FullName).Status -eq 'NotSigned') {
+    $previousPolicy.AllowUnsigned = $true
+}
 foreach ($exe in 'goodbyedpi.exe','goodbyedpi-control.exe') {
     $version = (Get-Item -LiteralPath (Join-Path $CurrentPackage $exe)).VersionInfo
     if ($version.ProductVersion -ne $ExpectedFileVersion -or $version.FileVersion -ne $ExpectedFileVersion) {
@@ -189,7 +197,7 @@ foreach ($exe in 'goodbyedpi.exe','goodbyedpi-control.exe') {
     }
 }
 try {
-    & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $before -Profile before
+    & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $before -Profile before @previousPolicy
     if ((Read-Service).State -ne 'Running' -or (Get-FileHash (Get-InstalledFile 'goodbyedpi.exe')).Hash -ne $oldHash) {
         throw 'The baseline service did not start.'
     }
@@ -209,7 +217,20 @@ try {
     $revisions = Split-Path -Parent $revisions
     $journal = Join-Path (Split-Path -Parent $revisions) 'service-change.json'
     $revisionCount = @(Get-ChildItem -LiteralPath $revisions -Directory).Count
-    $preview = & $manager PreviewUpdate -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile after
+    if ($AllowUnsignedCandidate) {
+        $rejected = $false
+        try { & $manager PreviewUpdate -PackageDirectory $CurrentPackage }
+        catch {
+            if ($_.Exception.Message -notmatch 'Unsigned development package') { throw }
+            $rejected = $true
+        }
+        if (!$rejected -or (Read-Service).PathName -ne $oldImage -or (Read-Service).ProcessId -ne $baseline.service_pid -or
+            @(Get-ChildItem -LiteralPath $revisions -Directory).Count -ne $revisionCount) {
+            throw 'The unsigned update was accepted by default or changed the installation.'
+        }
+        Write-Output 'Unsigned update preview requires explicit opt-in.'
+    }
+    $preview = & $manager PreviewUpdate -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile after @candidatePolicy
     $previousVersion = [version]$previousEngine.VersionInfo.ProductVersion
     if ($preview.CurrentVersion -ne ('v{0}.{1}.{2}' -f $previousVersion.Major, $previousVersion.Minor, $previousVersion.Build) -or
         $preview.CandidateVersion -ne ('v' + $ExpectedFileVersion.Substring(0, $ExpectedFileVersion.Length - 2)) -or
@@ -233,7 +254,24 @@ try {
         @(Get-ChildItem -LiteralPath $revisions -Directory).Count -ne $revisionCount) {
         throw 'A corrupted package changed the installation or left a staged revision.'
     }
-    Remove-Item -LiteralPath (Join-Path $tampered 'package-manifest.json')
+    $tamperedManifest = Join-Path $tampered 'package-manifest.json'
+    if ($publisherPolicy -and !$AllowUnsignedCandidate) {
+        $payload = Get-Content -LiteralPath $tamperedManifest -Raw | ConvertFrom-Json
+        $payload.files.'README.md' = (Get-FileHash -LiteralPath $readme).Hash.ToLowerInvariant()
+        $payload | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $tamperedManifest -Encoding ASCII
+        $rejected = $false
+        try { & $manager PreviewUpdate -PackageDirectory $tampered }
+        catch {
+            if ($_.Exception.Message -notmatch 'signed package integrity file does not match the manifest') { throw }
+            $rejected = $true
+        }
+        if (!$rejected -or (Read-Service).PathName -ne $oldImage -or (Read-Service).ProcessId -ne $baseline.service_pid -or
+            @(Get-ChildItem -LiteralPath $revisions -Directory).Count -ne $revisionCount) {
+            throw 'A rebuilt manifest bypassed the signed package integrity check.'
+        }
+        Write-Output 'A rebuilt manifest could not replace the signed file list.'
+    }
+    Remove-Item -LiteralPath $tamperedManifest
     $missingManifest = $false
     try { & $manager PreviewUpdate -PackageDirectory $tampered }
     catch {
@@ -246,7 +284,7 @@ try {
     }
     Write-Output 'Update preview, hash rejection and missing-manifest rejection preserved the running service and revision count.'
     $invalid = $false
-    try { & $manager Update -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile missing }
+    try { & $manager Update -PackageDirectory $CurrentPackage -SettingsDirectory $after -Profile missing @candidatePolicy }
     catch {
         if ($_.Exception.Message -notmatch 'failed --check-config') { throw }
         $invalid = $true
@@ -257,7 +295,7 @@ try {
     $update = @{ PackageDirectory = $CurrentPackage; SettingsDirectory = $after; Profile = 'after'
         ExpectedRevision = $preview.ActiveRevision }
     if ($changeReview) {
-        $review = & $manager PreviewUpdate @update -Json | ConvertFrom-Json
+        $review = & $manager PreviewUpdate @update @candidatePolicy -Json | ConvertFrom-Json
         $candidateHash = (Get-FileHash -LiteralPath (Join-Path $CurrentPackage 'goodbyedpi.exe')).Hash
         if ($review.Action -cne 'Update' -or $review.ReviewToken -notmatch '^[a-f0-9]{64}$' -or
             $review.ReviewToken -cne $preview.ReviewToken -or $review.CandidateFingerprint -cne $preview.CandidateFingerprint -or
@@ -272,7 +310,7 @@ try {
         try {
             Add-Content -LiteralPath $sample 'another.example.test'
             $rejected = $false
-            try { & $manager Update @update } catch {
+            try { & $manager Update @update @candidatePolicy } catch {
                 if ($_.Exception.Message -notmatch 'reviewed change no longer matches') { throw }
                 $rejected = $true
             }
@@ -285,7 +323,17 @@ try {
         }
         Write-Output 'Update review rejected settings changed after preview.'
     }
-    & $manager Update @update
+    & $manager Update @update @candidatePolicy
+    if ($publisherPolicy -and !$AllowUnsignedCandidate -and $previousPolicy.AllowUnsigned -and $previousVersion -ge [version]'0.9') {
+        $rejected = $false
+        try { & $manager PreviewUpdate -PackageDirectory $PreviousPackage -SettingsDirectory $before -Profile before -AllowUnsigned }
+        catch {
+            if ($_.Exception.Message -notmatch 'signed installation requires a signed update') { throw }
+            $rejected = $true
+        }
+        if (!$rejected -or (Read-Service).PathName -eq $oldImage) { throw 'A signed installation accepted an unsigned update.' }
+        Write-Output 'Signed installation rejected an unsigned update even with development opt-in.'
+    }
     $status = Invoke-Control '--status'
     if ($status -notmatch 'Service: running' -or $status -notmatch 'Engine: ready' -or
         $status -notmatch 'Profile: after' -or $status -notmatch 'Packets received: \d+') {
@@ -357,11 +405,43 @@ try {
     }
     Write-Output 'Profile listing, rejected switches, running switch and rollback passed.'
     if ($changeReview) {
-        $review = & $manager PreviewProfile -Profile alternate -Json | ConvertFrom-Json
+        if ($publisherPolicy) {
+            $eventName = 'gdpi-revision-created'
+            $watcher = [IO.FileSystemWatcher]::new($revisions)
+            try {
+                Register-ObjectEvent -InputObject $watcher -EventName Created -SourceIdentifier $eventName | Out-Null
+                $watcher.EnableRaisingEvents = $true
+                $review = & $manager PreviewProfile -Profile alternate -Json | ConvertFrom-Json
+                if (Wait-Event -SourceIdentifier $eventName -Timeout 1) { throw 'Profile preview staged a new revision.' }
+            } finally {
+                Unregister-Event -SourceIdentifier $eventName -ErrorAction SilentlyContinue
+                Remove-Event -SourceIdentifier $eventName -ErrorAction SilentlyContinue
+                $watcher.Dispose()
+            }
+            Write-Output 'Profile preview did not write a staged revision.'
+        } else {
+            $review = & $manager PreviewProfile -Profile alternate -Json | ConvertFrom-Json
+        }
         if ($review.Action -cne 'SwitchProfile' -or $review.CurrentProfile -cne 'after' -or
             $review.CandidateProfile -cne 'alternate' -or !$review.EffectiveChangesAvailable -or
             !$review.EffectiveChanges.Count -or $review.SettingsFileChanges.Count -or !$review.RestartRequired) {
             throw 'Profile review did not report the effective settings and restart requirement.'
+        }
+        $list = Get-InstalledFile 'settings\hosts.txt'
+        $saved = [IO.File]::ReadAllBytes($list)
+        $rejected = $false
+        try {
+            Add-Content -LiteralPath $list 'changed.example.test'
+            try { & $manager SwitchProfile -Profile alternate -ExpectedReview $review.ReviewToken }
+            catch {
+                if ($_.Exception.Message -notmatch 'reviewed change no longer matches') { throw }
+                $rejected = $true
+            }
+        } finally {
+            [IO.File]::WriteAllBytes($list, $saved)
+        }
+        if (!$rejected -or (Read-Service).PathName -ne $updatedImage -or (Read-Service).ProcessId -ne $live.service_pid) {
+            throw 'A stale profile review changed the running service.'
         }
         & $manager SwitchProfile -Profile alternate -ExpectedReview $review.ReviewToken
         if ((Invoke-Control '--list-profiles') -notmatch '(?m)^\* alternate\r?$') { throw 'The reviewed profile was not applied.' }
@@ -441,7 +521,7 @@ try {
         throw 'Profile rollback did not restore the stopped service.'
     }
     Write-Output 'Profile switch and rollback preserved the stopped service.'
-    $stoppedPreview = & $manager PreviewUpdate -PackageDirectory $CurrentPackage
+    $stoppedPreview = & $manager PreviewUpdate -PackageDirectory $CurrentPackage @candidatePolicy
     if ($stoppedPreview.RestartRequired -or $stoppedPreview.ServiceState -ne 'Stopped' -or
         (Read-Service).State -ne 'Stopped' -or (Read-Service).PathName -ne $updatedImage) {
         throw 'Preview for an already stopped service reported a restart or changed the service.'
@@ -459,7 +539,7 @@ try {
     Write-Output 'Rollback restored the baseline binary, settings and stopped state.'
     Invoke-Control '--start' | Out-Null
     (Get-Service GoodbyeDPI).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
-    & $manager Update -PackageDirectory $CurrentPackage
+    & $manager Update -PackageDirectory $CurrentPackage @candidatePolicy
     if ((Invoke-Control '--status') -notmatch 'Profile: before') { throw 'Update without settings lost the restored profile.' }
     Write-Output 'Installation, update, failed validation and rollback passed.'
     Test-StandardUser 'before'
@@ -496,7 +576,13 @@ try {
         } finally {
             if ($portable -and !$portable.HasExited) { Stop-Process -Id $portable.Id -Force }
         }
-        Invoke-Control '--setup-install' | Out-Null
+        $install = '--setup-install'
+        if ($AllowUnsignedCandidate) {
+            Invoke-Control $install 1 | Out-Null
+            if (Read-Service) { throw 'Setup installed an unsigned package without opt-in.' }
+            $install += ' --allow-unsigned'
+        }
+        Invoke-Control $install | Out-Null
         $installed = Invoke-Control '--setup --json' | ConvertFrom-Json
         if ((Read-Service).State -ne 'Running' -or $installed.actions.install -or $installed.actions.run_once -or
             (Invoke-Control '--status') -notmatch 'Profile: default') {
@@ -505,7 +591,7 @@ try {
         & $manager Uninstall
         Write-Output 'First-run setup preview, portable execution and service installation passed.'
         if ([version]$ExpectedFileVersion -ge [version]'0.14.0.0') {
-            Invoke-Control '--setup-install --keep-quic' | Out-Null
+            Invoke-Control "$install --keep-quic" | Out-Null
             $status = Invoke-Control '--status --json' | ConvertFrom-Json
             $profiles = (Invoke-Control '--list-profiles').TrimEnd() -split '\r?\n'
             if ((Read-Service).State -ne 'Running' -or $status.engine.profile -cne 'keep-http3' -or

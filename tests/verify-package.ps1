@@ -25,8 +25,11 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $temp = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-pe-' + [Guid]::NewGuid().ToString('N')))
 $zip = $null
 $expectedVersion = $build.version.Substring(1) + '.0'
+$sealName = 'package-integrity.psd1'
+$sealRequired = $SignerThumbprint -and [version]$build.version.Substring(1) -ge [version]'0.15'
 $executables = @('goodbyedpi.exe','goodbyedpi-control.exe')
 $verifiedFiles = if ($SignerThumbprint) { $executables + 'manage.ps1' } else { $executables }
+if ($sealRequired) { $verifiedFiles += $sealName }
 try {
     $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
     if ([version]$build.version.Substring(1) -ge [version]'0.9') {
@@ -39,12 +42,22 @@ try {
             throw 'The package manifest and build metadata disagree.'
         }
         $files = @($manifest.files.PSObject.Properties)
-        if ($files.Count + 1 -ne $zip.Entries.Count) { throw 'The package manifest does not cover the ZIP.' }
+        $extraEntries = if ($zip.GetEntry($sealName)) { 2 } else { 1 }
+        if ($files.Count + $extraEntries -ne $zip.Entries.Count) {
+            throw 'The package manifest does not cover the ZIP.'
+        }
         $sha = [Security.Cryptography.SHA256]::Create()
         try {
+            if ($sealRequired) {
+                $stream = $manifestEntry.Open()
+                try { $manifestHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+                finally { $stream.Dispose() }
+            }
             foreach ($file in $files) {
                 $entry = $zip.GetEntry($file.Name)
-                if (!$entry -or $entry.FullName -ceq $manifestEntry.FullName) { throw "Unexpected entry $($file.Name)." }
+                if (!$entry -or $entry.FullName -cin $manifestEntry.FullName,$sealName) {
+                    throw "Unexpected entry $($file.Name)."
+                }
                 $stream = $entry.Open()
                 try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
                 finally { $stream.Dispose() }
@@ -70,6 +83,9 @@ try {
             if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
                 $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint -or !$signature.TimeStamperCertificate) {
                 throw "$name requires a valid embedded, timestamped Authenticode signature from $SignerThumbprint."
+            }
+            if ($name -ceq $sealName -and (Get-Content -LiteralPath $file -TotalCount 1) -cne "# SHA256: $manifestHash") {
+                throw 'The signed package integrity file does not match the manifest.'
             }
         }
     }

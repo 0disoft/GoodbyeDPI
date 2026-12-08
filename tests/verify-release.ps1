@@ -31,5 +31,7 @@ $after = Join-Path $workspace.FullName 'current'
 [IO.Compression.ZipFile]::ExtractToDirectory($current.FullName, $after)
 
 & "$PSScriptRoot\live-service.ps1" -Executable (Join-Path $after 'goodbyedpi.exe')
-& "$PSScriptRoot\live-management.ps1" -PreviousPackage $before -CurrentPackage $after -ExpectedFileVersion ($build.version.Substring(1) + '.0')
+$allowUnsigned = !$SignerThumbprint -and [version]$build.version.Substring(1) -ge [version]'0.15'
+& "$PSScriptRoot\live-management.ps1" -PreviousPackage $before -CurrentPackage $after `
+    -ExpectedFileVersion ($build.version.Substring(1) + '.0') -AllowUnsignedCandidate:$allowUnsigned
 Write-Output "Release compatibility checks passed for $($build.archive)."

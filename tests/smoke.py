@@ -287,6 +287,11 @@ def main():
         check_connection_probe(control)
         probe = subprocess.run([str(control), "--invalid"], cwd=control.parent, timeout=15)
         assert probe.returncode == 87, (control, probe.returncode)
+        for options in (("--setup-run", "--allow-unsigned"),
+                        ("--setup-install", "--allow-unsigned", "--allow-unsigned")):
+            invalid_setup = subprocess.run([str(control), *options], cwd=control.parent,
+                                           capture_output=True, timeout=15)
+            assert invalid_setup.returncode == 87, (options, invalid_setup.returncode)
         probe = subprocess.run([str(control), "--status", "--json"], cwd=control.parent,
                                capture_output=True, text=True, timeout=15)
         status = json.loads(probe.stdout)

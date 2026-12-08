@@ -34,8 +34,9 @@ managed installation keeps its own profiles when updated.
 `start.cmd` and `goodbyedpi.exe` remain available from an administrator terminal.
 In scripts, use `goodbyedpi-control.exe --setup --json` to see the available
 actions, `--setup-run` to start the portable engine, and `--setup-install` to
-install the service. After installation, the tray's **Profiles** menu reviews
-profile changes before applying them.
+install the service. To install an unsigned development build you have already
+verified, use `--setup-install --allow-unsigned`. After installation, the tray's
+**Profiles** menu reviews profile changes before applying them.
 
 The fork uses the existing default preset and leaves DNS settings alone unless you specify a DNS redirection option.
 
@@ -242,21 +243,26 @@ run **Sign and verify a GoodbyeDPI release** from the tag matching
   `SIGNING_TIMESTAMP_SERVER` and, if needed, `SIGNTOOL_PATH` in that environment.
   Use an HTTPS RFC 3161 timestamp endpoint.
 - Use disposable elevated Windows runners labeled
-  `goodbyedpi-release-test` with the GitHub CLI. They verify Authenticode
+  `goodbyedpi-release-test` with the GitHub CLI. Start the runner in an elevated,
+  signed-in Windows desktop session so the standard-user launch and setup checks
+  can open a desktop. The runners verify Authenticode
   signatures and timestamps, then test installation, update and rollback
   against the exact signed ZIP for each architecture. The signing key stays on
   the signing runner.
-- The final job attests the ZIP digests after both architecture checks pass.
-  Use the `signed-windows` artifact when publishing the release. Verify a
-  downloaded ZIP with `gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG`,
+- The final job attests both ZIP digests and checks the published provenance
+  against the release tag and commit. Use the `signed-windows` artifact after
+  that job succeeds. To verify a downloaded ZIP before extraction or execution,
+  use `gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners`,
   replacing `ZIP` and `TAG` with the archive and release tag.
 
 To run just the signing stage on a configured Windows signing machine, use
 `tools/sign-release.ps1` with the unsigned ZIP, architecture, full commit SHA,
 certificate thumbprint, timestamp endpoint and a fresh output directory.
-The signing stage signs both executables and `manage.ps1` before building the
-manifest and ZIP. Pass `-SignerThumbprint` to `tests/verify-release.ps1` to
-require embedded timestamped signatures from that publisher.
+The signing stage signs both executables and `manage.ps1`, then signs the
+manifest's SHA-256 digest in `package-integrity.psd1`. This binds the WinDivert
+files and the rest of the manifest to the same publisher. Pass
+`-SignerThumbprint` to `tests/verify-release.ps1` to require embedded timestamped
+signatures from that publisher.
 
 Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exercise the parsers and connection tracking without WinDivert.
 
@@ -306,8 +312,17 @@ counters and reporting its stopped state. If a registry write is already in
 progress at shutdown, it completes before the final counters are written.
 
 From an elevated Windows PowerShell 5.1 session in the verified, extracted
-directory, run `.\manage.ps1 -Action Install`. If the shell blocks unsigned
-scripts, use `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\manage.ps1 -Action Install`.
+directory, run `.\manage.ps1 -Action Install`. On an unsigned development build
+or when explicitly installing an older unsigned release with this manager, add
+`-AllowUnsigned`. The same switch applies to `PreviewUpdate` and `Update` on an
+unsigned installation. The manager rejects incomplete or invalid signatures.
+
+Signed installations require updates from the same publisher by default. To
+pin the publisher on a fresh install, or to authorize a publisher certificate
+change on update, pass `-ExpectedPublisher THUMBPRINT` with the certificate
+thumbprint obtained independently. Use the same option during `PreviewUpdate`
+and `Update` when rotating certificates. Rollback can still restore a previously
+activated local revision.
 The service starts immediately and uses manual startup. Run
 `goodbyedpi-control.exe` to open the tray. Its Status menu shows
 the service state, selected profile, driver readiness, last error, and aggregate
@@ -371,7 +386,8 @@ lists. The installer copies them into an administrator-owned revision under
   profile change before applying it. A running service restarts and a stopped
   service stays stopped. The profiles and binaries come from the installed revision.
 - In an elevated shell, use `.\manage.ps1 -Action PreviewProfile -Profile NAME`
-  or run `.\manage.ps1 -Action PreviewUpdate` from a verified, extracted release.
+  to read the active revision in place, or run `.\manage.ps1 -Action PreviewUpdate`
+  from a verified, extracted release.
   Both return current and candidate versions, profiles, candidate file hashes,
   changed settings files, effective setting differences when supported and the
   restart requirement. Add `-Json` for machine-readable output. Each preview

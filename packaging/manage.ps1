@@ -13,6 +13,9 @@ param(
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string] $ExpectedReview,
     [switch] $ReviewInDialog,
+    [switch] $AllowUnsigned,
+    [ValidatePattern('^[a-fA-F0-9]{40}$')]
+    [string] $ExpectedPublisher,
     [switch] $Json
 )
 
@@ -24,6 +27,7 @@ $legacyFiles = @('goodbyedpi.exe','WinDivert.dll','WinDivert64.sys','LICENSE',
     'WinDivert-LICENSE.txt','THIRD_PARTY_NOTICES.txt','WinDivert-2.2.0-source.tar.gz')
 $packageFiles = $legacyFiles + @('goodbyedpi-control.exe','README.md','start.cmd','manage.ps1')
 $manifestName = 'package-manifest.json'
+$sealName = 'package-integrity.psd1'
 
 function Assert-Directory([string] $Path) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -190,6 +194,51 @@ function Test-ReleasePayload($Paths, [switch] $RequireManifest) {
     }
     if ($payload.architecture -eq 'x64' -and (Test-Path -LiteralPath (Join-Path $Paths.Directory 'WinDivert32.sys'))) {
         throw 'Unexpected WinDivert32.sys in an x64 package.'
+    }
+}
+
+function Get-ReleasePublisher($Paths) {
+    $publisher = $null
+    $unsigned = $false
+    foreach ($name in 'goodbyedpi.exe','goodbyedpi-control.exe','manage.ps1',$sealName) {
+        $file = Get-Item -LiteralPath (Join-Path $Paths.Directory $name) -ErrorAction SilentlyContinue
+        if (!$file) { $unsigned = $true; continue }
+        Assert-RegularFile $file
+        $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+        if ($signature.Status -eq 'NotSigned' -and $name -ne $sealName) {
+            $unsigned = $true
+            continue
+        }
+        $thumbprint = $signature.SignerCertificate.Thumbprint
+        if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+            !$signature.TimeStamperCertificate -or $thumbprint -notmatch '^[a-fA-F0-9]{40}$') {
+            throw "$name requires a valid embedded, timestamped Authenticode signature. Status: $($signature.Status)."
+        }
+        if ($publisher -and $publisher -ne $thumbprint) { throw 'The package files have different publishers.' }
+        $publisher = $thumbprint
+    }
+    if ($publisher) {
+        if ($unsigned) { throw 'The package is missing required publisher signatures.' }
+        $seal = Join-Path $Paths.Directory $sealName
+        $manifest = Join-Path $Paths.Directory $manifestName
+        $digest = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ((Get-Content -LiteralPath $seal -TotalCount 1) -cne "# SHA256: $digest") {
+            throw 'The signed package integrity file does not match the manifest.'
+        }
+    }
+    return $publisher
+}
+
+function Test-PackagePublisher($Paths, [string] $ActivePublisher) {
+    $publisher = Get-ReleasePublisher $Paths
+    if (!$publisher) {
+        if ($ActivePublisher) { throw 'A signed installation requires a signed update.' }
+        if (!$AllowUnsigned) { throw 'Unsigned development package. Use -AllowUnsigned to install or review it.' }
+        return
+    }
+    $required = if ($ExpectedPublisher) { $ExpectedPublisher } else { $ActivePublisher }
+    if ($required -and $publisher -ne $required) {
+        throw "Publisher mismatch. The package signer is $publisher, expected $required."
     }
 }
 
@@ -454,28 +503,36 @@ function Remove-UnactivatedRevision($Paths) {
     Remove-Item -LiteralPath $directory -Recurse -Force
 }
 
+function Get-SettingsFiles([string] $Directory) {
+    Assert-Directory $Directory
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($item.Name -ne 'profiles.ini' -and $item.Name -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_. -]*\.txt$') {
+            throw "Unsupported file in settings: $($item.Name)."
+        }
+        Assert-RegularFile $item
+        $item
+    }
+}
+
 function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $PackageDirectory,
-                      [switch] $RequireManifest) {
+                      [switch] $RequireManifest, [switch] $ExternalPackage, [string] $ActivePublisher) {
     Assert-Directory $SourceDirectory
     $paths = Get-Paths ([Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $paths.Directory | Out-Null
     try {
         New-Item -ItemType Directory -Path $paths.Settings | Out-Null
-        foreach ($file in $packageFiles + @('WinDivert32.sys', $manifestName)) {
+        foreach ($file in $packageFiles + @('WinDivert32.sys', $manifestName, $sealName)) {
             $source = Get-Item -LiteralPath (Join-Path $SourceDirectory $file) -ErrorAction SilentlyContinue
             if ($source) { Copy-RegularFile $source (Join-Path $paths.Directory $file) }
             elseif ($file -in $legacyFiles) { throw "The extracted package is missing $file." }
         }
         Test-ReleasePayload $paths -RequireManifest:$RequireManifest
+        if ($ExternalPackage) { Test-PackagePublisher $paths $ActivePublisher }
         if ($SettingsDirectory) { $source = $SettingsDirectory }
         elseif ($Previous) { $source = $Previous.Settings }
         else { $source = $null }
         if ($source) {
-            Assert-Directory $source
-            foreach ($item in Get-ChildItem -LiteralPath $source -Force) {
-                if ($item.Name -ne 'profiles.ini' -and $item.Name -notmatch '^[a-zA-Z0-9_][a-zA-Z0-9_. -]*\.txt$') {
-                    throw "Unsupported file in settings: $($item.Name)."
-                }
+            foreach ($item in Get-SettingsFiles $source) {
                 Copy-RegularFile $item (Join-Path $paths.Settings $item.Name)
             }
         } else {
@@ -504,7 +561,7 @@ function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $Pa
 
 function Get-ReviewHashes($Paths) {
     $files = [ordered]@{}
-    foreach ($name in $packageFiles + @('WinDivert32.sys', $manifestName)) {
+    foreach ($name in $packageFiles + @('WinDivert32.sys', $manifestName, $sealName)) {
         $item = Get-Item -LiteralPath (Join-Path $Paths.Directory $name) -ErrorAction SilentlyContinue
         if ($item) {
             Assert-RegularFile $item
@@ -563,7 +620,7 @@ function Get-ReviewDifferences($Before, $After) {
 function Get-ChangeReview($Service, $Active, $Candidate, [string] $Name, [string] $Kind) {
     if ($Service.State -notin 'Running','Stopped') { throw "Wait for the service to finish transitioning from $($Service.State)." }
     $old = Get-ReviewHashes $Active
-    $new = Get-ReviewHashes $Candidate
+    $new = if ($Active.Id -ceq $Candidate.Id) { $old } else { Get-ReviewHashes $Candidate }
     $candidateDigest = Get-ReviewDigest $new
     $token = Get-ReviewDigest ([ordered]@{
         Schema = 1
@@ -658,6 +715,10 @@ try {
         ($Json -and $Action -notin 'PreviewUpdate','PreviewProfile','Recover')) {
         throw 'Invalid review options for this action.'
     }
+    if (($AllowUnsigned -and $ExpectedPublisher) -or
+        (($AllowUnsigned -or $ExpectedPublisher) -and $Action -notin 'Install','Update','PreviewUpdate')) {
+        throw 'Invalid publisher options for this action.'
+    }
     $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
     $windows = $registry.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion')
@@ -695,7 +756,7 @@ try {
     if ($Action -eq 'Install') {
         if ($service) { throw 'GoodbyeDPI already has a service. Use Update for a managed installation.' }
         if (!$Profile) { $Profile = 'default' }
-        Switch-Revision $null (New-Revision $null $Profile) $Profile
+        Switch-Revision $null (New-Revision $null $Profile -ExternalPackage) $Profile
     } else {
         $active = Get-ActiveRevision $service
         switch ($Action) {
@@ -723,23 +784,26 @@ try {
                 }
                 $source = if ($switchProfile) { $active.Directory } else { $PackageDirectory }
                 $kind = if ($switchProfile) { 'SwitchProfile' } else { 'Update' }
-                $candidate = New-Revision $active $Profile $source -RequireManifest:(!$switchProfile)
+                $reviewToken = $ExpectedReview
+                if ($Action -eq 'PreviewProfile' -or $ReviewInDialog) {
+                    Test-ReleasePayload $active
+                    Get-SettingsFiles $active.Settings | Out-Null
+                    Test-Profile $active $Profile
+                    $review = Get-ChangeReview $service $active $active $Profile $kind
+                    if ($preview) { Write-ManagementResult $review; break }
+                    if (!(Confirm-ServiceChange $review)) { break }
+                    $reviewToken = $review.ReviewToken
+                }
+                $publisher = if (!$switchProfile) { Get-ReleasePublisher $active }
+                $candidate = New-Revision $active $Profile $source -RequireManifest:(!$switchProfile) `
+                    -ExternalPackage:(!$switchProfile) -ActivePublisher $publisher
                 $activating = $false
                 try {
-                    if ($preview -or $ExpectedReview -or $ReviewInDialog) {
+                    if ($preview -or $reviewToken) {
                         $review = Get-ChangeReview $service $active $candidate $Profile $kind
                         if ($preview) { Write-ManagementResult $review; break }
-                        if ($ExpectedReview -and $review.ReviewToken -cne $ExpectedReview) {
+                        if ($review.ReviewToken -cne $reviewToken) {
                             throw 'The reviewed change no longer matches the service or candidate files. Review the service change again.'
-                        }
-                        if ($ReviewInDialog) {
-                            if (!(Confirm-ServiceChange $review)) { break }
-                            Test-ReleasePayload $candidate | Out-Null
-                            Test-Profile $candidate $Profile
-                            $verified = Get-ChangeReview $service $active $candidate $Profile $kind
-                            if ($verified.ReviewToken -cne $review.ReviewToken) {
-                                throw 'The reviewed changes are stale. Review the service change again.'
-                            }
                         }
                     }
                     if ($noChange) { Write-Output "Profile '$Profile' is already active."; break }

@@ -504,10 +504,21 @@ int main(int argc, char **argv) {
         }
         return (int)view.error;
     }
-    if ((argc == 2 || (argc == 3 && !strcmp(argv[2], builtin_profiles[BUILTIN_KEEP_HTTP3].arguments[1]))) &&
-        (!strcmp(argv[1], "--setup-run") || !strcmp(argv[1], "--setup-install"))) {
-        DWORD result = setup_launch(NULL, !strcmp(argv[1], "--setup-install"), false,
-                                    argc == 3 ? BUILTIN_KEEP_HTTP3 : BUILTIN_DEFAULT);
+    if (argc >= 2 && (!strcmp(argv[1], "--setup-run") || !strcmp(argv[1], "--setup-install"))) {
+        bool install = !strcmp(argv[1], "--setup-install"), allow_unsigned = false;
+        enum builtin_profile_id profile = BUILTIN_DEFAULT;
+        for (int i = 2; i < argc; ++i) {
+            if (profile == BUILTIN_DEFAULT && !strcmp(argv[i], builtin_profiles[BUILTIN_KEEP_HTTP3].arguments[1]))
+                profile = BUILTIN_KEEP_HTTP3;
+            else if (install && !allow_unsigned && !strcmp(argv[i], "--allow-unsigned"))
+                allow_unsigned = true;
+            else {
+                fputs("Usage: goodbyedpi-control.exe --setup-run [--keep-quic] or "
+                      "--setup-install [--keep-quic] [--allow-unsigned]\n", stderr);
+                return ERROR_INVALID_PARAMETER;
+            }
+        }
+        DWORD result = setup_launch(NULL, install, false, profile, allow_unsigned);
         if (result)
             fprintf(stderr, "Setup action failed (error %lu).\n", (unsigned long)result);
         return (int)result;
