@@ -1,28 +1,39 @@
 GoodbyeDPI — Deep Packet Inspection circumvention utility
 =========================
 
-> This is an unofficial fork of [ValdikSS/GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI). This README was updated in the fork to identify its upstream project.
+> This is an unofficial fork of [ValdikSS/GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI).
 
-This software designed to bypass Deep Packet Inspection systems found in many Internet Service Providers which block access to certain websites.
+GoodbyeDPI is a Windows utility for dealing with Deep Packet Inspection (DPI) that interferes with access to websites.
 
-It handles DPI connected using optical splitter or port mirroring (**Passive DPI**) which do not block any data but just replying faster than requested destination, and **Active DPI** connected in sequence.
+It handles passive DPI, which observes traffic and injects responses, and active
+DPI, which sits inline and can block traffic.
 
-**Windows 7, 8, 8.1, 10 or 11** with administrator privileges required.
+The fork provides Windows x64 and x86 builds. Running the packet engine or
+installing the service requires administrator privileges. Service management
+uses Windows PowerShell 5.1. Windows 7, 8 and 8.1 compatibility is unverified for
+the current fork.
 
 # Quick start
 
-1. Download the Windows ZIP for your architecture from the fork's [releases](https://github.com/0disoft/GoodbyeDPI/releases) or a verified build artifact.
-2. Extract the whole ZIP into one directory. Keep the WinDivert DLL and driver files next to the executable.
+1. Download the Windows ZIP for your architecture and its matching
+   `.zip.sha256` file. [Latest release](https://github.com/0disoft/GoodbyeDPI/releases/latest)
+2. Compare the ZIP's SHA-256 digest with the checksum file (for example, with
+   `Get-FileHash -Algorithm SHA256 PATH_TO_ZIP` in PowerShell). Extract the
+   whole ZIP into one directory. Keep the WinDivert DLL and driver files next
+   to the executable.
 3. Open `goodbyedpi-control.exe`. With a complete bundle and no service
    installed, it opens **Setup**. Choose **Check settings** to validate the
-   selected profile, **Run once** to start the portable engine, or **Install
-   service** to install and start the selected managed profile. Windows requests
-   elevation for starting or installing when needed. Open **Setup** again from
-   the tray or with `goodbyedpi-control.exe --setup`. Press Ctrl+C in the
-   portable engine's window to stop it.
+   selected profile or **Run once** to start the portable engine. Windows requests
+   elevation when needed. Open **Setup** again from the tray or with
+   `goodbyedpi-control.exe --setup`. The console prints
+   `Filters active. GoodbyeDPI is running.` after opening the filters. Press
+   Ctrl+C in that window to stop it.
 
-On first use of a signed distribution, PowerShell may ask whether to trust the
-publisher. Check the publisher in the PowerShell window before proceeding.
+The [v1.3.0 release](https://github.com/0disoft/GoodbyeDPI/releases/tag/v1.3.0)
+contains unsigned GoodbyeDPI executables and management script. To install
+its service, use the explicit unsigned installation command in
+[Windows service and tray](#windows-service-and-tray). For a signed package,
+choose **Install service** in Setup and check any publisher prompt in PowerShell.
 
 In **Setup**, **Choose profile** offers **TCP compatibility** (`default`) and
 **Keep HTTP/3** (`keep-http3`). TCP compatibility is the existing `-9` default.
@@ -33,10 +44,10 @@ managed installation keeps its own profiles when updated.
 
 `start.cmd` and `goodbyedpi.exe` remain available from an administrator terminal.
 In scripts, use `goodbyedpi-control.exe --setup --json` to see the available
-actions, `--setup-run` to start the portable engine, and `--setup-install` to
-install the service. To install an unsigned development build you have already
-verified, use `--setup-install --allow-unsigned`. After installation, the tray's
-**Profiles** menu reviews profile changes before applying them.
+actions or `--setup-run` to start the portable engine. For a v1.x managed
+installation, use [the policy commands](#managed-policies-and-migration) to
+review and apply policy changes. The tray's **Profiles** menu applies to legacy
+profile-based service registrations.
 
 The fork uses the existing default preset and leaves DNS settings alone unless you specify a DNS redirection option.
 
@@ -58,9 +69,14 @@ on success. The preview uses the same validation as `--check-config`. Run
 same options to use the preview without elevation.
 
 ## Supported arguments
-To get relevant information about your version of the program, use the -h (--help) argument at startup.
+Run `goodbyedpi.exe --help` for the options recognized by your build.
 ```
 Usage: goodbyedpi.exe [OPTION...]
+ -h, --help               show usage
+ --version                show the program version
+ --check-config           validate settings without opening the driver
+ --preview-config         put first to validate settings and explain their sources
+ --preview-config-json    put first to validate and print effective settings as JSON
  -p          block passive DPI
  -q          block QUIC/HTTP3
  -r          replace Host with hoSt
@@ -75,8 +91,8 @@ Usage: goodbyedpi.exe [OPTION...]
  --port        <value>    additional TCP port to perform fragmentation on (and HTTP tricks with -w)
  --ip-id       <value>    handle additional IP ID (decimal, drop redirects and TCP RSTs with this ID).
                           This option can be supplied multiple times.
- --dns-addr    <value>    redirect UDP DNS requests to the supplied IP address (experimental)
- --dns-port    <value>    redirect UDP DNS requests to the supplied port (53 by default)
+ --dns-addr    <value>    redirect UDPv4 DNS requests to the supplied IPv4 address (experimental)
+ --dns-port    <value>    redirect UDPv4 DNS requests to the supplied port (53 by default)
  --dnsv6-addr  <value>    redirect UDPv6 DNS requests to the supplied IPv6 address (experimental)
  --dnsv6-port  <value>    redirect UDPv6 DNS requests to the supplied port (53 by default)
  --dns-verb               print verbose DNS redirection messages
@@ -192,17 +208,14 @@ do not count transformed packets. The diagnostic output contains counts only.
 
 UDP DNS redirection tracks single-question requests by the client, configured resolver, transaction ID and full DNS question. Each tracker has 4,096 slots with at most eight entries per bucket. Entries expire after 30 seconds. Malformed or untrackable queries and unmatched replies pass through unchanged.
 
-## How to check
-To check if your ISP's DPI could be circumvented, first make sure that your provider does not poison DNS answers by enabling "Secure DNS (DNS over HTTPS)" option in your browser.
+## Verify startup and connectivity
 
-* **Chrome**: Settings → [Privacy and security](chrome://settings/security) → Use secure DNS → With: NextDNS
-* **Firefox**: [Settings](about:preferences) → Network Settings → Enable DNS over HTTPS → Use provider: NextDNS
-
-Then run the `goodbyedpi.exe` executable without any options. If it works — congratulations! You can use it as-is or configure further, for example by using `--blacklist` option if the list of blocked websites is known and available for your country.
-
-If your provider intercepts DNS requests, you may want to use `--dns-addr` option to a public DNS resolver running on non-standard port (such as Yandex DNS `77.88.8.8:1253`) or configure DNS over HTTPS/TLS using third-party applications.
-
-Run `goodbyedpi.exe --check-config` with your options to review settings before starting the filter.
+Run `goodbyedpi.exe --check-config` with your intended options to validate the
+configuration. After startup, look for `Filters active. GoodbyeDPI is running.`
+in the portable console, or check driver readiness for a managed service with
+`goodbyedpi-control.exe --status`. Use [Check a connection](#check-a-connection)
+to compare DNS, TCP, TLS and HTTP results. Keep the URL and browser settings
+the same when comparing browser behavior before and after a change.
 
 # How does it work
 
@@ -222,25 +235,43 @@ Active DPI is more tricky to fool. Currently the software uses 7 methods to circ
 * Mixing case of Host header value
 * Sending fake HTTP/HTTPS packets with low Time-To-Live value, incorrect checksum or incorrect TCP Sequence/Acknowledgement numbers to fool DPI and prevent delivering them to the destination
 
-These methods should not break any website as they're fully compatible with TCP and HTTP standards, yet it's sufficient to prevent DPI data classification and to circumvent censorship. Additional space may break some websites, although it's acceptable by HTTP/1.1 specification (see 19.3 Tolerant Applications).
+Compatibility varies with the server and network. In particular, the HTTP/1.1
+request-line grammar uses a single space between elements. A server can reject
+the extra space added by `-a`. [RFC 9112, section 3](https://www.rfc-editor.org/rfc/rfc9112.html#section-3)
 
-The program loads WinDivert driver which uses Windows Filtering Platform to set filters and redirect packets to the userspace. It's running as long as console window is visible and terminates when you close the window.
+The program uses WinDivert to capture packets through Windows Filtering
+Platform. A portable instance runs in its console window. A service instance
+runs in the background and is controlled through Windows Service Control
+Manager or the tray.
 
 # How to build from source
 
-This project uses C17 and can be built with **GNU Make** and [**MinGW-w64 GCC**](https://mingw-w64.org). The only dependency is [WinDivert](https://github.com/basil00/Divert).
+The project uses C17, **GNU Make** and [MinGW-w64 GCC](https://mingw-w64.org).
+The engine loads [WinDivert](https://github.com/basil00/Divert) at runtime.
 
-To build x86 exe run:
+From the repository root, prepare the verified WinDivert dependency with
+`python3 tools/release.py prepare .windivert`. Run the build command for your
+target architecture.
 
-`make CPREFIX=i686-w64-mingw32- WINDIVERTHEADERS=/path/to/windivert/include`
+```sh
+# x64
+make -C src CPREFIX=x86_64-w64-mingw32- BIT64=1 WINDIVERTHEADERS="$PWD/.windivert/WinDivert-2.2.0-D/include"
 
-And for x86_64:
+# x86 (clean first if this checkout was used for an x64 build)
+make -C src CPREFIX=i686-w64-mingw32- WINDIVERTHEADERS="$PWD/.windivert/WinDivert-2.2.0-D/include"
+```
 
-`make CPREFIX=x86_64-w64-mingw32- BIT64=1 WINDIVERTHEADERS=/path/to/windivert/include`
+The default target builds both executables under `src/`. Run
+`make -C src clean` before switching architectures in either direction.
 
 # Package and test
 
-Run `python3 tools/release.py prepare .windivert` to fetch and validate the Windows driver distribution and its corresponding source. Build with the commands above using the extracted `.windivert/WinDivert-2.2.0-D` headers and libraries. From a committed checkout, run `python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist` to create the portable ZIP, SHA-256 file and build metadata. The `.build.json` file records the version, source commit, architecture and ZIP digest. Replace `x64` with `x86` for the 32-bit build. For a source archive, pass its full Git SHA with `--source-commit`.
+From the root of a committed checkout, run
+`python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist`
+after building both executables. The command creates the portable ZIP, its
+SHA-256 file and a `.build.json` recording the version, source commit,
+architecture and ZIP digest. Replace `x64` with `x86` for the 32-bit build.
+For a source archive, pass its full Git SHA with `--source-commit`.
 
 CI verifies the ZIP checksum, source commit and both executable file versions.
 Before publishing a candidate, use an elevated PowerShell in a disposable
@@ -256,7 +287,8 @@ and rollback. Use the previous managed release for the same architecture.
 
 ## Signed releases and build provenance
 
-The ordinary CI build produces development packages. For a signed distribution,
+The ordinary CI build produces unsigned packages. GitHub's release status and
+`Latest` label are set independently of package signing. To produce signed packages,
 run **Sign and verify a GoodbyeDPI release** from the tag matching
 `src/version.h` and supply the previous published tag.
 
@@ -290,7 +322,13 @@ signatures from that publisher.
 
 Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exercise the parsers and connection tracking without WinDivert.
 
-To run the Windows regression suite, build `test-exe` using the same Make variables, copy the matching `WinDivert.dll` beside `goodbyedpi-test.exe`, and run `python tests/smoke.py src/goodbyedpi-test.exe` on Windows. The test executable replaces the driver I/O and service dispatcher with in-process stubs. In a disposable Windows VM with an elevated PowerShell, run `tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged driver and two service start/stop cycles.
+To run the Windows regression suite, build `default test-exe` using the same
+Make variables and copy the matching `WinDivert.dll` beside the executables.
+Run `python tests/smoke.py src/goodbyedpi-test.exe --control src/goodbyedpi-control.exe`
+on Windows. The test engine replaces driver I/O and the service dispatcher with
+in-process stubs. In a disposable Windows VM with elevated PowerShell, run
+`tests/live-service.ps1 -Executable PATH_TO_EXTRACTED_EXE` to check the packaged
+driver and two service start/stop cycles.
 
 Build `packet-benchmark` with the same Make variables and place the matching
 `WinDivert.dll` beside `goodbyedpi-benchmark.exe`. Each workload replays about
@@ -307,7 +345,9 @@ working set. Build both revisions with the same benchmark harness and toolchain,
 then run `python tests/compare-packet-benchmark.py BASELINE_EXE CANDIDATE_EXE`.
 The comparison alternates the execution order, checks output fingerprints and
 reports medians. `--require-targets` also checks the DNS CPU and engine p95 targets.
-To reproduce this comparison against v0.11.0, copy the current
+To reproduce the original v0.11.0 comparison, use the
+[v0.12.0 benchmark instructions](https://github.com/0disoft/GoodbyeDPI/blob/e225dee751b659a37013042e8bc87199e4db2da0/README.md#package-and-test).
+That procedure copies the v0.12.0 versions of
 `src/Makefile`, `tests/packet-benchmark.c`, `tests/windows-stubs.c` and
 `tests/windows-stubs.h` over a disposable v0.11.0 checkout and build both test
 targets there. Keep the v0.11.0 engine and service code as the baseline.
@@ -333,12 +373,14 @@ time, connection and exchange p95, delivery counts, and driver call counts.
 `driver-tcp batch` exercises up to eight packets per driver call in the
 benchmark executable.
 
-To compare with v0.16.0, build `packet-benchmark` in both revisions with the
-same compiler and driver. Copy the candidate's `src/Makefile`,
-`tests/packet-benchmark.c` and `tests/driver-tcp-benchmark.c` into a disposable
-v0.16.0 checkout, keeping its engine and runtime sources. Run
+To reproduce the original v0.16.0 versus v0.17.0 comparison, build
+`packet-benchmark` in both revisions with the same compiler and driver.
+Copy the v0.17.0 versions of `src/Makefile`, `tests/packet-benchmark.c` and
+`tests/driver-tcp-benchmark.c` into a disposable v0.16.0 checkout, keeping its
+engine and runtime sources. Run the v0.17.0
 `tests/compare-driver-tcp.ps1 -Baseline BASELINE_EXE -Candidate CANDIDATE_EXE`
 in the VM to rotate the run order and print the medians and raw samples.
+[v0.17.0 benchmark instructions](https://github.com/0disoft/GoodbyeDPI/blob/9e060c792c55c35c40ec4633843237fd5a171195/README.md#package-and-test)
 These loopback results describe pass-through on the tested Windows host.
 
 # Windows service and tray
@@ -353,11 +395,14 @@ pending snapshot. The service joins the worker before storing the final
 counters and reporting its stopped state. If a registry write is already in
 progress at shutdown, it completes before the final counters are written.
 
-From an elevated Windows PowerShell 5.1 session in the verified, extracted
-directory, run `.\manage.ps1 -Action Install`. On an unsigned development build
-or when explicitly installing an older unsigned release with this manager, add
-`-AllowUnsigned`. The same switch applies to `PreviewUpdate` and `Update` on an
-unsigned installation. The manager rejects incomplete or invalid signatures.
+Open an elevated Windows PowerShell 5.1 session in the verified, extracted
+directory. Run `.\manage.ps1 -Action Install` for a signed package, or
+`.\manage.ps1 -Action Install -AllowUnsigned` for a verified unsigned package.
+The controller equivalents are `goodbyedpi-control.exe --setup-install` and
+`goodbyedpi-control.exe --setup-install --allow-unsigned`. The manager also
+requires `-AllowUnsigned` for `PreviewUpdate` and `Update` when an unsigned
+installation receives an unsigned package. It rejects incomplete or invalid
+signatures.
 
 Signed installations require updates from the same publisher by default. To
 pin the publisher on a fresh install, or to authorize a publisher certificate
@@ -374,7 +419,7 @@ Reading status needs ordinary service query access. Start and Stop use Windows
 service permissions and prompt for elevation if required.
 
 For scripts, run `goodbyedpi-control.exe --status --json`. The versioned
-response reports the Windows service state and query error. A v1.0 managed
+response reports the Windows service state and query error. A v1.x managed
 installation returns schema 2. `configured_deployment` identifies the installed
 build, policy and generation. `engine.policy_generation` identifies the generation
 acknowledged by the running engine. Its counters, TLS observation and effective
@@ -418,7 +463,7 @@ behavior may differ. A timeout or reset cannot prove that a site is censored.
 
 The tray keeps the first completed result for a URL as an in-memory baseline.
 Close the check, apply a policy, and reopen the check to compare that URL.
-**Set as baseline** replaces the stored result. On a v1.0 managed installation,
+**Set as baseline** replaces the stored result. On a v1.x managed installation,
 the JSON records configured and applied generations before and after the test.
 A portable process may be active even when
 no managed service is present. The JSON output includes the before and after
@@ -430,7 +475,7 @@ connection stages, and the managed engine's version, TLS counters and effective
 settings when available. The report omits the URL, addresses, paths and profile
 names. Settings appear only when a ready managed process supplies a matching
 record. Older engine versions and portable runs can leave those fields empty.
-On a v1.0 managed installation it reports schema 2, the active generation and
+On a v1.x managed installation it reports schema 2, the active generation and
 the policy rule count. The command makes the same WinHTTP request as `--probe`. It writes the report
 even when the request fails and returns the same exit codes.
 
@@ -469,17 +514,18 @@ and `http-host-case` applies only the existing Host header name casing option.
 without an identifiable hostname. Capture filters, passive blocking, QUIC,
 DNS redirection and early TCP processing use the service-wide settings.
 
-- Use `.\manage.ps1 -Action PreviewUpdate -Json` from the extracted 1.0 release
-  to review a 0.x migration. The manager copies the active legacy INI and its
-  lists into a protected policy revision with `imported-profile` referencing the
-  selected profile. The original revision remains usable for rollback. Existing
+- Use `.\manage.ps1 -Action PreviewUpdate -Json` from the extracted v1.x release
+  to review a 0.x migration. Add `-AllowUnsigned` if both the installed build
+  and the update package are unsigned. The manager copies the active legacy INI
+  and its lists into a protected policy revision with `imported-profile`
+  referencing the selected profile. The original revision remains usable for rollback. Existing
   v1.x installations keep their current policy on binary updates unless an
   explicit settings directory is supplied.
 - Use `.\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json`
   to review a policy-only change, then repeat the arguments with
   `-Action ActivatePolicy -ExpectedReview TOKEN -ExpectedGeneration GENERATION`
   using the preview's `ReviewToken` and `ActiveGeneration`. The binary revision
-  and service command line stay in place. In v1.1, a running service can apply
+  and service command line stay in place. Since v1.1, a running service can apply
   native policies live when the preset, TLS observation and capture filters stay
   the same. Check `LiveActivation` and `RestartRequired` in the preview. Other
   policy changes restart a running service. A stopped service stays stopped.
@@ -498,7 +544,9 @@ DNS redirection and early TCP processing use the service-wide settings.
 - If v1.3 declines a live activation, the manager reports the reason before
   restoring the previous policy. `--status --json` includes a
   `policy_activation` object with the generation and result when the current
-  service has reported an outcome for the configured request.
+  service has reported an outcome for the configured request. The result is
+  `applied`, `policy_load_failed`, `restart_required`, `policy_slots_full`, or
+  `out_of_memory`.
 - Starting with v1.2, native policy revisions share immutable domain lists
   with identical normalized contents. A tracked connection can reuse one
   decision for the same HTTP Host or TLS SNI and protocol. The service still
@@ -548,7 +596,6 @@ Use `sc.exe stop GoodbyeDPI` to stop the filter. After the status reads `STOPPED
 
 # Known issues
 
-* Horribly outdated Windows 7 installations are not able to load WinDivert driver due to missing support for SHA256 digital signatures. Install KB3033929 [x86](https://www.microsoft.com/en-us/download/details.aspx?id=46078)/[x64](https://www.microsoft.com/en-us/download/details.aspx?id=46148), or better, update the whole system using Windows Update.
 * Intel/Qualcomm Killer network cards: `Advanced Stream Detect` in Killer Control Center is incompatible with GoodbyeDPI, [disable it](https://github.com/ValdikSS/GoodbyeDPI/issues/541#issuecomment-2296038239).
 * QUIK trading software [may interfere with GoodbyeDPI](https://github.com/ValdikSS/GoodbyeDPI/issues/677#issuecomment-2390595606). First start QUIK, then GoodbyeDPI.
 * ~~Some SSL/TLS stacks unable to process fragmented ClientHello packets, and HTTPS websites won't open. Bug: [#4](https://github.com/ValdikSS/GoodbyeDPI/issues/4), [#64](https://github.com/ValdikSS/GoodbyeDPI/issues/64).~~ Fragmentation issues are fixed in v0.1.7.
