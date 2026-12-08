@@ -62,6 +62,36 @@ def main():
     run(["--check-config", "--auto-ttl", "1-4-11"], output=["auto: 1-4-11"])
     run(["--check-config", "--auto-ttl=5"], output=["auto: 5-5-10"])
 
+    preview_command = "--preview-config-json"
+    preview = json.loads(run([preview_command], scenario="service-diagnostics"))
+    assert preview["schema_version"] == 1 and preview["version"] == version[1], preview
+    assert preview["profile"] is None and preview["default_preset"] == "-9" and not preview["inputs"], preview
+    assert preview["settings"]["quic_block"] and preview["filters"]["quic"], preview
+    assert preview["settings"]["fragmentation"]["https_bytes"] == 2, preview
+    assert preview["settings"]["dns_ipv4"] is None and preview["filters"]["passive"] is None, preview
+    assert "quic_block" in preview["independent_of_domain_policy"], preview
+
+    preview = json.loads(run(
+        [preview_command, "--dns-addr", "192.0.2.53", "--dns-port=5353",
+         "--dnsv6-addr", "2001:db8::53", "--fake-resend", "0", "--debug-exit"],
+        errors=["WARNING: fake-resend is 0"],
+    ))
+    assert preview["settings"]["dns_ipv4"] == {"address": "192.0.2.53", "port": 5353}, preview
+    assert preview["settings"]["dns_ipv6"] == {"address": "2001:db8::53", "port": 53}, preview
+    assert preview["settings"]["exit_after_filter_check"] and preview["settings"]["fake_requests"]["resend"] == 0
+    assert preview["inputs"] == [
+        {"option": option, "source": "cli"} for option in
+        ("--dns-addr", "--dns-port", "--dnsv6-addr", "--fake-resend", "--debug-exit")
+    ], preview
+    assert "udp.DstPort == 5353" in preview["filters"]["packet"], preview
+    preview = json.loads(run([preview_command, "-rq", "--keep-quic", "-f", "2", "-k", "3"],
+                             errors=["HTTP fragment size is already set to 2"]))
+    assert preview["inputs"] == [{"option": option, "source": "cli"} for option in
+                                 ("-r", "-q", "--keep-quic", "-f", "-k")], preview
+    assert preview["settings"]["fragmentation"]["persistent_http_bytes"] == 2, preview
+    assert run([preview_command, "--port=0"], expected=2, errors=["Port must"]) == ""
+    assert run([preview_command, "--help"], expected=1, errors=["Choose one inspection command"]) == ""
+
     with tempfile.TemporaryDirectory() as temporary:
         separated = Path(temporary) / executable.name
         shutil.copyfile(executable, separated)
@@ -104,6 +134,24 @@ def main():
         assert run(["--list-profiles", "--managed", "--config", str(profile)]).splitlines() == ["default", "http", "empty"]
         run(["--check-config", "--managed", "--config", str(profile)],
             output=["Profile: default", "Domains included: 1; excluded: 1"])
+        preview = json.loads(run([preview_command, "--config", str(profile), "--keep-quic", "--allow-no-sni"]))
+        assert preview["profile"] == "default" and preview["default_preset"] is None, preview
+        assert preview["inputs"] == [
+            {"option": "-9", "source": "profile", "line": 3},
+            {"option": "--include-domains", "source": "profile", "line": 4},
+            {"option": "--exclude-domains", "source": "profile", "line": 5},
+            {"option": "--keep-quic", "source": "cli"},
+            {"option": "--allow-no-sni", "source": "cli"},
+        ], preview
+        assert preview["domain_policy"]["include_count"] == preview["domain_policy"]["exclude_count"] == 1
+        assert not preview["domain_policy"]["allow_missing_sni"], preview
+        assert not preview["settings"]["quic_block"] and preview["filters"]["quic"] is None, preview
+        run(["--preview-config", "--config", str(profile), "--keep-quic"],
+            output=["Profile: default", "Block QUIC/HTTP3: 0", "-9 (profile line 3)",
+                    "--keep-quic (command line)", "QUIC and legacy TCP window tuning use independent scopes"])
+        preview = json.loads(run([preview_command, "--managed", "--config", str(profile), "--profile", "empty"]))
+        assert preview["profile"] == "empty" and preview["default_preset"] is None and not preview["inputs"], preview
+        assert run([preview_command, "--list-profiles", "--config", str(profile)], expected=11) == ""
         run(["--check-config", "--managed", "--config", str(profile), "--include-domains", str(exclusion)],
             expected=11, errors=["Use --managed"])
         run(["--config", str(profile), "--profile", "http"], scenario="scoped-http", expected=13,
@@ -240,7 +288,26 @@ def main():
         assert status["schema_version"] == 1 and status["query_error"] == probe.returncode, status
         if probe.returncode == 1060:
             assert status["service_state"] == "not_installed" and status["engine"] is None, status
-        print(f"Controller startup and status JSON passed for {control.name}.")
+        with tempfile.TemporaryDirectory() as temporary:
+            isolated = Path(temporary) / control.name
+            shutil.copyfile(control, isolated)
+            probe = subprocess.run([str(isolated), "--diagnose", "--json"], cwd=control.parent,
+                                   capture_output=True, text=True, timeout=15, check=True)
+            diagnostics = json.loads(probe.stdout)
+            assert diagnostics["schema_version"] == 1 and diagnostics["version"] == version[1], diagnostics
+            assert diagnostics["bundle"]["engine"]["state"] == "missing", diagnostics
+            assert diagnostics["bundle"]["windivert_dll"]["state"] == "missing", diagnostics
+            if diagnostics["bundle"]["native_driver_file"]:
+                assert diagnostics["bundle"]["native_driver"]["state"] == "missing", diagnostics
+            assert diagnostics["bfe"]["state"] in ("running", "stopped", "starting", "stopping",
+                                                  "paused", "transitioning", "unknown", "not_installed")
+            if status["service_state"] == "not_installed":
+                assert diagnostics["managed_service"]["service_state"] == "not_installed", diagnostics
+                assert diagnostics["filter_readiness"] == "unconfirmed", diagnostics
+            probe = subprocess.run([str(isolated), "--diagnose"], cwd=control.parent,
+                                   capture_output=True, text=True, timeout=15, check=True)
+            assert "WinDivert.dll: missing" in probe.stdout and "Base Filtering Engine:" in probe.stdout
+        print(f"Controller startup, status JSON and local diagnostics passed for {control.name}.")
 
 
 if __name__ == "__main__":

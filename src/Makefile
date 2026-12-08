@@ -50,8 +50,8 @@ CORE_TEST_SOURCES = ../tests/core.c protocol.c dnsredir.c ttltrack.c tracker.c
 core-test: goodbyedpi-core-test
 	./goodbyedpi-core-test
 
-CONTROL_OBJECTS = control.o managed-profiles.o status-record.o control-rc.o
-OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c managed-profiles.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
+CONTROL_OBJECTS = control.o diagnostics.o json.o managed-profiles.o status-record.o control-rc.o
+OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c diagnostics.c managed-profiles.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
 TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o service.o status.o,$(OBJECTS)) \
                goodbyedpi-test.o service-test.o status-test.o windows-stubs.o

@@ -13,6 +13,7 @@
 enum config_command {
     CONFIG_RUN,
     CONFIG_CHECK,
+    CONFIG_PREVIEW,
     CONFIG_HELP,
     CONFIG_VERSION,
     CONFIG_LIST_PROFILES
@@ -33,6 +34,12 @@ enum error_code {
     ERROR_DRIVER_OPEN,
     ERROR_DRIVER_RECV,
     ERROR_SERVICE
+};
+
+struct config_input {
+    const char *long_name;
+    int option;
+    size_t line;
 };
 
 struct app_config {
@@ -72,15 +79,20 @@ struct app_config {
     uint16_t dnsv4_port;
     uint16_t dnsv6_port;
     bool debug_exit;
+    bool preview_json;
     struct capture_filters filters;
     struct fake_payloads fakes;
     enum config_command command;
     struct domain_policy domains;
     char profile[PROFILE_NAME_MAX + 1];
+    struct config_input *inputs;
+    size_t input_count;
+    size_t input_capacity;
 };
 
 int config_load(struct app_config *config, int argc, char *argv[]);
 void config_print(const struct app_config *config);
+void config_print_preview(const struct app_config *config);
 void config_print_help(void);
 void config_release(struct app_config *config);
 

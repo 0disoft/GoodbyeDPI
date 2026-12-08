@@ -70,6 +70,10 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     }
     if (config.command == CONFIG_LIST_PROFILES)
         goto finished;
+    if (config.command == CONFIG_PREVIEW) {
+        config_print_preview(&config);
+        goto finished;
+    }
 
     printf("GoodbyeDPI " GOODBYEDPI_VERSION "\n");
     config_print(&config);
@@ -141,7 +145,9 @@ static int run_application(int argc, char *argv[]) {
     }
 
     // A staged update must validate while the installed service is still running.
-    if (argc > 1 && (!strcmp(argv[1], "--check-config") || !strcmp(argv[1], "--list-profiles") || !strcmp(argv[1], "--version") ||
+    if (argc > 1 && (!strcmp(argv[1], "--check-config") || !strcmp(argv[1], CONFIG_PREVIEW_OPTION) ||
+                     !strcmp(argv[1], CONFIG_PREVIEW_JSON_OPTION) ||
+                     !strcmp(argv[1], "--list-profiles") || !strcmp(argv[1], "--version") ||
                      !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")))
         return app_run(argc, argv, &console_runtime, NULL, NULL);
 

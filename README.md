@@ -21,6 +21,17 @@ The fork uses the existing default preset and leaves DNS settings alone unless y
 
 Use `goodbyedpi.exe --version` to identify the build. Add `--check-config` before the options you intend to run. It reports the effective settings and filter and returns a nonzero exit code for invalid input. The check uses the bundled WinDivert DLL to validate the filter without opening the driver or flushing DNS. Windows may still request elevation because the executable also hosts the engine.
 
+Put `--preview-config` first for a readable report or use
+`--preview-config-json` for automation, then add the options you want to
+inspect. The versioned JSON includes the selected profile, the implicit
+preset when used, effective settings, filter expressions and the options in
+evaluation order. Profile inputs include their line numbers. The input list
+records option names without raw values or file paths, so it also shows when a
+CLI option follows a profile option. For example, `--keep-quic` after profile
+`-9` turns off QUIC blocking. The output lists which features have independent
+scopes. Warnings and errors go to stderr, and stdout contains one JSON document
+on success. The preview uses the same validation as `--check-config`.
+
 ## Supported arguments
 To get relevant information about your version of the program, use the -h (--help) argument at startup.
 ```
@@ -237,6 +248,17 @@ stage, and packet counters. `diagnostics_scope` distinguishes the current run
 from the final snapshot of the last run. When reading a legacy engine,
 `diagnostics_source` is `v1` and `legacy_text` carries its original snapshot.
 `--status` continues to print the human-readable view.
+
+Run `goodbyedpi-control.exe --diagnose` or `--diagnose --json` for a local
+environment report. It checks the current elevation token, native architecture,
+files beside the controller, Base Filtering Engine, WinDivert service and
+managed GoodbyeDPI service. File checks report presence; the package checksum
+and signature verification remain separate. The controller reports filter
+readiness only when a structured ready record matches the current managed
+process, including its creation time. A running WinDivert service can be shared
+by multiple tools, and a portable engine has no managed status record. Both
+cases can show unconfirmed readiness. The command runs without elevation and
+does not start a service, open filters, send traffic or change settings.
 
 To install with your own profiles, add `-SettingsDirectory PATH -Profile NAME`.
 The settings directory contains `profiles.ini` and its relative `.txt` domain

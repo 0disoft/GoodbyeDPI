@@ -3,8 +3,11 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include "diagnostics.h"
+#include "json.h"
 #include "managed-profiles.h"
 #include "status.h"
+#include "version.h"
 
 enum {
     TRAY_EVENT = WM_APP + 1,
@@ -28,6 +31,12 @@ static const char *service_state(DWORD state) {
         case SERVICE_PAUSED: return "paused";
         default: return "transitioning";
     }
+}
+
+static const char *queried_state(DWORD error, DWORD state) {
+    if (error == ERROR_SERVICE_DOES_NOT_EXIST)
+        return "not_installed";
+    return error ? "unknown" : service_state(state);
 }
 
 struct control_status {
@@ -55,16 +64,7 @@ static bool legacy_matches_service(const char *text, const SERVICE_STATUS_PROCES
 
 static void read_status(struct control_status *view) {
     *view = (struct control_status){0};
-    SC_HANDLE manager = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
-    SC_HANDLE service = manager ? OpenServiceA(manager, GOODBYEDPI_SERVICE_NAME, SERVICE_QUERY_STATUS) : NULL;
-    DWORD needed;
-    if (!service || !QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE *)&view->service,
-                                          sizeof(view->service), &needed))
-        view->error = GetLastError();
-    if (service)
-        CloseServiceHandle(service);
-    if (manager)
-        CloseServiceHandle(manager);
+    view->error = query_service_status(GOODBYEDPI_SERVICE_NAME, &view->service);
     if (view->error)
         return;
 
@@ -104,25 +104,9 @@ static void format_status(const struct control_status *view, char *text, size_t 
              scope, view->has_legacy ? view->legacy : "No engine diagnostics for this service state.\r\n");
 }
 
-static void print_json_string(const char *text) {
-    putchar('"');
-    for (const unsigned char *cursor = (const unsigned char *)text; *cursor; ++cursor) {
-        if (*cursor == '"' || *cursor == '\\') {
-            putchar('\\');
-            putchar(*cursor);
-        } else if (*cursor < 32 || *cursor >= 127) {
-            printf("\\u%04x", (unsigned int)*cursor);
-        } else {
-            putchar(*cursor);
-        }
-    }
-    putchar('"');
-}
-
-static void print_status_json(const struct control_status *view) {
+static void write_status_json(const struct control_status *view) {
     const SERVICE_STATUS_PROCESS *service = &view->service;
-    const char *state = view->error == ERROR_SERVICE_DOES_NOT_EXIST ? "not_installed"
-        : view->error ? "unknown" : service_state(service->dwCurrentState);
+    const char *state = queried_state(view->error, service->dwCurrentState);
     printf("{\"schema_version\":1,\"service_state\":\"%s\",\"query_error\":%lu,"
            "\"service_pid\":%lu,\"service_windows_exit_code\":%lu,\"service_application_exit_code\":%lu,"
            "\"diagnostics_scope\":\"%s\",\"diagnostics_source\":\"%s\",\"engine\":",
@@ -135,9 +119,9 @@ static void print_status_json(const struct control_status *view) {
         printf("{\"run_id\":\"%lu-%016llx\",\"pid\":%lu,\"phase\":\"%s\",\"version\":",
                (unsigned long)record->pid, (unsigned long long)record->started_at,
                (unsigned long)record->pid, status_phase_name(record->phase));
-        print_json_string(record->app_version);
+        json_write_string(record->app_version);
         fputs(",\"profile\":", stdout);
-        print_json_string(record->profile);
+        json_write_string(record->profile);
         printf(",\"exit_code\":%lu,\"last_windows_error\":%lu,\"last_error_stage\":\"%s\","
                "\"packets_received\":%llu,\"packets_sent\":%llu,\"packets_consumed\":%llu,\"send_failures\":%llu}",
                (unsigned long)record->result, (unsigned long)record->last_error,
@@ -148,11 +132,72 @@ static void print_status_json(const struct control_status *view) {
         fputs("null", stdout);
     }
     fputs(",\"legacy_text\":", stdout);
-    if (view->has_legacy && !view->has_record)
-        print_json_string(view->legacy);
-    else
-        fputs("null", stdout);
-    puts("}");
+    json_write_string(view->has_legacy && !view->has_record ? view->legacy : NULL);
+    putchar('}');
+}
+
+static bool current_engine_ready(const struct control_status *view) {
+    if (!view->has_record || view->service.dwCurrentState != SERVICE_RUNNING ||
+        view->record.phase != STATUS_READY || view->record.pid != view->service.dwProcessId)
+        return false;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, view->record.pid);
+    if (!process)
+        return false;
+    FILETIME created, exited, kernel, user;
+    BOOL read = GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    return read && view->record.started_at == (((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime);
+}
+
+static void write_file_check(const struct file_check *file) {
+    printf("{\"state\":\"%s\",\"windows_error\":%lu}", file->state, (unsigned long)file->error);
+}
+
+static void write_service_check(const struct service_check *service) {
+    printf("{\"state\":\"%s\",\"windows_error\":%lu}",
+           queried_state(service->error, service->status.dwCurrentState), (unsigned long)service->error);
+}
+
+static void print_diagnostics(bool json) {
+    struct control_status view;
+    struct local_diagnostics report;
+    read_status(&view);
+    read_local_diagnostics(&report);
+    bool ready = current_engine_ready(&view);
+    if (json) {
+        printf("{\"schema_version\":1,\"version\":\"%s\",\"native_architecture\":\"%s\","
+               "\"elevated\":%s,\"elevation_error\":%lu,\"bundle\":{\"engine\":",
+               GOODBYEDPI_VERSION, report.architecture, report.elevation_error ? "null" : json_bool(report.elevated),
+               (unsigned long)report.elevation_error);
+        write_file_check(&report.engine);
+        fputs(",\"windivert_dll\":", stdout);
+        write_file_check(&report.dll);
+        fputs(",\"native_driver_file\":", stdout);
+        json_write_string(report.driver_name);
+        fputs(",\"native_driver\":", stdout);
+        write_file_check(&report.driver);
+        fputs("},\"bfe\":", stdout);
+        write_service_check(&report.bfe);
+        fputs(",\"windivert_service\":", stdout);
+        write_service_check(&report.windivert);
+        printf(",\"filter_readiness\":\"%s\",\"managed_service\":",
+               ready ? "managed_engine_reported_ready" : "unconfirmed");
+        write_status_json(&view);
+        puts("}");
+        return;
+    }
+    printf("GoodbyeDPI %s local diagnostics\nNative architecture: %s\nElevated: %s\n"
+           "Beside the controller:\n  goodbyedpi.exe: %s\n  WinDivert.dll: %s\n  %s: %s\n"
+           "Base Filtering Engine: %s (Windows error %lu)\n"
+           "WinDivert service: %s (Windows error %lu)\nFilter readiness: %s\n\n",
+           GOODBYEDPI_VERSION, report.architecture, report.elevation_error ? "unknown" : report.elevated ? "yes" : "no",
+           report.engine.state, report.dll.state, report.driver_name ? report.driver_name : "Native driver",
+           report.driver.state, queried_state(report.bfe.error, report.bfe.status.dwCurrentState),
+           (unsigned long)report.bfe.error, queried_state(report.windivert.error, report.windivert.status.dwCurrentState),
+           (unsigned long)report.windivert.error, ready ? "current managed engine reports ready" : "unconfirmed");
+    char status[960];
+    format_status(&view, status, sizeof(status));
+    fputs(status, stdout);
 }
 
 static DWORD control_service(bool start) {
@@ -385,11 +430,16 @@ static int profile_command(const char *target) {
 int main(int argc, char **argv) {
     SetDllDirectoryA("");
     bool json = argc == 3 && !strcmp(argv[2], "--json");
+    if ((argc == 2 || json) && !strcmp(argv[1], "--diagnose")) {
+        print_diagnostics(json);
+        return 0;
+    }
     if ((argc == 2 || json) && !strcmp(argv[1], "--status")) {
         struct control_status view;
         read_status(&view);
         if (json) {
-            print_status_json(&view);
+            write_status_json(&view);
+            putchar('\n');
         } else {
             char text[960];
             format_status(&view, text, sizeof(text));

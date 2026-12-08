@@ -44,6 +44,7 @@ static bool reserved_option(const char *argument) {
     if (!strncmp(argument, "--", 2)) {
         static const char *const reserved[] = {
             "--config", "--profile", "--help", "--version", "--check-config", "--debug-exit",
+            CONFIG_PREVIEW_OPTION, CONFIG_PREVIEW_JSON_OPTION,
             "--blacklist", "--include-domains", "--exclude-domains"
         };
         size_t size = strcspn(argument, "=");
@@ -214,7 +215,7 @@ static bool read_profile(struct profile_arguments *options) {
     return found;
 }
 
-bool profile_arguments_prepare(struct profile_arguments *options, int argc, char *argv[]) {
+bool profile_arguments_prepare(struct profile_arguments *options, int argc, char *argv[], bool preview) {
     *options = (struct profile_arguments){0};
     options->argv = calloc((size_t)argc + PROFILE_MAX_ARGS + 1, sizeof(*options->argv));
     if (!options->argv)
@@ -223,7 +224,7 @@ bool profile_arguments_prepare(struct profile_arguments *options, int argc, char
     options->argc = 1;
     const char *name = NULL;
     bool positional = false;
-    for (int i = 1; i < argc; ++i) {
+    for (int i = preview ? 2 : 1; i < argc; ++i) {
         const char *argument = argv[i];
         if (!strcmp(argument, "--"))
             positional = true;
@@ -252,13 +253,14 @@ bool profile_arguments_prepare(struct profile_arguments *options, int argc, char
         *target = value;
     }
 
-    if (options->list && (!options->filename || name || options->argc != 1)) {
+    if (options->list && (preview || !options->filename || name || options->argc != 1)) {
         fputs("Use --list-profiles with --config FILE and optionally --managed.\n", stderr);
         return false;
     }
-    if (options->managed && (!options->filename || (!options->list &&
-        (options->argc != 2 || strcmp(options->argv[1], "--check-config"))))) {
-        fputs("Use --managed with --config FILE and either --check-config or --list-profiles.\n", stderr);
+    bool managed_check = preview ? options->argc == 1
+        : options->argc == 2 && !strcmp(options->argv[1], "--check-config");
+    if (options->managed && (!options->filename || (!options->list && !managed_check))) {
+        fputs("Use --managed with --config FILE and a config check, config preview or --list-profiles.\n", stderr);
         return false;
     }
     if (!options->filename) {

@@ -63,12 +63,16 @@ function Test-StandardUser([string] $ExpectedProfile) {
         if ($LASTEXITCODE) { throw 'Could not prepare the standard-user test directory.' }
         $test = Join-Path $standard 'read.ps1'
         @'
-param([string] $Control,[string] $Config,[string] $Catalog,[string] $Output)
+param([string] $Control,[string] $Config,[string] $Catalog,[string] $Output,[switch] $Diagnose)
 $ErrorActionPreference = 'Stop'
 $read = Start-Process -FilePath $Control -ArgumentList '--status --json' -RedirectStandardOutput "$Output\status.json" -PassThru -Wait
 if ($read.ExitCode -ne 0) { exit 20 }
 $profiles = Start-Process -FilePath $Control -ArgumentList '--list-profiles' -RedirectStandardOutput "$Output\profiles.txt" -PassThru -Wait
 if ($profiles.ExitCode -ne 0) { exit 23 }
+if ($Diagnose) {
+    $diagnosis = Start-Process -FilePath $Control -ArgumentList '--diagnose --json' -RedirectStandardOutput "$Output\diagnosis.json" -PassThru -Wait
+    if ($diagnosis.ExitCode -ne 0) { exit 25 }
+}
 $stop = Start-Process -FilePath $Control -ArgumentList '--stop' -RedirectStandardError "$Output\stop.txt" -PassThru -Wait
 if ($stop.ExitCode -ne 5) { exit 21 }
 try { $handle = [IO.File]::Open($Config, 'Open', 'Write'); $handle.Dispose(); exit 22 }
@@ -83,6 +87,8 @@ exit 0
         $launch = New-Object Diagnostics.ProcessStartInfo
         $launch.FileName = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
         $launch.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Control "{1}" -Config "{2}" -Catalog "{3}" -Output "{4}"' -f $test,$app,$config,$catalog,$standard
+        $diagnose = [version]$ExpectedFileVersion -ge [version]'0.10.0.0'
+        if ($diagnose) { $launch.Arguments += ' -Diagnose' }
         $launch.WorkingDirectory = $standard
         $launch.UseShellExecute = $false
         $launch.CreateNoWindow = $true
@@ -105,6 +111,14 @@ exit 0
         }
         if ((Get-Content -LiteralPath (Join-Path $standard 'profiles.txt') -Raw).Trim() -cne "* $ExpectedProfile") {
             throw 'The standard user could not list the active profile.'
+        }
+        if ($diagnose) {
+            $report = Get-Content -LiteralPath (Join-Path $standard 'diagnosis.json') -Raw | ConvertFrom-Json
+            if ($report.elevation_error -ne 0 -or $report.elevated -ne $false -or
+                $report.managed_service.engine.profile -ne $ExpectedProfile) {
+                throw 'A standard user could not collect local diagnostics without elevation.'
+            }
+            Write-Output 'Standard user could collect local diagnostics without elevation.'
         }
         Write-Output 'Standard user could read status and profiles. Service stop and profile writes were denied.'
     } finally {
@@ -206,6 +220,19 @@ try {
         $live.engine.run_id -notmatch '^\d+-[0-9a-f]{16}$' -or $null -eq $live.engine.packets_received) {
         throw 'The controller did not return structured diagnostics for the active service.'
     }
+    if ([version]$ExpectedFileVersion -ge [version]'0.10.0.0') {
+        $diagnosis = Invoke-Control '--diagnose --json' | ConvertFrom-Json
+        if (!$diagnosis.elevated -or $diagnosis.bfe.state -ne 'running' -or
+            $diagnosis.windivert_service.state -ne 'running' -or
+            $diagnosis.filter_readiness -ne 'managed_engine_reported_ready' -or
+            $diagnosis.managed_service.engine.run_id -ne $live.engine.run_id -or
+            $diagnosis.bundle.engine.state -ne 'present' -or
+            $diagnosis.bundle.windivert_dll.state -ne 'present' -or
+            $diagnosis.bundle.native_driver.state -ne 'present') {
+            throw 'Local diagnosis did not identify the active installed engine and its bundle.'
+        }
+        Write-Output 'Local diagnosis recognized the running engine and WinDivert service.'
+    }
     if ((Get-Content (Get-InstalledFile 'settings\hosts.txt') -Raw).Trim() -ne 'after.example.test') {
         throw 'The updated settings were not loaded.'
     }
@@ -262,6 +289,14 @@ try {
     if ($last.diagnostics_scope -ne 'last_run' -or $last.diagnostics_source -ne 'v2' -or
         $last.engine.run_id -ne $live.engine.run_id -or $last.engine.phase -ne 'stopped') {
         throw 'The final snapshot does not identify the previous running instance.'
+    }
+    if ([version]$ExpectedFileVersion -ge [version]'0.10.0.0') {
+        $diagnosis = Invoke-Control '--diagnose --json' | ConvertFrom-Json
+        if ($diagnosis.filter_readiness -ne 'unconfirmed' -or
+            $diagnosis.managed_service.diagnostics_scope -ne 'last_run' -or
+            $diagnosis.managed_service.engine.run_id -ne $last.engine.run_id) {
+            throw 'Local diagnosis did not distinguish the stopped service from its last run.'
+        }
     }
     & $manager SwitchProfile -Profile alternate
     if ((Read-Service).State -ne 'Stopped' -or (Invoke-Control '--list-profiles') -notmatch '(?m)^\* alternate\r?$') {

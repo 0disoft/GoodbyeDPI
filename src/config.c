@@ -150,6 +150,25 @@ static int invalid_setting(struct config_diagnostic *diagnostic, int code, const
     return code;
 }
 
+static bool record_input(struct app_config *config, int option, int long_index, size_t line) {
+    if (option == '?')
+        return true;
+    if (config->input_count == config->input_capacity) {
+        size_t max = SIZE_MAX / sizeof(*config->inputs);
+        if (config->input_capacity > max / 2)
+            return false;
+        size_t capacity = config->input_capacity ? config->input_capacity * 2 : 16;
+        struct config_input *inputs = realloc(config->inputs, capacity * sizeof(*inputs));
+        if (!inputs)
+            return false;
+        config->inputs = inputs;
+        config->input_capacity = capacity;
+    }
+    const char *name = long_index >= 0 ? long_options[long_index].name : NULL;
+    config->inputs[config->input_count++] = (struct config_input){name, option, line};
+    return true;
+}
+
 static int parse_options(struct app_config *config, struct profile_arguments *options,
                          struct preparation_step *steps, size_t *step_count,
                          struct config_diagnostic *diagnostic) {
@@ -159,9 +178,23 @@ static int parse_options(struct app_config *config, struct profile_arguments *op
     opterr = 0;
     for (;;) {
         int previous = optind;
-        int opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:nh", long_options, NULL);
+        int long_index = -1;
+        int opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:nh", long_options, &long_index);
         if (opt == -1)
             break;
+        /* getopt leaves optind on the current token while reading grouped short flags. */
+        const char *token = argv[optind == previous ? optind : optind - 1];
+        const char *option_token = optarg && optarg == token && optind > 2 ? argv[optind - 2] : token;
+        size_t line = profile_argument_line(options, token);
+        if (!line && option_token != token)
+            line = profile_argument_line(options, option_token);
+        diagnostic->line = line;
+        if (config->command == CONFIG_PREVIEW) {
+            if (opt == 'C' || opt == 'h' || opt == 'V')
+                return invalid_setting(diagnostic, ERROR_DEFAULT, "Choose one inspection command.");
+            if (!record_input(config, opt, long_index, profile_argument_line(options, option_token)))
+                return invalid_setting(diagnostic, ERROR_CONFIG, "Cannot record configuration input.");
+        }
         if (opt >= '1' && opt <= '9') {
             apply_preset(config, opt);
             has_setting = true;
@@ -176,12 +209,6 @@ static int parse_options(struct app_config *config, struct profile_arguments *op
             return 0;
         }
         has_setting = true;
-        /* getopt leaves optind on the current token while reading grouped short flags. */
-        const char *token = argv[optind == previous ? optind : optind - 1];
-        size_t line = profile_argument_line(options, token);
-        if (!line && optarg && optarg == token && optind > 2)
-            line = profile_argument_line(options, argv[optind - 2]);
-        diagnostic->line = line;
         switch (opt) {
             case 'p':
                 config->do_passivedpi = 1;
@@ -402,6 +429,7 @@ static void print_profile_location(const struct profile_arguments *options, size
 }
 
 static int prepare_step(struct app_config *config, const struct preparation_step *step) {
+    FILE *warnings = config->command == CONFIG_PREVIEW ? stderr : stdout;
     switch (step->kind) {
         case ADD_TCP_PORT:
         case ADD_UDP_PORT:
@@ -433,11 +461,12 @@ static int prepare_step(struct app_config *config, const struct preparation_step
             fputs("Could not generate the requested payloads.\n", stderr);
             return ERROR_CONFIG;
         case WARN_HTTP_SIZE:
-            printf("WARNING: HTTP fragment size is already set to %u, not changing.\n", (unsigned int)step->number);
+            fprintf(warnings, "WARNING: HTTP fragment size is already set to %u, not changing.\n",
+                    (unsigned int)step->number);
             return 0;
         case WARN_FAKE_RESEND:
-            puts(step->number ? "WARNING: fake-resend is greater than 100."
-                              : "WARNING: fake-resend is 0, fake packet mode is disabled.");
+            fputs(step->number ? "WARNING: fake-resend is greater than 100.\n"
+                               : "WARNING: fake-resend is 0, fake packet mode is disabled.\n", warnings);
             return 0;
     }
     return ERROR_CONFIG;
@@ -476,13 +505,16 @@ static int prepare_options(struct app_config *config, struct profile_arguments *
 }
 
 int config_load(struct app_config *config, int argc, char *argv[]) {
+    bool preview_json = argc > 1 && !strcmp(argv[1], CONFIG_PREVIEW_JSON_OPTION);
+    bool preview = preview_json || (argc > 1 && !strcmp(argv[1], CONFIG_PREVIEW_OPTION));
     *config = (struct app_config){
         .dnsv4_port = htons(53), .dnsv6_port = htons(53),
-        .fakes = {.resend = FAKE_DEFAULT_RESEND}
+        .fakes = {.resend = FAKE_DEFAULT_RESEND}, .command = preview ? CONFIG_PREVIEW : CONFIG_RUN,
+        .preview_json = preview_json
     };
     struct profile_arguments options;
     int result = ERROR_CONFIG;
-    if (profile_arguments_prepare(&options, argc, argv)) {
+    if (profile_arguments_prepare(&options, argc, argv, preview)) {
         memcpy(config->profile, options.name, sizeof(config->profile));
         if (options.list) {
             config->command = CONFIG_LIST_PROFILES;
@@ -578,7 +610,7 @@ void config_print(const struct app_config *config) {
            config->max_payload_size
           );
 
-    if (config->command == CONFIG_CHECK) {
+    if (config->command == CONFIG_CHECK || config->command == CONFIG_PREVIEW) {
         char address[INET6_ADDRSTRLEN];
         if (config->do_dnsv4_redirect &&
             inet_ntop(AF_INET, &config->dnsv4_addr, address, sizeof(address)))
@@ -603,6 +635,8 @@ void config_print_help(void) {
     " -h, --help                 show usage\n"
     " --version                  show the program version\n"
     " --check-config             validate and print settings without opening the driver\n"
+    " --preview-config           put first to validate settings and explain their sources\n"
+    " --preview-config-json      put first to validate and print effective settings as JSON\n"
     " --config FILE             read named profiles from a local file\n"
     " --profile NAME            select a profile (default: default)\n"
     " --list-profiles            show the names in --config FILE\n"
@@ -686,6 +720,7 @@ void config_print_help(void) {
 }
 
 void config_release(struct app_config *config) {
+    free(config->inputs);
     capture_filters_release(&config->filters);
     domain_policy_clear(&config->domains);
     fake_clear(&config->fakes);
