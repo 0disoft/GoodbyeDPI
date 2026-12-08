@@ -479,7 +479,13 @@ function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $Pa
                 Copy-RegularFile $item (Join-Path $paths.Settings $item.Name)
             }
         } else {
-            @('version = 1', '', '[profile default]', 'arg = -9') | Set-Content -LiteralPath $paths.Config -Encoding ASCII
+            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($paths.Engine)
+            if ([version]::new($version.FileMajorPart, $version.FileMinorPart) -ge [version]'0.14') {
+                $defaults = Invoke-ProfileCommand $paths '--print-builtin-profiles' 'built-in profile export'
+                [IO.File]::WriteAllText($paths.Config, $defaults, [Text.Encoding]::ASCII)
+            } else {
+                @('version = 1', '', '[profile default]', 'arg = -9') | Set-Content -LiteralPath $paths.Config -Encoding ASCII
+            }
         }
         Test-Profile $paths $Name
         Set-Content -LiteralPath $paths.Profile -Value $Name -Encoding ASCII

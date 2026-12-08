@@ -141,6 +141,8 @@ static void cancel_console_selection(void) {
 static int run_application(int argc, char *argv[]) {
     SetDllDirectoryA("");
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
+    if (argc == 2 && !strcmp(argv[1], BUILTIN_PROFILES_OPTION))
+        return config_print_builtin_profiles();
     if (!divert_load()) {
         fputs("Cannot load a compatible WinDivert.dll beside goodbyedpi.exe.\n", stderr);
         return ERROR_DRIVER_OPEN;

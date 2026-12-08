@@ -1,8 +1,24 @@
 #include "version.h"
 
 #ifdef APP_CONTROL
+#include <windows.h>
+#include "probe-dialog.h"
 #define APP_FILE "goodbyedpi-control.exe"
 1 24 "control.exe.manifest"
+
+IDD_PROBE DIALOGEX 0, 0, 340, 226
+STYLE DS_MODALFRAME | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "GoodbyeDPI connection check"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Enter an HTTP or HTTPS URL. The check sends one direct request and reports response headers only.", -1, 8, 8, 324, 23
+    LTEXT "&URL", -1, 8, 34, 22, 10
+    EDITTEXT IDC_PROBE_URL, 34, 31, 298, 14, ES_AUTOHSCROLL
+    DEFPUSHBUTTON "&Check", IDC_PROBE_CHECK, 8, 51, 68, 16
+    PUSHBUTTON "Set as &baseline", IDC_PROBE_BASELINE, 82, 51, 88, 16
+    EDITTEXT IDC_PROBE_OUTPUT, 8, 73, 324, 129, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Close", IDCANCEL, 264, 208, 68, 16
+END
 #else
 #define APP_FILE "goodbyedpi.exe"
 1 24 "goodbyedpi.exe.manifest"

@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 
+from connection_probe import check_connection_probe
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -282,6 +284,7 @@ def main():
 
     if args.control:
         control = args.control.resolve(strict=True)
+        check_connection_probe(control)
         probe = subprocess.run([str(control), "--invalid"], cwd=control.parent, timeout=15)
         assert probe.returncode == 87, (control, probe.returncode)
         probe = subprocess.run([str(control), "--status", "--json"], cwd=control.parent,
@@ -293,6 +296,15 @@ def main():
         preview = subprocess.run([str(control), "--preview-config-json", "-9", "--keep-quic"],
                                  cwd=control.parent, capture_output=True, text=True, timeout=15, check=True)
         assert json.loads(preview.stdout) == json.loads(run(["--preview-config-json", "-9", "--keep-quic"]))
+        with tempfile.TemporaryDirectory() as temporary:
+            profiles = Path(temporary) / "profiles.ini"
+            profiles.write_text(run(["--print-builtin-profiles"]), encoding="ascii")
+            assert run(["--list-profiles", "--config", str(profiles)]).splitlines() == ["default", "keep-http3"]
+            for name, arguments in (("default", ["-9"]), ("keep-http3", ["-9", "--keep-quic"])):
+                named = json.loads(run(["--preview-config-json", "--config", str(profiles), "--profile", name]))
+                direct = json.loads(run(["--preview-config-json", *arguments]))
+                assert named["settings"] == direct["settings"] and named["filters"] == direct["filters"], named
+                assert bool(named["filters"]["quic"]) == (name == "default"), named
         invalid = subprocess.run([str(control), "--preview-config-json", "--port=0"], cwd=control.parent,
                                  capture_output=True, text=True, timeout=15)
         assert invalid.returncode == 2 and not invalid.stdout, (invalid.returncode, invalid.stderr)
@@ -320,7 +332,7 @@ def main():
             probe = subprocess.run([str(isolated), "--diagnose"], cwd=control.parent,
                                    capture_output=True, text=True, timeout=15, check=True)
             assert "WinDivert.dll: missing" in probe.stdout and "Base Filtering Engine:" in probe.stdout
-        print(f"Controller startup, settings preview, setup checks and local diagnostics passed for {control.name}.")
+        print(f"Controller startup, built-in profiles, setup, local diagnostics and loopback probe passed for {control.name}.")
     print(f"{count} CLI, packet and lifecycle cases passed for {executable.name}.")
 
 

@@ -504,6 +504,17 @@ try {
         }
         & $manager Uninstall
         Write-Output 'First-run setup preview, portable execution and service installation passed.'
+        if ([version]$ExpectedFileVersion -ge [version]'0.14.0.0') {
+            Invoke-Control '--setup-install --keep-quic' | Out-Null
+            $status = Invoke-Control '--status --json' | ConvertFrom-Json
+            $profiles = (Invoke-Control '--list-profiles').TrimEnd() -split '\r?\n'
+            if ((Read-Service).State -ne 'Running' -or $status.engine.profile -cne 'keep-http3' -or
+                ($profiles -join ',') -cne '  default,* keep-http3') {
+                throw 'First-run setup did not install the selected HTTP/3 profile and list both built-ins.'
+            }
+            & $manager Uninstall
+            Write-Output 'First-run HTTP/3 profile installation passed.'
+        }
     }
 } finally {
     if (Read-Service) { & $manager Uninstall }

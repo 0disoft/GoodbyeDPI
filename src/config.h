@@ -94,6 +94,17 @@ int config_load(struct app_config *config, int argc, char *argv[]);
 void config_print(const struct app_config *config);
 void config_print_preview(const struct app_config *config);
 void config_print_help(void);
+
+enum builtin_profile_id { BUILTIN_DEFAULT, BUILTIN_KEEP_HTTP3, BUILTIN_PROFILE_COUNT };
+struct builtin_profile {
+    const char *name;
+    const char *label;
+    const char *arguments[2];
+};
+
+extern const struct builtin_profile builtin_profiles[BUILTIN_PROFILE_COUNT];
+#define BUILTIN_PROFILES_OPTION "--print-builtin-profiles"
+int config_print_builtin_profiles(void);
 void config_release(struct app_config *config);
 
 #endif

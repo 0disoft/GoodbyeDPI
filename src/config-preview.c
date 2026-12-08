@@ -43,7 +43,7 @@ static void write_preview_json(const struct app_config *config) {
     printf("{\"schema_version\":1,\"version\":\"%s\",\"profile\":", GOODBYEDPI_VERSION);
     json_write_string(config->profile[0] ? config->profile : NULL);
     fputs(",\"default_preset\":", stdout);
-    json_write_string(uses_default_preset(config) ? "-9" : NULL);
+    json_write_string(uses_default_preset(config) ? builtin_profiles[BUILTIN_DEFAULT].arguments[0] : NULL);
     fputs(",\"inputs\":", stdout);
     write_inputs(config);
 
@@ -100,7 +100,7 @@ void config_print_preview(const struct app_config *config) {
     puts("GoodbyeDPI " GOODBYEDPI_VERSION " configuration preview");
     config_print(config);
     if (uses_default_preset(config))
-        puts("Implicit preset: -9");
+        printf("Implicit preset: %s\n", builtin_profiles[BUILTIN_DEFAULT].arguments[0]);
     if (config->input_count) {
         puts("Options in evaluation order:");
         for (size_t i = 0; i < config->input_count; ++i) {

@@ -7,6 +7,7 @@
 #include "diagnostics.h"
 #include "json.h"
 #include "managed-profiles.h"
+#include "probe.h"
 #include "setup.h"
 #include "status.h"
 #include "version.h"
@@ -16,6 +17,7 @@ enum {
     SHOW_SETUP = WM_APP + 2,
     MENU_STATUS = 1,
     MENU_SETUP,
+    MENU_PROBE,
     MENU_START,
     MENU_STOP,
     MENU_EXIT,
@@ -151,6 +153,26 @@ static bool current_engine_ready(const struct control_status *view) {
     BOOL read = GetProcessTimes(process, &created, &exited, &kernel, &user);
     CloseHandle(process);
     return read && view->record.started_at == (((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime);
+}
+
+static void read_probe_context(struct probe_context *context) {
+    struct control_status view;
+    read_status(&view);
+    *context = (struct probe_context){
+        .service_state = queried_state(view.error, view.service.dwCurrentState),
+        .service_pid = view.service.dwProcessId
+    };
+    if (current_engine_ready(&view)) {
+        context->run_id = view.record.started_at;
+        context->profile_source = "running";
+        memcpy(context->profile, view.record.profile, sizeof(context->profile));
+    } else if (!view.error) {
+        struct managed_profiles profiles;
+        if (!managed_profiles_read(&profiles)) {
+            context->profile_source = "configured";
+            memcpy(context->profile, profiles.active, sizeof(context->profile));
+        }
+    }
 }
 
 static void write_file_check(const struct file_check *file) {
@@ -331,6 +353,7 @@ static void tray_menu(HWND window) {
         return;
     AppendMenuA(menu, MF_STRING, MENU_STATUS, "Status");
     AppendMenuA(menu, MF_STRING, MENU_SETUP, "Setup");
+    AppendMenuA(menu, MF_STRING, MENU_PROBE, "Check connection...");
     AppendMenuA(menu, MF_STRING, MENU_START, "Start service");
     AppendMenuA(menu, MF_STRING, MENU_STOP, "Stop service");
     struct managed_profiles profiles;
@@ -357,6 +380,7 @@ static void tray_menu(HWND window) {
     switch (command) {
         case MENU_STATUS: show_status(window); break;
         case MENU_SETUP: setup_show(window); break;
+        case MENU_PROBE: probe_show(window, read_probe_context); break;
         case MENU_START: control_from_tray(window, true, true); break;
         case MENU_STOP: control_from_tray(window, false, true); break;
         case MENU_EXIT: DestroyWindow(window); break;
@@ -441,6 +465,19 @@ static int profile_command(const char *target) {
 int main(int argc, char **argv) {
     SetDllDirectoryA("");
     bool json = argc == 3 && !strcmp(argv[2], "--json");
+    if (argc > 1 && !strcmp(argv[1], "--probe")) {
+        if (argc != 3 && (argc != 4 || strcmp(argv[3], "--json"))) {
+            fputs("Usage: goodbyedpi-control.exe --probe URL [--json]\n", stderr);
+            return ERROR_INVALID_PARAMETER;
+        }
+        int count;
+        wchar_t **arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (!arguments)
+            return (int)GetLastError();
+        int result = count == argc ? probe_print(arguments[2], argc == 4, read_probe_context) : ERROR_INVALID_PARAMETER;
+        LocalFree(arguments);
+        return result;
+    }
     if (argc > 1 && (!strcmp(argv[1], CONFIG_PREVIEW_OPTION) || !strcmp(argv[1], CONFIG_PREVIEW_JSON_OPTION)))
         return setup_preview_config(argc, argv);
     if ((argc == 2 || json) && !strcmp(argv[1], "--setup")) {
@@ -467,12 +504,18 @@ int main(int argc, char **argv) {
         }
         return (int)view.error;
     }
+    if ((argc == 2 || (argc == 3 && !strcmp(argv[2], builtin_profiles[BUILTIN_KEEP_HTTP3].arguments[1]))) &&
+        (!strcmp(argv[1], "--setup-run") || !strcmp(argv[1], "--setup-install"))) {
+        DWORD result = setup_launch(NULL, !strcmp(argv[1], "--setup-install"), false,
+                                    argc == 3 ? BUILTIN_KEEP_HTTP3 : BUILTIN_DEFAULT);
+        if (result)
+            fprintf(stderr, "Setup action failed (error %lu).\n", (unsigned long)result);
+        return (int)result;
+    }
     if (argc == 2) {
-        if (!strcmp(argv[1], "--setup-run") || !strcmp(argv[1], "--setup-install")) {
-            DWORD result = setup_launch(NULL, !strcmp(argv[1], "--setup-install"), false);
-            if (result)
-                fprintf(stderr, "Setup action failed (error %lu).\n", (unsigned long)result);
-            return (int)result;
+        if (!strcmp(argv[1], "--probe-dialog")) {
+            probe_show(NULL, read_probe_context);
+            return 0;
         }
         if (!strcmp(argv[1], "--list-profiles"))
             return profile_command(NULL);

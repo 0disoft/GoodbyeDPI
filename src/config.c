@@ -115,6 +115,23 @@ static bool parse_auto_ttl(struct app_config *config, const char *text) {
     return true;
 }
 
+static const char default_preset[] = "-9";
+const struct builtin_profile builtin_profiles[BUILTIN_PROFILE_COUNT] = {
+    [BUILTIN_DEFAULT] = {"default", "TCP compatibility", {default_preset, NULL}},
+    [BUILTIN_KEEP_HTTP3] = {"keep-http3", "Keep HTTP/3", {default_preset, "--keep-quic"}}
+};
+
+int config_print_builtin_profiles(void) {
+    puts("version = 1");
+    for (size_t i = 0; i < BUILTIN_PROFILE_COUNT; ++i) {
+        const struct builtin_profile *profile = &builtin_profiles[i];
+        printf("\n[profile %s]\n", profile->name);
+        for (size_t j = 0; j < _countof(profile->arguments) && profile->arguments[j]; ++j)
+            printf("arg = %s\n", profile->arguments[j]);
+    }
+    return fflush(stdout) == EOF ? ERROR_WRITE_FAULT : 0;
+}
+
 static void apply_preset(struct app_config *config, int preset) {
     if (preset <= '4') {
         config->do_passivedpi = config->do_host = config->do_host_removespace = 1;
@@ -419,7 +436,7 @@ static int parse_options(struct app_config *config, struct profile_arguments *op
         return invalid_setting(diagnostic, ERROR_DEFAULT, "Unexpected argument");
     }
     if (!has_setting && !config->profile[0])
-        apply_preset(config, '9');
+        apply_preset(config, builtin_profiles[BUILTIN_DEFAULT].arguments[0][1]);
     return 0;
 }
 
@@ -639,6 +656,7 @@ void config_print_help(void) {
     " --preview-config-json      put first to validate and print effective settings as JSON\n"
     " --config FILE             read named profiles from a local file\n"
     " --profile NAME            select a profile (default: default)\n"
+    " --print-builtin-profiles  print the built-in profiles in profiles.ini format\n"
     " --list-profiles            show the names in --config FILE\n"
     " --include-domains FILE    apply hostname-based changes to listed domains\n"
     " --exclude-domains FILE    skip listed domains before checking includes\n"

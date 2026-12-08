@@ -9,7 +9,7 @@
 #include "setup.h"
 #include "status.h"
 
-enum { SETUP_PREVIEW = 100, SETUP_RUN, SETUP_INSTALL, SETUP_PATH_CAPACITY = 32768 };
+enum { SETUP_PREVIEW = 100, SETUP_RUN, SETUP_INSTALL, SETUP_PROFILE, SETUP_PATH_CAPACITY = 32768 };
 
 struct setup_options {
     struct local_diagnostics diagnostics;
@@ -64,23 +64,26 @@ int setup_preview_config(int argc, char *argv[]) {
     return code;
 }
 
-static void show_preview(HWND parent) {
+static void show_preview(HWND parent, enum builtin_profile_id selected) {
     if (!load_preview_library()) {
         MessageBoxW(parent, L"WinDivert.dll could not be loaded. Extract the matching GoodbyeDPI ZIP first.",
                     L"Configuration check", MB_OK | MB_ICONERROR);
         return;
     }
     struct app_config config;
-    char *arguments[] = {"goodbyedpi-control", "--preview-config", NULL};
-    int code = config_load(&config, 2, arguments);
-    wchar_t detail[480];
+    const struct builtin_profile *profile = &builtin_profiles[selected];
+    char *arguments[] = {"goodbyedpi-control", "--preview-config", (char *)profile->arguments[0],
+                         (char *)profile->arguments[1], NULL};
+    int code = config_load(&config, profile->arguments[1] ? 4 : 3, arguments);
+    wchar_t detail[540];
     if (code) {
-        StringCchPrintfW(detail, _countof(detail), L"The default configuration did not validate (exit code %d).", code);
+        StringCchPrintfW(detail, _countof(detail), L"The selected profile did not validate (exit code %d).", code);
     } else {
         StringCchPrintfW(detail, _countof(detail),
-            L"Default preset: -9\r\n\r\nHTTP split: %u bytes\r\nHTTPS split: %u bytes\r\n"
+            L"Profile: %hs (%hs)\r\n\r\nHTTP split: %u bytes\r\nHTTPS split: %u bytes\r\n"
             L"QUIC blocking: %ls\r\nDNS redirection: %ls\r\n\r\n"
             L"The configuration and filters validated successfully. No service or filter was started.",
+            profile->label, profile->arguments[0],
             config.http_fragment_size, config.https_fragment_size, config.do_block_quic ? L"on" : L"off",
             config.do_dnsv4_redirect || config.do_dnsv6_redirect ? L"on" : L"off");
     }
@@ -119,7 +122,7 @@ static DWORD wait_for_install(HWND parent, HANDLE process, bool graphical) {
     return result;
 }
 
-DWORD setup_launch(HWND parent, bool install, bool graphical) {
+DWORD setup_launch(HWND parent, bool install, bool graphical, enum builtin_profile_id selected) {
     const struct setup_options options = get_setup_options();
     if (options.service_error && options.service_error != ERROR_SERVICE_DOES_NOT_EXIST)
         return options.service_error;
@@ -137,23 +140,31 @@ DWORD setup_launch(HWND parent, bool install, bool graphical) {
         return ERROR_PATH_NOT_FOUND;
     // Keep the root backslash when the bundle is extracted directly to a drive.
     leaf[1] = L'\0';
+    const struct builtin_profile *profile = &builtin_profiles[selected];
+    const wchar_t *parameters = NULL;
     if (install) {
         wchar_t system[MAX_PATH];
         UINT length = GetSystemDirectoryW(system, _countof(system));
         if (!length || length >= _countof(system) ||
             FAILED(StringCchPrintfW(program, _countof(program), L"%ls\\WindowsPowerShell\\v1.0\\powershell.exe", system)) ||
             FAILED(StringCchPrintfW(arguments, _countof(arguments),
-                L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%lsmanage.ps1\" -Action Install",
-                directory)))
+                L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%lsmanage.ps1\" -Action Install -Profile %hs",
+                directory, profile->name)))
             return ERROR_INSUFFICIENT_BUFFER;
+        parameters = arguments;
     } else if (FAILED(StringCchPrintfW(program, _countof(program), L"%lsgoodbyedpi.exe", directory))) {
         return ERROR_INSUFFICIENT_BUFFER;
+    } else if (selected != BUILTIN_DEFAULT) {
+        if (FAILED(StringCchPrintfW(arguments, _countof(arguments), L"%hs %hs",
+                                   profile->arguments[0], profile->arguments[1])))
+            return ERROR_INSUFFICIENT_BUFFER;
+        parameters = arguments;
     }
     SHELLEXECUTEINFOW request = {
         .cbSize = sizeof(request), .fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
         .hwnd = parent, .lpVerb = options.diagnostics.elevated ? NULL : L"runas",
         .lpFile = program, .lpDirectory = directory,
-        .lpParameters = install ? arguments : NULL, .nShow = SW_SHOWNORMAL
+        .lpParameters = parameters, .nShow = SW_SHOWNORMAL
     };
     if (!ShellExecuteExW(&request))
         return GetLastError();
@@ -176,12 +187,35 @@ static HRESULT CALLBACK enable_actions(HWND window, UINT event, WPARAM parameter
     return S_OK;
 }
 
+static enum builtin_profile_id choose_profile(HWND parent, enum builtin_profile_id selected) {
+    wchar_t labels[BUILTIN_PROFILE_COUNT][96];
+    TASKDIALOG_BUTTON choices[BUILTIN_PROFILE_COUNT];
+    for (int i = 0; i < BUILTIN_PROFILE_COUNT; ++i) {
+        StringCchPrintfW(labels[i], _countof(labels[i]), L"%hs", builtin_profiles[i].label);
+        choices[i] = (TASKDIALOG_BUTTON){100 + i, labels[i]};
+    }
+    const TASKDIALOGCONFIG dialog = {
+        .cbSize = sizeof(dialog), .hwndParent = parent, .dwFlags = TDF_USE_COMMAND_LINKS,
+        .dwCommonButtons = TDCBF_CANCEL_BUTTON, .pszWindowTitle = L"GoodbyeDPI profile",
+        .pszMainInstruction = L"Choose a connection profile",
+        .pszContent = L"TCP compatibility blocks QUIC independently of domain lists. Keep HTTP/3 leaves QUIC enabled.",
+        .cButtons = _countof(choices), .pButtons = choices, .nDefaultButton = 100 + (int)selected
+    };
+    int button;
+    if (SUCCEEDED(TaskDialogIndirect(&dialog, &button, NULL, NULL)) &&
+        button >= 100 && button < 100 + BUILTIN_PROFILE_COUNT)
+        return (enum builtin_profile_id)(button - 100);
+    return selected;
+}
+
 void setup_show(HWND parent) {
     const TASKDIALOG_BUTTON actions[] = {
-        {SETUP_PREVIEW, L"Check settings\nValidate the default configuration without elevation."},
+        {SETUP_PROFILE, L"Choose profile\nSwitch between TCP compatibility and keeping HTTP/3."},
+        {SETUP_PREVIEW, L"Check settings\nValidate the selected profile without elevation."},
         {SETUP_RUN, L"Run once\nStart the portable engine in a console."},
-        {SETUP_INSTALL, L"Install service\nInstall and start the service with the default profile."}
+        {SETUP_INSTALL, L"Install service\nInstall and start the service with the selected profile."}
     };
+    enum builtin_profile_id selected = BUILTIN_DEFAULT;
     for (;;) {
         const struct setup_options options = get_setup_options();
         const struct local_diagnostics *files = &options.diagnostics;
@@ -190,9 +224,9 @@ void setup_show(HWND parent) {
             : options.service_error ? L"The service state could not be checked."
             : options.service.dwCurrentState == SERVICE_STOPPED ? L"The installed service is stopped."
             : L"The service already exists. Use the tray to manage it.";
-        StringCchPrintfW(detail, _countof(detail), L"%ls\r\n\r\nWindows: %hs\r\nEngine: %hs\r\n"
+        StringCchPrintfW(detail, _countof(detail), L"%ls\r\nProfile: %hs\r\n\r\nWindows: %hs\r\nEngine: %hs\r\n"
             L"WinDivert library: %hs\r\nNative driver: %hs\r\nInstaller: %hs\r\n",
-            service, files->architecture, files->engine.state, files->dll.state, files->driver.state,
+            service, builtin_profiles[selected].label, files->architecture, files->engine.state, files->dll.state, files->driver.state,
             files->manager.error ? files->manager.state : files->manifest.state);
         TASKDIALOGCONFIG dialog = {
             .cbSize = sizeof(dialog), .hwndParent = parent, .dwFlags = TDF_USE_COMMAND_LINKS,
@@ -206,13 +240,17 @@ void setup_show(HWND parent) {
             MessageBoxW(parent, L"Could not open the setup window.", L"GoodbyeDPI setup", MB_OK | MB_ICONERROR);
             return;
         }
+        if (button == SETUP_PROFILE) {
+            selected = choose_profile(parent, selected);
+            continue;
+        }
         if (button == SETUP_PREVIEW) {
-            show_preview(parent);
+            show_preview(parent, selected);
             continue;
         }
         if (button != SETUP_RUN && button != SETUP_INSTALL)
             return;
-        DWORD result = setup_launch(parent, button == SETUP_INSTALL, true);
+        DWORD result = setup_launch(parent, button == SETUP_INSTALL, true, selected);
         if (result == ERROR_CANCELLED)
             continue;
         if (result) {

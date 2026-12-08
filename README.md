@@ -15,14 +15,21 @@ It handles DPI connected using optical splitter or port mirroring (**Passive DPI
 2. Extract the whole ZIP into one directory. Keep the WinDivert DLL and driver files next to the executable.
 3. Open `goodbyedpi-control.exe`. With a complete bundle and no service
    installed, it opens **Setup**. Choose **Check settings** to validate the
-   default preset, **Run once** to start the portable engine, or **Install
-   service** to install and start the default managed profile. Windows requests
+   selected profile, **Run once** to start the portable engine, or **Install
+   service** to install and start the selected managed profile. Windows requests
    elevation for starting or installing when needed. Open **Setup** again from
    the tray or with `goodbyedpi-control.exe --setup`. Press Ctrl+C in the
    portable engine's window to stop it.
 
 On first use of a signed distribution, PowerShell may ask whether to trust the
 publisher. Check the publisher in the PowerShell window before proceeding.
+
+In **Setup**, **Choose profile** offers **TCP compatibility** (`default`) and
+**Keep HTTP/3** (`keep-http3`). TCP compatibility is the existing `-9` default.
+Its QUIC filter applies independently of domain inclusion and exclusion lists.
+Keep HTTP/3 leaves QUIC available and keeps the other `-9` settings. A fresh
+managed installation with built-in settings installs both choices. An existing
+managed installation keeps its own profiles when updated.
 
 `start.cmd` and `goodbyedpi.exe` remain available from an administrator terminal.
 In scripts, use `goodbyedpi-control.exe --setup --json` to see the available
@@ -77,6 +84,7 @@ Usage: goodbyedpi.exe [OPTION...]
                           This option can be supplied multiple times.
  --config FILE            load a local versioned profile file.
  --profile NAME           choose a profile from that file (default: default).
+ --print-builtin-profiles print the built-in profiles in profiles.ini format.
  --list-profiles          list names from the profile file without opening the driver.
  --include-domains FILE   apply HTTP Host/TLS SNI handling to listed domains.
  --exclude-domains FILE   skip listed domains before checking includes.
@@ -326,6 +334,32 @@ process, including its creation time. A running WinDivert service can be shared
 by multiple tools, and a portable engine has no managed status record. Both
 cases can show unconfirmed readiness. The command runs without elevation and
 does not start a service, open filters, send traffic or change settings.
+
+### Check a connection
+
+Choose **Check connection** from the tray or run
+`goodbyedpi-control.exe --probe https://example.com/ --json`. The check sends
+a direct WinHTTP request over TCP to the supplied HTTP or HTTPS URL. It reports
+observed DNS, TCP, TLS and HTTP progress, the HTTP status when received, native
+errors and elapsed time. IP literals need no DNS lookup, and HTTP needs no TLS.
+Missing observations and ambiguous TLS failures are reported separately. HTTP
+statuses such as `302` and `403` still show that a response was received.
+The exit code is `0` for a response, `1` for a request failure and `87` for
+invalid arguments or a URL the checker does not accept.
+
+Enter ASCII URLs or percent-encode the path and query. Credentials and fragments
+are rejected. The checker uses Windows certificate verification and does not
+follow redirects, send authentication or cookies, retrieve page content, or
+change system proxy and DNS settings. Browser proxy, DNS-over-HTTPS and HTTP/3
+behavior may differ. A timeout or reset cannot prove that a site is censored.
+
+The tray keeps the first completed result for a URL as an in-memory baseline.
+Close the check, change the profile from the tray, and reopen the check to
+compare that URL. **Set as baseline** replaces the stored result. The check
+distinguishes a verified running profile from a configured profile and indicates
+a managed service change during measurement. A portable process may be active even when
+no managed service is present. The JSON output includes the before and after
+service contexts. The checker does not upload results or save report files.
 
 To install with your own profiles, add `-SettingsDirectory PATH -Profile NAME`.
 The settings directory contains `profiles.ini` and its relative `.txt` domain
