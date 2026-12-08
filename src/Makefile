@@ -45,7 +45,7 @@ packet-benchmark: goodbyedpi-benchmark.exe
 
 HOST_CC ?= cc
 HOST_CFLAGS ?= -O2 -std=c17 -Wall -Wextra -Werror
-CORE_TEST_SOURCES = ../tests/core.c protocol.c dnsredir.c ttltrack.c tracker.c
+CORE_TEST_SOURCES = ../tests/core.c protocol.c tls-observer.c dnsredir.c ttltrack.c tracker.c
 
 core-test: goodbyedpi-core-test
 	./goodbyedpi-core-test
@@ -63,7 +63,7 @@ goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
 
 goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c $(HEADERS) divert.o windows-library.o \
-                         packet.o fakepackets.o protocol.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o \
+                         packet.o fakepackets.o protocol.o tls-observer.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o \
                          config.o capture-filters.o profile.o utils/repl_str.o
 	$(CC) $(CFLAGS) -I. $(filter %.c %.o,$^) $(LDFLAGS) $(LIBS) -lpsapi -o $@
 

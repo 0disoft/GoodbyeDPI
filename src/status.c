@@ -51,7 +51,19 @@ static struct status_record capture_status(struct runtime *runtime, enum status_
     return record;
 }
 
-static void store_status(struct runtime *runtime, const struct status_record *record) {
+static struct status_snapshot capture_snapshot(struct runtime *runtime, enum status_phase phase, int result) {
+    struct status_snapshot snapshot = {.status = capture_status(runtime, phase, result)};
+    if (runtime->tls_observation) {
+        snapshot.tls = (struct tls_status_record){
+            .started_at = snapshot.status.started_at, .received = snapshot.status.received,
+            .pid = snapshot.status.pid, .phase = snapshot.status.phase, .counts = *runtime->tls_observation
+        };
+    }
+    return snapshot;
+}
+
+static void store_status(struct runtime *runtime, const struct status_snapshot *snapshot) {
+    const struct status_record *record = &snapshot->status;
     char text[GOODBYEDPI_STATUS_TEXT_CAPACITY];
     int size = status_format_text(text, sizeof(text), record);
     if (size < 0 || (size_t)size >= sizeof(text))
@@ -66,6 +78,9 @@ static void store_status(struct runtime *runtime, const struct status_record *re
         if (error == ERROR_SUCCESS)
             error = RegSetValueExA(key, GOODBYEDPI_STATUS_RECORD_VALUE, 0, REG_BINARY,
                                    (const BYTE *)record, sizeof(*record));
+        if (error == ERROR_SUCCESS && snapshot->tls.pid)
+            error = RegSetValueExA(key, GOODBYEDPI_TLS_RECORD_VALUE, 0, REG_BINARY,
+                                   (const BYTE *)&snapshot->tls, sizeof(snapshot->tls));
         RegCloseKey(key);
     }
     report_storage_error(runtime, status_phase_name(record->phase), error, writing);
@@ -73,8 +88,8 @@ static void store_status(struct runtime *runtime, const struct status_record *re
 
 void status_publish(struct runtime *runtime, enum status_phase phase, int result) {
     if (runtime->publish_status) {
-        struct status_record record = capture_status(runtime, phase, result);
-        store_status(runtime, &record);
+        struct status_snapshot snapshot = capture_snapshot(runtime, phase, result);
+        store_status(runtime, &snapshot);
     }
 }
 
@@ -87,10 +102,10 @@ static unsigned int __stdcall write_snapshots(void *context) {
             SleepConditionVariableSRW(&writer->available, &writer->lock, INFINITE, 0);
             continue;
         }
-        struct status_record record = writer->latest;
+        struct status_snapshot snapshot = writer->latest;
         writer->pending = false;
         ReleaseSRWLockExclusive(&writer->lock);
-        store_status(runtime, &record);
+        store_status(runtime, &snapshot);
         AcquireSRWLockExclusive(&writer->lock);
     }
     ReleaseSRWLockExclusive(&writer->lock);
@@ -109,10 +124,10 @@ bool status_writer_start(struct runtime *runtime) {
 }
 
 void status_writer_offer(struct runtime *runtime) {
-    struct status_record record = capture_status(runtime, STATUS_READY, 0);
+    struct status_snapshot snapshot = capture_snapshot(runtime, STATUS_READY, 0);
     struct status_writer *writer = &runtime->writer;
     AcquireSRWLockExclusive(&writer->lock);
-    writer->latest = record;
+    writer->latest = snapshot;
     writer->pending = true;
     WakeConditionVariable(&writer->available);
     ReleaseSRWLockExclusive(&writer->lock);

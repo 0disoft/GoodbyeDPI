@@ -17,7 +17,7 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
     const struct packet_sink sink = {.context = runtime, .send = emit_packet};
     const bool snapshots = status_writer_start(runtime);
     uint64_t next_snapshot = snapshots ? GetTickCount64() + 1000 : 0;
-    bool timed = engine->dns.capacity || engine->tcp.capacity || snapshots;
+    bool timed = engine->dns.capacity || engine->tcp.capacity || engine->tls.capture || snapshots;
     char packet[MAX_PACKET_SIZE];
     while (!runtime_stopping(runtime)) {
         WINDIVERT_ADDRESS address;
@@ -89,6 +89,8 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
         runtime->error_stage = STATUS_ERROR_TRACKER;
         goto finished;
     }
+    if (engine.tls.capture)
+        runtime->tls_observation = &engine.tls.counts;
 
     puts("Opening filters.");
     code = runtime_open(runtime, &config);
@@ -110,11 +112,17 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     if (ready)
         ready(context);
     code = run_packets(runtime, &engine);
+    if (!runtime->publish_status && runtime->tls_observation) {
+        char summary[512];
+        status_format_tls(summary, sizeof(summary), runtime->tls_observation);
+        fputs(summary, stdout);
+    }
 
 finished:
     runtime_close(runtime);
     status_writer_stop(runtime);
     status_publish(runtime, code ? STATUS_FAILED : STATUS_STOPPED, code);
+    runtime->tls_observation = NULL;
     packet_engine_release(&engine);
     config_release(&config);
     return code;

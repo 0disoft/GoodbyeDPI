@@ -3,6 +3,7 @@
 
 #include "divert.h"
 #include "endpoints.h"
+#include "tls-observer.h"
 #include "tracker.h"
 
 struct app_config;
@@ -22,6 +23,7 @@ struct packet_engine {
     const struct app_config *config;
     struct tracker dns;
     struct tracker tcp;
+    struct tls_observer tls;
     struct endpoint dns_resolver_v4;
     struct endpoint dns_resolver_v6;
 };

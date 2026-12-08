@@ -50,7 +50,9 @@ struct control_status {
     DWORD error;
     bool has_legacy;
     bool has_record;
+    bool has_tls;
     struct status_record record;
+    struct tls_status_record tls;
     char legacy[GOODBYEDPI_STATUS_TEXT_CAPACITY];
 };
 
@@ -90,8 +92,14 @@ static void read_status(struct control_status *view) {
     // A legacy engine or a partial write can leave V1 and V2 from different snapshots.
     char expected[GOODBYEDPI_STATUS_TEXT_CAPACITY];
     int length = status_format_text(expected, sizeof(expected), &view->record);
-    if (length >= 0 && (size_t)length < sizeof(expected) && !strcmp(view->legacy, expected))
-        view->has_record = true;
+    if (length < 0 || (size_t)length >= sizeof(expected) || strcmp(view->legacy, expected))
+        return;
+    view->has_record = true;
+    size = sizeof(view->tls);
+    result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_TLS_RECORD_VALUE,
+        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &view->tls, &size);
+    view->has_tls = result == ERROR_SUCCESS && size == sizeof(view->tls) &&
+        tls_status_matches(&view->tls, &view->record);
 }
 
 static void format_status(const struct control_status *view, char *text, size_t capacity) {
@@ -104,10 +112,24 @@ static void format_status(const struct control_status *view, char *text, size_t 
     }
     const SERVICE_STATUS_PROCESS *service = &view->service;
     const char *scope = view->has_legacy && service->dwCurrentState == SERVICE_STOPPED ? "Last run\r\n" : "";
-    snprintf(text, capacity, "Service: %s\r\nService Windows exit code: %lu\r\n"
+    int length = snprintf(text, capacity, "Service: %s\r\nService Windows exit code: %lu\r\n"
              "Application exit code: %lu\r\n\r\n%s%s", service_state(service->dwCurrentState),
              (unsigned long)service->dwWin32ExitCode, (unsigned long)service->dwServiceSpecificExitCode,
              scope, view->has_legacy ? view->legacy : "No engine diagnostics for this service state.\r\n");
+    if (view->has_tls && length >= 0 && (size_t)length < capacity)
+        status_format_tls(text + length, capacity - (size_t)length, &view->tls.counts);
+}
+
+static void write_tls_json(const struct tls_observation *counts) {
+    printf("{\"named\":%llu,\"missing\":%llu,\"incomplete\":%llu,\"invalid\":%llu,"
+           "\"ech\":%llu,\"reassembled\":%llu,\"expired\":%llu,\"limited\":%llu,\"capacity\":%llu,"
+           "\"excluded\":%llu,\"not_included\":%llu,\"unresolved\":%llu}",
+           (unsigned long long)counts->named, (unsigned long long)counts->missing,
+           (unsigned long long)counts->incomplete, (unsigned long long)counts->invalid,
+           (unsigned long long)counts->ech, (unsigned long long)counts->reassembled,
+           (unsigned long long)counts->expired, (unsigned long long)counts->limited,
+           (unsigned long long)counts->capacity, (unsigned long long)counts->excluded,
+           (unsigned long long)counts->not_included, (unsigned long long)counts->unresolved);
 }
 
 static void write_status_json(const struct control_status *view) {
@@ -129,11 +151,16 @@ static void write_status_json(const struct control_status *view) {
         fputs(",\"profile\":", stdout);
         json_write_string(record->profile);
         printf(",\"exit_code\":%lu,\"last_windows_error\":%lu,\"last_error_stage\":\"%s\","
-               "\"packets_received\":%llu,\"packets_sent\":%llu,\"packets_consumed\":%llu,\"send_failures\":%llu}",
+               "\"packets_received\":%llu,\"packets_sent\":%llu,\"packets_consumed\":%llu,\"send_failures\":%llu",
                (unsigned long)record->result, (unsigned long)record->last_error,
                status_error_stage_name(record->error_stage), (unsigned long long)record->received,
                (unsigned long long)record->sent, (unsigned long long)record->consumed,
                (unsigned long long)record->send_failures);
+        if (view->has_tls) {
+            fputs(",\"tls_observation\":", stdout);
+            write_tls_json(&view->tls.counts);
+        }
+        putchar('}');
     } else {
         fputs("null", stdout);
     }

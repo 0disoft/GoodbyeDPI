@@ -12,6 +12,7 @@ $control = Join-Path $CurrentPackage 'goodbyedpi-control.exe'
 $fixtures = Join-Path $env:TEMP ('gdpi-settings-' + [Guid]::NewGuid().ToString('N'))
 $before = Join-Path $fixtures 'before'
 $after = Join-Path $fixtures 'after'
+$hasTlsObservation = [version]$ExpectedFileVersion -ge [version]'0.16.0.0'
 New-Item -ItemType Directory -Path $fixtures,$before,$after | Out-Null
 foreach ($name in 'before','after') {
     $directory = Join-Path $fixtures $name
@@ -19,6 +20,7 @@ foreach ($name in 'before','after') {
         Set-Content -LiteralPath (Join-Path $directory 'profiles.ini') -Encoding ASCII
     "$name.example.test" | Set-Content -LiteralPath (Join-Path $directory 'hosts.txt') -Encoding ASCII
 }
+if ($hasTlsObservation) { Add-Content -LiteralPath (Join-Path $after 'profiles.ini') 'arg = --observe-tls' }
 @('[profile alternate]','arg = -1','include = hosts.txt','[profile broken]','arg = --port=0') |
     Add-Content -LiteralPath (Join-Path $after 'profiles.ini') -Encoding ASCII
 
@@ -363,6 +365,11 @@ try {
             $diagnosis.bundle.native_driver.state -ne 'present') {
             throw 'Local diagnosis did not identify the active installed engine and its bundle.'
         }
+        if ($hasTlsObservation -and ($null -eq $live.engine.tls_observation.reassembled -or
+            $null -eq $diagnosis.managed_service.engine.tls_observation.unresolved -or
+            $status -notmatch 'TLS observation:')) {
+            throw 'The controller did not report TLS observation for the active service.'
+        }
         Write-Output 'Local diagnosis recognized the running engine and WinDivert service.'
     }
     if ((Get-Content (Get-InstalledFile 'settings\hosts.txt') -Raw).Trim() -ne 'after.example.test') {
@@ -377,7 +384,8 @@ try {
     $invalid = $false
     try { & $manager SwitchProfile -Profile broken }
     catch {
-        if ($_.Exception.Message -notmatch "(?s)failed --check-config.*Profile 'broken'.*:9") { throw }
+        $brokenLine = if ($hasTlsObservation) { 10 } else { 9 }
+        if ($_.Exception.Message -notmatch "(?s)failed --check-config.*Profile 'broken'.*:$brokenLine\b") { throw }
         $invalid = $true
     }
     if (!$invalid -or (Read-Service).PathName -ne $updatedImage -or (Read-Service).ProcessId -ne $live.service_pid) {
@@ -398,10 +406,16 @@ try {
         (Invoke-Control '--list-profiles') -notmatch '(?m)^\* alternate\r?$') {
         throw 'The controller did not switch the running service with the installed binary.'
     }
+    if ($hasTlsObservation -and $null -ne $switched.engine.tls_observation) {
+        throw 'The controller exposed TLS counters from an inactive run.'
+    }
     & $manager Rollback
     $live = Invoke-Control '--status --json' | ConvertFrom-Json
     if ($live.service_state -ne 'running' -or $live.engine.profile -ne 'after' -or (Read-Service).PathName -ne $updatedImage) {
         throw 'Rollback did not restore the prior running profile.'
+    }
+    if ($hasTlsObservation -and $null -eq $live.engine.tls_observation.named) {
+        throw 'Profile rollback did not restore TLS observation.'
     }
     Write-Output 'Profile listing, rejected switches, running switch and rollback passed.'
     if ($changeReview) {

@@ -14,7 +14,7 @@ struct status_writer {
     HANDLE thread;
     bool pending;
     bool stopping;
-    struct status_record latest;
+    struct status_snapshot latest;
 };
 
 struct runtime {
@@ -24,6 +24,7 @@ struct runtime {
     HANDLE filters[3];
     size_t filter_count;
     bool publish_status;
+    const struct tls_observation *tls_observation;
     char profile[PROFILE_NAME_MAX + 1];
     unsigned long long received;
     unsigned long long sent;

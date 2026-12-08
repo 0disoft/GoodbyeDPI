@@ -72,6 +72,9 @@ def main():
     assert preview["settings"]["fragmentation"]["https_bytes"] == 2, preview
     assert preview["settings"]["dns_ipv4"] is None and preview["filters"]["passive"] is None, preview
     assert "quic_block" in preview["independent_of_domain_policy"], preview
+    observe = json.loads(run([preview_command, "--observe-tls"]))
+    assert observe["default_preset"] == "-9" and observe["settings"]["observe_tls"], observe
+    assert observe["filters"] == preview["filters"], observe
 
     preview = json.loads(run(
         [preview_command, "--dns-addr", "192.0.2.53", "--dns-port=5353",
@@ -168,6 +171,14 @@ def main():
             trace=["open 1", "recv 1", "send 110", "recv 2", "close 1"])
         run([*tls_options, "--allow-no-sni"], scenario="tls-ipv6-allow-no-sni", expected=13,
             trace=["open 1", "recv 1", "send 67", "send 103", "recv 2", "close 1"])
+        for family, first, second in (("ipv4", 101, 56), ("ipv6", 121, 76)):
+            run([*tls_options, "--observe-tls"], scenario=f"tls-observe-{family}", expected=13,
+                trace=["open 1", "recv 1", f"send {first}", "recv 2", f"send {second}", "recv 3", "close 1"],
+                output=["TLS observation: named=1 missing=0 incomplete=1 invalid=0 ech=0 reassembled=1"])
+        run([*tls_options, "--allow-no-sni", "--observe-tls"], scenario="tls-unresolved", expected=13,
+            trace=["open 1", "recv 1", "send 151", "recv 2", "send 137", "recv 3", "send 121", "recv 4", "close 1"],
+            output=["TLS observation: named=0 missing=0 incomplete=1 invalid=1 ech=1 reassembled=0",
+                    "excluded=0 not-included=0 unresolved=2"])
         invalid_profiles = (
             "version = 2\n[profile default]\n",
             "version = 1\n[profile default]\n[profile default]\n",

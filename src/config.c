@@ -7,7 +7,7 @@
 #include "config.h"
 #include "blackwhitelist.h"
 
-enum { OPTION_INCLUDE = 256, OPTION_EXCLUDE, OPTION_KEEP_QUIC };
+enum { OPTION_INCLUDE = 256, OPTION_EXCLUDE, OPTION_KEEP_QUIC, OPTION_OBSERVE_TLS };
 
 enum preparation_kind {
     ADD_TCP_PORT, ADD_UDP_PORT, ADD_IP_ID, LOAD_INCLUDE, LOAD_EXCLUDE,
@@ -32,6 +32,7 @@ static struct option long_options[] = {
     {"include-domains", required_argument, 0, OPTION_INCLUDE},
     {"exclude-domains", required_argument, 0, OPTION_EXCLUDE},
     {"keep-quic", no_argument, 0, OPTION_KEEP_QUIC},
+    {"observe-tls", no_argument, 0, OPTION_OBSERVE_TLS},
     {"port",        required_argument, 0,  'z' },
     {"dns-addr",    required_argument, 0,  'd' },
     {"dns-port",    required_argument, 0,  'g' },
@@ -224,6 +225,10 @@ static int parse_options(struct app_config *config, struct profile_arguments *op
         if (opt == 'h' || opt == 'V') {
             config->command = opt == 'h' ? CONFIG_HELP : CONFIG_VERSION;
             return 0;
+        }
+        if (opt == OPTION_OBSERVE_TLS) {
+            config->observe_tls = true;
+            continue;
         }
         has_setting = true;
         switch (opt) {
@@ -435,7 +440,8 @@ static int parse_options(struct app_config *config, struct profile_arguments *op
         diagnostic->line = profile_argument_line(options, argv[optind]);
         return invalid_setting(diagnostic, ERROR_DEFAULT, "Unexpected argument");
     }
-    if (!has_setting && !config->profile[0])
+    config->implicit_preset = !has_setting && !config->profile[0];
+    if (config->implicit_preset)
         apply_preset(config, builtin_profiles[BUILTIN_DEFAULT].arguments[0][1]);
     return 0;
 }
@@ -645,6 +651,8 @@ void config_print(const struct app_config *config) {
         if (config->do_passivedpi)
             printf("Passive filter: %s\n", config->filters.passive);
     }
+    if (config->observe_tls)
+        puts("TLS observation enabled for captured TCP connections.");
 }
 
 void config_print_help(void) {
@@ -680,7 +688,8 @@ void config_print_help(void) {
     " --dnsv6-port  <value>    redirect UDPv6 DNS requests to the supplied port (53 by default)\n"
     " --dns-verb               print verbose DNS redirection messages\n"
     " --blacklist FILE         alias for --include-domains (repeatable)\n"
-    " --allow-no-sni           allow TLS without a usable SNI when no exclusions are configured.\n",
+    " --allow-no-sni           allow complete ClientHello messages without SNI when exclusions are empty.\n"
+    " --observe-tls            report bounded ClientHello observation without changing packet handling.\n",
           stdout);
     puts(
     " --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.\n"

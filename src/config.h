@@ -80,6 +80,8 @@ struct app_config {
     uint16_t dnsv6_port;
     bool debug_exit;
     bool preview_json;
+    bool observe_tls;
+    bool implicit_preset;
     struct capture_filters filters;
     struct fake_payloads fakes;
     enum config_command command;

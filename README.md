@@ -90,7 +90,8 @@ Usage: goodbyedpi.exe [OPTION...]
  --include-domains FILE   apply HTTP Host/TLS SNI handling to listed domains.
  --exclude-domains FILE   skip listed domains before checking includes.
  --keep-quic              disable the separate QUIC blocking rule.
- --allow-no-sni           process TLS without a usable SNI if includes are set and excludes are empty.
+ --allow-no-sni           allow complete ClientHello messages without SNI when exclusions are empty.
+ --observe-tls            report bounded ClientHello observation for captured TCP traffic.
  --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.
  --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.
                           DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).
@@ -162,9 +163,32 @@ arg = -4
 
 Run ``goodbyedpi.exe --check-config --config profiles.ini --profile default`` to see the selected profile and effective settings. Start it with the same arguments omitting ``--check-config``. The profile is loaded at startup and its arguments are applied before CLI arguments. Repeatable settings such as domain files accumulate. Options that accept one value still reject duplicates, and flags such as ``--keep-quic`` follow argument order. An empty profile supplies no preset.
 
-Domain files contain one ASCII domain per line with optional blank lines and ``#`` comment lines. Both file types accept a UTF-8 BOM. Matching is case-insensitive, ignores a trailing dot and covers subdomains. An exclude match takes precedence. With excludes only, other identified hosts are eligible. For a scoped configuration without a usable HTTP Host or TLS SNI, the payload is forwarded as received. ``--allow-no-sni`` allows TLS without a usable SNI when no exclusions are configured. ``--blacklist`` remains an alias for an include file.
+Domain files contain one ASCII domain per line with optional blank lines and ``#`` comment lines. Both file types accept a UTF-8 BOM. Matching is case-insensitive, ignores a trailing dot and covers subdomains. An exclude match takes precedence. With excludes only, other identified hosts are eligible. Incomplete or malformed TLS ClientHello messages pass through scoped processing. ``--allow-no-sni`` covers complete ClientHello messages without a host name when there are no exclusions. ``--blacklist`` remains an alias for an include file.
 
-Domain scope applies when the packet contains a readable HTTP Host or TLS ClientHello SNI. DNS redirection, passive filtering, QUIC and legacy TCP window tuning apply independently. TLS SNI parsing reads a ClientHello contained in one complete TLS record and does not reassemble TCP streams or TLS records.
+Domain scope applies when the packet contains a readable HTTP Host or a TLS
+ClientHello SNI from one complete record. An ECH extension makes the name
+unavailable for domain rules and SNI-based fragment placement. An observed
+extension can also be ECH GREASE. DNS redirection, passive filtering, QUIC and
+legacy TCP window tuning apply independently. [TLS ECH specification](https://www.rfc-editor.org/rfc/rfc9849.html)
+
+### TLS observation
+
+Add `--observe-tls` to a command line or `arg = --observe-tls` to a profile
+to measure the first ClientHello across captured TCP segments and TLS records.
+The observer tracks up to 64 flows for five seconds with an 8 KiB prefix and
+up to 16 TLS records per flow. A captured SYN-ACK establishes the starting sequence and enables tracking
+segments that arrive out of order. Without a SYN-ACK, observation starts at
+the first recognizable TLS prefix. WinDivert filters and the configured payload
+limit determine which segments are visible to the observer.
+
+Packet decisions continue to use the individual packet. The console prints
+aggregate results on exit. For a managed service, `--status --json` and
+`--diagnose --json` include `engine.tls_observation` for the matching service
+snapshot. The counters report clear names, missing names, fragmented candidates,
+malformed messages, observed ECH extensions, completed reassemblies, and policy
+reasons such as an excluded name or an unresolved destination. Policy counts
+describe what the classifier found, including reassembled observations. They
+do not count transformed packets. The diagnostic output contains counts only.
 
 UDP DNS redirection tracks single-question requests by the client, configured resolver, transaction ID and full DNS question. Each tracker has 4,096 slots with at most eight entries per bucket. Entries expire after 30 seconds. Malformed or untrackable queries and unmatched replies pass through unchanged.
 

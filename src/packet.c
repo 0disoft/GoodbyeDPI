@@ -82,6 +82,41 @@ static bool looks_like_tls(const char *data, size_t length) {
         (length == 2 || data[2] == 0x01 || data[2] == 0x03);
 }
 
+static void observe_tls(struct packet_engine *engine, const struct packet_view *view, uint64_t now) {
+    bool outbound = view->address.Outbound != 0;
+    const WINDIVERT_TCPHDR *tcp = view->tcp;
+    if ((outbound ? tcp->DstPort : tcp->SrcPort) == htons(80) ||
+        (outbound ? !view->data_length : !(tcp->Syn && tcp->Ack)))
+        return;
+
+    struct endpoint client = packet_endpoint(view, outbound, outbound ? tcp->SrcPort : tcp->DstPort);
+    struct endpoint server = packet_endpoint(view, !outbound, outbound ? tcp->DstPort : tcp->SrcPort);
+    struct tls_flow_key key = {.interface_index = view->address.Network.IfIdx,
+                               .subinterface_index = view->address.Network.SubIfIdx};
+    flow_key(key.endpoints, view->ipv6 != NULL, &client, &server);
+    if (!outbound) {
+        tls_observer_syn_ack(&engine->tls, &key, ntohl(tcp->AckNum), now);
+        return;
+    }
+
+    struct tls_hello hello;
+    uint32_t sequence = ntohl(tcp->SeqNum) + (tcp->Syn != 0);
+    if (!tls_observer_segment(&engine->tls, &key, sequence, view->data, view->data_length, now, &hello))
+        return;
+    struct tls_observation *counts = &engine->tls.counts;
+    if (hello.state == TLS_HELLO_NAME && !domain_hostname_valid(hello.name))
+        hello.state = TLS_HELLO_INVALID;
+    counts->ech += hello.ech;
+    counts->named += !hello.ech && hello.state == TLS_HELLO_NAME;
+    counts->missing += !hello.ech && hello.state == TLS_HELLO_NO_NAME;
+    counts->invalid += hello.state == TLS_HELLO_INVALID;
+    enum domain_match match = domain_policy_tls_match(&engine->config->domains, hello,
+                                                     engine->config->do_allow_no_sni != 0);
+    counts->excluded += match == DOMAIN_EXCLUDED;
+    counts->not_included += match == DOMAIN_NOT_INCLUDED;
+    counts->unresolved += match == DOMAIN_UNRESOLVED;
+}
+
 static char *find_http_method_end(char *packet, size_t length, unsigned int fragment) {
     static const char *const methods[] = {
         "GET ", "HEAD ", "POST ", "PUT ", "DELETE ", "CONNECT ", "OPTIONS "
@@ -243,12 +278,17 @@ bool packet_engine_init(struct packet_engine *engine, const struct app_config *c
         packet_engine_release(engine);
         return false;
     }
+    if (config->observe_tls && !tls_observer_init(&engine->tls)) {
+        packet_engine_release(engine);
+        return false;
+    }
     return true;
 }
 
 void packet_engine_release(struct packet_engine *engine) {
     tracker_release(&engine->dns);
     tracker_release(&engine->tcp);
+    tls_observer_release(&engine->tls);
 }
 
 enum packet_decision packet_process(struct packet_engine *engine, const struct packet_sink *sink,
@@ -272,6 +312,9 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
             return PACKET_FORWARD_UPDATED;
         return PACKET_FORWARD;
     }
+
+    if (engine->tls.capture)
+        observe_tls(engine, &view, now);
 
     if (!view.data_length) {
         if (!address->Outbound && view.tcp->Syn && view.tcp->Ack) {
@@ -313,12 +356,14 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
                                    view.data_length == config->https_fragment_size)) &&
         looks_like_tls(view.data, view.data_length);
     if (https) {
+        struct tls_hello hello = {0};
         if (domain_policy_active(&config->domains) || config->do_fragment_by_sni) {
-            if (tls_find_sni(view.data, view.data_length, &sni) != PARSE_FOUND ||
-                !domain_hostname_valid(sni))
-                sni = (struct text_span){0};
+            hello = tls_classify_hello(view.data, view.data_length);
+            if (config->do_fragment_by_sni && !hello.ech && hello.state == TLS_HELLO_NAME &&
+                domain_hostname_valid(hello.name))
+                sni = hello.name;
         }
-        if (!domain_policy_matches(&config->domains, sni, false, config->do_allow_no_sni != 0))
+        if (domain_policy_tls_match(&config->domains, hello, config->do_allow_no_sni != 0) != DOMAIN_ALLOWED)
             return PACKET_FORWARD;
         maybe_send_payload(engine, sink, &view, now, true);
         changed = config->do_native_frag != 0;
@@ -331,7 +376,7 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
         struct http_field host;
         if (method && http_find_field(view.data, view.data_length, "Host", &host) == PARSE_FOUND &&
             host.value.length && host.value.length <= HOST_MAXLEN + 7 &&
-            domain_policy_matches(&config->domains, host.value, true, false)) {
+            domain_policy_http_matches(&config->domains, host.value)) {
             maybe_send_payload(engine, sink, &view, now, false);
             changed = change_http(config, &view, method, &host) || config->do_native_frag;
         }

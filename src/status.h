@@ -4,11 +4,13 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "tls-observer.h"
 
 #define GOODBYEDPI_SERVICE_NAME "GoodbyeDPI"
 #define GOODBYEDPI_STATUS_KEY "SOFTWARE\\0disoft\\GoodbyeDPI"
 #define GOODBYEDPI_STATUS_VALUE "ServiceStatusV1"
 #define GOODBYEDPI_STATUS_RECORD_VALUE "ServiceStatusV2"
+#define GOODBYEDPI_TLS_RECORD_VALUE "TlsObservationV1"
 
 enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
 
@@ -47,10 +49,26 @@ _Static_assert(offsetof(struct status_record, schema) == 40 &&
                offsetof(struct status_record, app_version) == 64 &&
                sizeof(struct status_record) == 152, "Stable V2 registry layout");
 
+struct tls_status_record {
+    uint64_t started_at, received;
+    uint32_t pid, phase;
+    struct tls_observation counts;
+};
+
+_Static_assert(offsetof(struct tls_status_record, counts) == 24 &&
+               sizeof(struct tls_status_record) == 120, "Stable TLS observation registry layout");
+
+struct status_snapshot {
+    struct status_record status;
+    struct tls_status_record tls;
+};
+
 const char *status_phase_name(uint32_t phase);
 const char *status_error_stage_name(uint32_t stage);
 bool status_record_valid(const struct status_record *record);
 int status_format_text(char *text, size_t capacity, const struct status_record *record);
+bool tls_status_matches(const struct tls_status_record *tls, const struct status_record *status);
+int status_format_tls(char *text, size_t capacity, const struct tls_observation *counts);
 
 struct runtime;
 void status_publish(struct runtime *runtime, enum status_phase phase, int result);

@@ -27,6 +27,22 @@ bool status_record_valid(const struct status_record *record) {
         memchr(record->profile, '\0', sizeof(record->profile));
 }
 
+bool tls_status_matches(const struct tls_status_record *tls, const struct status_record *status) {
+    return tls->pid == status->pid && tls->started_at == status->started_at &&
+        tls->phase == status->phase && tls->received == status->received;
+}
+
+int status_format_tls(char *text, size_t capacity, const struct tls_observation *counts) {
+    return snprintf(text, capacity, "TLS observation: named=%llu missing=%llu incomplete=%llu invalid=%llu "
+        "ech=%llu reassembled=%llu expired=%llu limited=%llu capacity=%llu excluded=%llu not-included=%llu unresolved=%llu\r\n",
+        (unsigned long long)counts->named, (unsigned long long)counts->missing,
+        (unsigned long long)counts->incomplete, (unsigned long long)counts->invalid,
+        (unsigned long long)counts->ech, (unsigned long long)counts->reassembled,
+        (unsigned long long)counts->expired, (unsigned long long)counts->limited,
+        (unsigned long long)counts->capacity, (unsigned long long)counts->excluded,
+        (unsigned long long)counts->not_included, (unsigned long long)counts->unresolved);
+}
+
 int status_format_text(char *text, size_t capacity, const struct status_record *record) {
     return snprintf(text, capacity, "Version: %s\r\nProfile: %s"
         GOODBYEDPI_STATUS_ENGINE_FIELD "%s" GOODBYEDPI_STATUS_PID_FIELD "%lu"

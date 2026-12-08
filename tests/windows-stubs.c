@@ -410,6 +410,44 @@ static unsigned int tls_fixture_count(void) {
     return !strcmp(scenario(), "tls-ipv6-no-sni") || !strcmp(scenario(), "tls-ipv6-allow-no-sni");
 }
 
+static bool tls_observation_scenario(void) {
+    return !strcmp(scenario(), "tls-observe-ipv4") || !strcmp(scenario(), "tls-observe-ipv6") ||
+        !strcmp(scenario(), "tls-unresolved");
+}
+
+static unsigned int tls_observation_fixture(unsigned char packet[MAX_FIXTURE], unsigned int index, bool *v6) {
+    bool unresolved = !strcmp(scenario(), "tls-unresolved");
+    enum tls_packet_part part = unresolved
+        ? (index == 2 ? TLS_PACKET_FIRST : TLS_PACKET_WHOLE)
+        : (index == 0 ? TLS_PACKET_FIRST : TLS_PACKET_LAST);
+    unsigned int size = tls_ipv6_fixture(packet, "Sub.Example.Test", part);
+    *v6 = strcmp(scenario(), "tls-observe-ipv4") != 0;
+    if (unresolved) {
+        unsigned char *hello = packet + sizeof(ipv6);
+        packet[41] += (unsigned char)index;
+        if (index == 0) {
+            const unsigned char ech[] = {0xfe, 0x0d, 0, 10, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0};
+            memcpy(packet + size, ech, sizeof(ech));
+            size += sizeof(ech);
+            unsigned int length = size - sizeof(ipv6);
+            fixture_set_u16(hello + 3, length - 5);
+            fixture_set_u16(hello + 7, length - 9);
+            fixture_set_u16(hello + 50, length - 52);
+            fixture_set_u16(packet + 4, size - 40);
+        } else if (index == 1) {
+            ++hello[60];
+        }
+    } else if (!*v6) {
+        memmove(packet + 20, packet + 40, size - 40);
+        memcpy(packet, ipv4, 20);
+        size -= 20;
+        fixture_set_u16(packet + 2, size);
+    }
+    WINDIVERT_ADDRESS address = {.IPv6 = *v6};
+    divert.calc_checksums(packet, size, &address, 0);
+    return size;
+}
+
 static bool is_dns_scenario(void) {
     return !strcmp(scenario(), "dns4") || !strcmp(scenario(), "dns6");
 }
@@ -591,6 +629,12 @@ BOOL stub_recv(HANDLE handle, void *packet, UINT capacity, UINT *length,
     }
     trace("recv", reads);
     unsigned char fixture[MAX_FIXTURE];
+    if (tls_observation_scenario() && reads <= (!strcmp(scenario(), "tls-unresolved") ? 3u : 2u)) {
+        bool v6;
+        UINT size = tls_observation_fixture(fixture, reads - 1, &v6);
+        address->IPv6 = v6;
+        return capture_fixture(fixture, size, packet, capacity, length, address);
+    }
     if (reads <= tls_fixture_count()) {
         address->IPv6 = 1;
         fragments_sent = 0;
@@ -645,6 +689,9 @@ BOOL stub_send(HANDLE handle, const void *packet, UINT length, UINT *sent,
         expected = ipv4;
         size = sizeof(ipv4);
         v6 = false;
+    } else if (tls_observation_scenario()) {
+        size = tls_observation_fixture(fixture, reads - 1, &v6);
+        expected = fixture;
     } else if (reads <= tls_fixture_count()) {
         v6 = true;
         bool split = (reads == 1 && !strcmp(scenario(), "tls-ipv6-scope")) ||

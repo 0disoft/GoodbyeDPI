@@ -4,10 +4,6 @@
 #include "json.h"
 #include "version.h"
 
-static bool uses_default_preset(const struct app_config *config) {
-    return !config->profile[0] && !config->input_count;
-}
-
 static void write_inputs(const struct app_config *config) {
     putchar('[');
     for (size_t i = 0; i < config->input_count; ++i) {
@@ -43,7 +39,7 @@ static void write_preview_json(const struct app_config *config) {
     printf("{\"schema_version\":1,\"version\":\"%s\",\"profile\":", GOODBYEDPI_VERSION);
     json_write_string(config->profile[0] ? config->profile : NULL);
     fputs(",\"default_preset\":", stdout);
-    json_write_string(uses_default_preset(config) ? builtin_profiles[BUILTIN_DEFAULT].arguments[0] : NULL);
+    json_write_string(config->implicit_preset ? builtin_profiles[BUILTIN_DEFAULT].arguments[0] : NULL);
     fputs(",\"inputs\":", stdout);
     write_inputs(config);
 
@@ -53,12 +49,12 @@ static void write_preview_json(const struct app_config *config) {
            "\"independent_of_domain_policy\":[\"quic_block\",\"passive_block\","
            "\"dns_redirection\",\"legacy_tcp_window_tuning\"],"
            "\"settings\":{\"quic_block\":%s,\"passive_block\":%s,\"max_payload_size\":%u,"
-           "\"exit_after_filter_check\":%s,\"dns_verbose\":%s,\"tcp_verbose\":%s,",
+           "\"exit_after_filter_check\":%s,\"dns_verbose\":%s,\"tcp_verbose\":%s,\"observe_tls\":%s,",
            json_bool(domain_policy_active(&config->domains)), config->domains.include.count,
            config->domains.exclude.count, json_bool(config->do_allow_no_sni && !config->domains.exclude.count),
            json_bool(config->do_block_quic), json_bool(config->do_passivedpi),
            (unsigned int)config->max_payload_size, json_bool(config->debug_exit),
-           json_bool(config->do_dns_verb), json_bool(config->do_tcp_verb));
+           json_bool(config->do_dns_verb), json_bool(config->do_tcp_verb), json_bool(config->observe_tls));
     printf("\"http\":{\"all_ports\":%s,\"rewrite_host_name\":%s,\"remove_host_space\":%s,"
            "\"additional_request_space\":%s,\"mix_host_case\":%s},"
            "\"fragmentation\":{\"http_bytes\":%u,\"persistent_http_bytes\":%u,"
@@ -99,7 +95,7 @@ void config_print_preview(const struct app_config *config) {
 
     puts("GoodbyeDPI " GOODBYEDPI_VERSION " configuration preview");
     config_print(config);
-    if (uses_default_preset(config))
+    if (config->implicit_preset)
         printf("Implicit preset: %s\n", builtin_profiles[BUILTIN_DEFAULT].arguments[0]);
     if (config->input_count) {
         puts("Options in evaluation order:");

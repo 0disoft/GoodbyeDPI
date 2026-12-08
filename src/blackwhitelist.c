@@ -189,14 +189,30 @@ static bool list_matches(const struct domain_list *list, const char *name) {
     }
 }
 
-bool domain_policy_matches(const struct domain_policy *policy, struct text_span host,
-                           bool http_authority, bool allow_unknown) {
+static enum domain_match match_host(const struct domain_policy *policy, struct text_span host,
+                                     bool http_authority) {
     if (!domain_policy_active(policy))
-        return true;
+        return DOMAIN_ALLOWED;
     char name[HOST_MAXLEN + 1];
     if (!normalize(host, http_authority, name))
-        return !policy->exclude.count && allow_unknown;
+        return DOMAIN_UNRESOLVED;
     if (list_matches(&policy->exclude, name))
-        return false;
-    return !policy->include.count || list_matches(&policy->include, name);
+        return DOMAIN_EXCLUDED;
+    return !policy->include.count || list_matches(&policy->include, name)
+        ? DOMAIN_ALLOWED : DOMAIN_NOT_INCLUDED;
+}
+
+bool domain_policy_http_matches(const struct domain_policy *policy, struct text_span host) {
+    return match_host(policy, host, true) == DOMAIN_ALLOWED;
+}
+
+enum domain_match domain_policy_tls_match(const struct domain_policy *policy, struct tls_hello hello,
+                                         bool allow_missing) {
+    if (!domain_policy_active(policy))
+        return DOMAIN_ALLOWED;
+    if (!hello.ech && hello.state == TLS_HELLO_NAME)
+        return match_host(policy, hello.name, false);
+    if (!hello.ech && hello.state == TLS_HELLO_NO_NAME && allow_missing && !policy->exclude.count)
+        return DOMAIN_ALLOWED;
+    return DOMAIN_UNRESOLVED;
 }
