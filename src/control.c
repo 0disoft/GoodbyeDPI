@@ -202,6 +202,72 @@ static void read_probe_context(struct probe_context *context) {
     }
 }
 
+static int print_compatibility_report(const wchar_t *url) {
+    if (!probe_valid_url(url)) {
+        fputs("Enter one HTTP or HTTPS URL without credentials or a fragment.\n", stderr);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    struct control_status view;
+    read_status(&view);
+    bool ready = current_engine_ready(&view);
+    struct compatibility_record configuration;
+    DWORD size = sizeof(configuration);
+    bool has_settings = ready &&
+        RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_COMPATIBILITY_VALUE,
+            RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &configuration, &size) == ERROR_SUCCESS &&
+        size == sizeof(configuration) && !configuration.reserved &&
+        configuration.pid == view.record.pid && configuration.started_at == view.record.started_at;
+
+    struct probe_report probe;
+    probe_run(url, NULL, read_probe_context, &probe);
+    bool matched_run = ready && probe_context_stable(&probe) &&
+        probe.before.service_pid == view.record.pid && probe.before.run_id == view.record.started_at;
+    char build[16] = {0};
+    size = sizeof(build);
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", "CurrentBuildNumber",
+        RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, build, &size) != ERROR_SUCCESS ||
+        build[strspn(build, "0123456789")])
+        build[0] = '\0';
+
+    struct local_diagnostics local;
+    read_local_diagnostics(&local);
+    printf("{\"schema_version\":1,\"controller_version\":\"%s\",\"windows\":{\"build\":", GOODBYEDPI_VERSION);
+    json_write_string(build[0] ? build : NULL);
+    fputs(",\"native_architecture\":", stdout);
+    json_write_string(local.architecture);
+    fputs("},\"target\":{\"scheme\":", stdout);
+    json_write_string(probe.scheme);
+    fputs(",\"address_kind\":", stdout);
+    json_write_string(probe.target_kind);
+    fputs("},\"service_state_before\":", stdout);
+    json_write_string(probe.before.service_state);
+    fputs(",\"service_state_after\":", stdout);
+    json_write_string(probe.after.service_state);
+    fputs(",\"engine\":", stdout);
+    if (matched_run) {
+        fputs("{\"version\":", stdout);
+        json_write_string(view.record.app_version);
+        fputs(",\"effective_settings\":", stdout);
+        if (has_settings)
+            compatibility_write_json(&configuration.settings);
+        else
+            fputs("null", stdout);
+        fputs(",\"tls_observation_before\":", stdout);
+        if (view.has_tls)
+            write_tls_json(&view.tls.counts);
+        else
+            fputs("null", stdout);
+        putchar('}');
+    } else {
+        fputs("null", stdout);
+    }
+    fputs(",\"connection\":{", stdout);
+    probe_write_result_json(&probe);
+    puts("}}");
+    return probe.error ? 1 : 0;
+}
+
 static void write_file_check(const struct file_check *file) {
     printf("{\"state\":\"%s\",\"windows_error\":%lu}", file->state, (unsigned long)file->error);
 }
@@ -492,16 +558,21 @@ static int profile_command(const char *target) {
 int main(int argc, char **argv) {
     SetDllDirectoryA("");
     bool json = argc == 3 && !strcmp(argv[2], "--json");
-    if (argc > 1 && !strcmp(argv[1], "--probe")) {
-        if (argc != 3 && (argc != 4 || strcmp(argv[3], "--json"))) {
-            fputs("Usage: goodbyedpi-control.exe --probe URL [--json]\n", stderr);
+    bool compatibility_report = argc > 1 && !strcmp(argv[1], "--compat-report");
+    if (compatibility_report || (argc > 1 && !strcmp(argv[1], "--probe"))) {
+        if (argc != 3 && (compatibility_report || argc != 4 || strcmp(argv[3], "--json"))) {
+            fputs(compatibility_report ? "Usage: goodbyedpi-control.exe --compat-report URL\n" :
+                  "Usage: goodbyedpi-control.exe --probe URL [--json]\n", stderr);
             return ERROR_INVALID_PARAMETER;
         }
         int count;
         wchar_t **arguments = CommandLineToArgvW(GetCommandLineW(), &count);
         if (!arguments)
             return (int)GetLastError();
-        int result = count == argc ? probe_print(arguments[2], argc == 4, read_probe_context) : ERROR_INVALID_PARAMETER;
+        int result = ERROR_INVALID_PARAMETER;
+        if (count == argc)
+            result = compatibility_report ? print_compatibility_report(arguments[2]) :
+                probe_print(arguments[2], argc == 4, read_probe_context);
         LocalFree(arguments);
         return result;
     }

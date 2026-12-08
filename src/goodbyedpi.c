@@ -109,6 +109,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
 
     puts("Filters active. GoodbyeDPI is running.");
     status_publish(runtime, STATUS_READY, 0);
+    status_publish_compatibility(runtime, &config);
     if (ready)
         ready(context);
     code = run_packets(runtime, &engine);

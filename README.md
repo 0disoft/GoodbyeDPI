@@ -317,11 +317,29 @@ service receive loop with a 15 ms delay injected into each periodic registry
 write. Use each build's `goodbyedpi-test.exe`. This reports the receive interval
 p95 with the driver replaced by a stub, and verifies the final packet counters.
 
+Place the matching WinDivert driver files beside the benchmark executable.
 In an elevated session in a disposable Windows VM, run
 `goodbyedpi-benchmark.exe driver` for a separate IPv4 UDP loopback measurement
 through WinDivert receive and reinjection. Its p95 is the sampled round-trip
 time including the sockets and driver. This workload uses two ephemeral local
 ports and checks that every datagram arrives intact.
+
+Run `goodbyedpi-benchmark.exe driver-tcp single` in the same VM for the
+concurrent IPv4/IPv6 TCP workload. Eight clients exchange tagged payloads
+through the pass-through packet path and verify every byte in both directions.
+The JSON output includes application goodput, process and driver-worker CPU
+time, connection and exchange p95, delivery counts, and driver call counts.
+`driver-tcp direct` measures the same sockets without opening WinDivert.
+`driver-tcp batch` exercises up to eight packets per driver call in the
+benchmark executable.
+
+To compare with v0.16.0, build `packet-benchmark` in both revisions with the
+same compiler and driver. Copy the candidate's `src/Makefile`,
+`tests/packet-benchmark.c` and `tests/driver-tcp-benchmark.c` into a disposable
+v0.16.0 checkout, keeping its engine and runtime sources. Run
+`tests/compare-driver-tcp.ps1 -Baseline BASELINE_EXE -Candidate CANDIDATE_EXE`
+in the VM to rotate the run order and print the medians and raw samples.
+These loopback results describe pass-through on the tested Windows host.
 
 # Windows service and tray
 
@@ -399,6 +417,15 @@ distinguishes a verified running profile from a configured profile and indicates
 a managed service change during measurement. A portable process may be active even when
 no managed service is present. The JSON output includes the before and after
 service contexts. The checker does not upload results or save report files.
+
+Run `goodbyedpi-control.exe --compat-report https://example.com/ > compatibility.json`
+to save a versioned report locally. It includes the Windows build, architecture,
+connection stages, and the managed engine's version, TLS counters and effective
+settings when available. The report omits the URL, addresses, paths and profile
+names. Settings appear only when a ready managed process supplies a matching
+record. Older engine versions and portable runs can leave those fields empty.
+The command makes the same WinHTTP request as `--probe`. It writes the report
+even when the request fails and returns the same exit codes.
 
 To install with your own profiles, add `-SettingsDirectory PATH -Profile NAME`.
 The settings directory contains `profiles.ini` and its relative `.txt` domain

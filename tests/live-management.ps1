@@ -13,6 +13,7 @@ $fixtures = Join-Path $env:TEMP ('gdpi-settings-' + [Guid]::NewGuid().ToString('
 $before = Join-Path $fixtures 'before'
 $after = Join-Path $fixtures 'after'
 $hasTlsObservation = [version]$ExpectedFileVersion -ge [version]'0.16.0.0'
+$hasCompatibilityReport = [version]$ExpectedFileVersion -ge [version]'0.17.0.0'
 New-Item -ItemType Directory -Path $fixtures,$before,$after | Out-Null
 foreach ($name in 'before','after') {
     $directory = Join-Path $fixtures $name
@@ -29,6 +30,29 @@ function Get-InstalledFile([string] $Leaf) {
     $image = (Read-Service).PathName
     if ($image -notmatch '^"([^"]+)"') { throw "Unexpected service image path $image" }
     Join-Path (Split-Path -Parent $Matches[1]) $Leaf
+}
+
+function Read-CompatibilityReport {
+    $socket = [Net.Sockets.Socket]::new([Net.Sockets.AddressFamily]::InterNetwork,
+        [Net.Sockets.SocketType]::Stream, [Net.Sockets.ProtocolType]::Tcp)
+    try {
+        $socket.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
+        $address = $socket.LocalEndPoint.ToString()
+        $output = Invoke-Control "--compat-report http://$address/private-path?secret=test" 1
+        if ($output.Contains($address) -or $output.Contains('private-path') -or
+            $output.Contains('secret=test') -or $output.Contains('Program Files')) {
+            throw 'A local endpoint, URL path, or install path leaked into the compatibility report.'
+        }
+        $report = $output | ConvertFrom-Json
+        if ($report.schema_version -ne 1 -or $report.target.address_kind -cne 'ipv4' -or
+            $report.connection.stages.tcp -cne 'failed' -or $report.connection.stages.http -cne 'not_observed' -or
+            !$report.connection.context_stable) {
+            throw 'The compatibility report did not identify the controlled connection failure.'
+        }
+        $report
+    } finally {
+        $socket.Dispose()
+    }
 }
 
 function Interrupt-ProfileSwitch([string] $Phase) {
@@ -214,6 +238,12 @@ try {
         $baseline.diagnostics_scope -ne 'current' -or !$expectedProfile) {
         throw 'The new controller could not read the previous release diagnostics.'
     }
+    if ($hasCompatibilityReport -and [version]$previousEngine.VersionInfo.ProductVersion -eq [version]'0.16.0.0') {
+        $diagnosis = Read-CompatibilityReport
+        if ($diagnosis.engine.version -cne 'v0.16.0' -or $null -ne $diagnosis.engine.effective_settings) {
+            throw 'The report attributed current settings to a previous running engine.'
+        }
+    }
     $oldImage = (Read-Service).PathName
     $revisions = Split-Path -Parent (Get-InstalledFile 'goodbyedpi.exe')
     $revisions = Split-Path -Parent $revisions
@@ -371,6 +401,16 @@ try {
             throw 'The controller did not report TLS observation for the active service.'
         }
         Write-Output 'Local diagnosis recognized the running engine and WinDivert service.'
+    }
+    if ($hasCompatibilityReport) {
+        $diagnosis = Read-CompatibilityReport
+        if ($diagnosis.engine.version -cne $expectedVersion -or
+            !$diagnosis.engine.effective_settings.observe_tls -or !$diagnosis.engine.effective_settings.rewrite_host_name -or
+            $diagnosis.engine.effective_settings.include_count -ne 1 -or
+            $null -eq $diagnosis.engine.tls_observation_before.reassembled) {
+            throw 'The compatibility report did not capture the effective settings and counters for the live profile.'
+        }
+        Write-Output 'The compatibility report preserved the failure stage and active settings while redacting the endpoint.'
     }
     if ((Get-Content (Get-InstalledFile 'settings\hosts.txt') -Raw).Trim() -ne 'after.example.test') {
         throw 'The updated settings were not loaded.'

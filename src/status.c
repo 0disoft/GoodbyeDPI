@@ -93,6 +93,25 @@ void status_publish(struct runtime *runtime, enum status_phase phase, int result
     }
 }
 
+void status_publish_compatibility(struct runtime *runtime, const struct app_config *config) {
+    if (!runtime->publish_status || !runtime->status_started_at)
+        return;
+    struct compatibility_record record = {
+        .started_at = runtime->status_started_at, .pid = GetCurrentProcessId(),
+        .settings = compatibility_capture(config)
+    };
+    HKEY key;
+    LSTATUS error = RegCreateKeyExA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, 0, NULL, 0,
+                                  KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL);
+    bool writing = error == ERROR_SUCCESS;
+    if (writing) {
+        error = RegSetValueExA(key, GOODBYEDPI_COMPATIBILITY_VALUE, 0, REG_BINARY,
+                               (const BYTE *)&record, sizeof(record));
+        RegCloseKey(key);
+    }
+    report_storage_error(runtime, "compatibility snapshot", error, writing);
+}
+
 static unsigned int __stdcall write_snapshots(void *context) {
     struct runtime *runtime = context;
     struct status_writer *writer = &runtime->writer;

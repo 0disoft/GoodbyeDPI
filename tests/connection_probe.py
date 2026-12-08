@@ -72,3 +72,40 @@ def check_connection_probe(control):
         report = json.loads(unavailable.stdout)
         assert unavailable.returncode == 1 and report["http_status"] is None, (unavailable, report)
         assert report["stages"]["tcp"] == "failed" and report["stages"]["http"] == "not_observed", report
+
+
+def check_compatibility_report(control):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    class IPv6Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    reports = []
+    for address, kind, server_type in (("127.0.0.1", "ipv4", ThreadingHTTPServer),
+                                        ("::1", "ipv6", IPv6Server)):
+        with server_type((address, 0), Handler) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            host = f"[{address}]" if kind == "ipv6" else address
+            url = f"http://{host}:{server.server_port}/private-test-path?key=private-test-query"
+            try:
+                result = subprocess.run([str(control), "--compat-report", url], cwd=control.parent,
+                                        text=True, capture_output=True, timeout=15, check=True)
+            finally:
+                server.shutdown()
+                worker.join(timeout=3)
+            report = json.loads(result.stdout)
+            assert report["schema_version"] == 1 and report["target"] == {"scheme": "http", "address_kind": kind}, report
+            assert report["connection"]["stages"] == {"dns": "not_applicable", "tcp": "ok",
+                                                       "tls": "not_applicable", "http": "ok"}, report
+            assert report["connection"]["http_status"] == 204, report
+            for private in (address, ":" + str(server.server_port), "private-test-path", "private-test-query"):
+                assert private not in result.stdout, result.stdout
+            reports.append(report)
+    return reports

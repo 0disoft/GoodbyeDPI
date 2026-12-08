@@ -145,6 +145,14 @@ LSTATUS WINAPI stub_status_write_key(HKEY key, LPCSTR name, DWORD reserved, DWOR
                                     const BYTE *data, DWORD size) {
     if (key != (HKEY)(uintptr_t)1 || reserved || !data)
         return ERROR_INVALID_PARAMETER;
+    if (!strcmp(name, GOODBYEDPI_COMPATIBILITY_VALUE)) {
+        struct compatibility_record record;
+        if (type != REG_BINARY || size != sizeof(record))
+            return ERROR_INVALID_DATA;
+        memcpy(&record, data, sizeof(record));
+        return record.pid == GetCurrentProcessId() && record.started_at && !record.reserved
+            ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+    }
     if (!strcmp(name, GOODBYEDPI_STATUS_RECORD_VALUE)) {
         struct status_record record;
         if (type != REG_BINARY || size != sizeof(record))

@@ -341,6 +341,7 @@ function Clear-Diagnostics {
                 $key.DeleteValue('ServiceStatusV1', $false)
                 $key.DeleteValue('ServiceStatusV2', $false)
                 $key.DeleteValue('TlsObservationV1', $false)
+                $key.DeleteValue('ServiceCompatibilityV1', $false)
             } finally {
                 $key.Dispose()
             }

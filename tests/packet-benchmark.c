@@ -398,10 +398,15 @@ done:
     return result;
 }
 
+int tcp_driver_benchmark(const char *name);
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "driver-tcp") && divert_load())
+        return tcp_driver_benchmark(argv[2]);
     const char *name = argc == 2 ? argv[1] : "mixed";
     if (argc > 2 || !divert_load()) {
-        fputs("Use [http|dns4|dns6|mixed|default|tls4|tls6|policy|pass|driver] with WinDivert.dll beside the benchmark.\n", stderr);
+        fputs("Use [http|dns4|dns6|mixed|default|tls4|tls6|policy|pass|driver] or "
+              "driver-tcp [direct|single|batch] with WinDivert.dll beside the benchmark.\n", stderr);
         return 1;
     }
     if (!strcmp(name, "driver"))

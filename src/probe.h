@@ -21,6 +21,7 @@ struct probe_report {
     enum probe_stage_result stages[PROBE_STAGE_COUNT];
     DWORD error, tls_error_flags, http_status;
     uint64_t elapsed_ms;
+    const char *target_kind, *scheme;
     struct probe_context before, after;
 };
 
@@ -32,6 +33,7 @@ bool probe_context_stable(const struct probe_report *report);
 const char *probe_stage_name(enum probe_stage stage);
 const char *probe_result_name(enum probe_stage_result result);
 int probe_print(const wchar_t *url, bool json, probe_read_context read_context);
+void probe_write_result_json(const struct probe_report *report);
 void probe_show(HWND parent, probe_read_context read_context);
 
 #endif

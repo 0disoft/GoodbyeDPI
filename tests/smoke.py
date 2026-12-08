@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from connection_probe import check_connection_probe
+from connection_probe import check_compatibility_report, check_connection_probe
 
 
 def main():
@@ -296,6 +296,7 @@ def main():
     if args.control:
         control = args.control.resolve(strict=True)
         check_connection_probe(control)
+        check_compatibility_report(control)
         probe = subprocess.run([str(control), "--invalid"], cwd=control.parent, timeout=15)
         assert probe.returncode == 87, (control, probe.returncode)
         for options in (("--setup-run", "--allow-unsigned"),

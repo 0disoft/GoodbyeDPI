@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "compatibility.h"
 #include "tls-observer.h"
 
 #define GOODBYEDPI_SERVICE_NAME "GoodbyeDPI"
@@ -11,6 +12,7 @@
 #define GOODBYEDPI_STATUS_VALUE "ServiceStatusV1"
 #define GOODBYEDPI_STATUS_RECORD_VALUE "ServiceStatusV2"
 #define GOODBYEDPI_TLS_RECORD_VALUE "TlsObservationV1"
+#define GOODBYEDPI_COMPATIBILITY_VALUE "ServiceCompatibilityV1"
 
 enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
 
@@ -63,6 +65,16 @@ struct status_snapshot {
     struct tls_status_record tls;
 };
 
+struct compatibility_record {
+    uint64_t started_at;
+    uint32_t pid;
+    struct compatibility_settings settings;
+    uint32_t reserved;
+};
+
+_Static_assert(offsetof(struct compatibility_record, settings) == 12 &&
+               sizeof(struct compatibility_record) == 72, "Stable compatibility registry layout");
+
 const char *status_phase_name(uint32_t phase);
 const char *status_error_stage_name(uint32_t stage);
 bool status_record_valid(const struct status_record *record);
@@ -72,6 +84,7 @@ int status_format_tls(char *text, size_t capacity, const struct tls_observation 
 
 struct runtime;
 void status_publish(struct runtime *runtime, enum status_phase phase, int result);
+void status_publish_compatibility(struct runtime *runtime, const struct app_config *config);
 bool status_writer_start(struct runtime *runtime);
 void status_writer_offer(struct runtime *runtime);
 void status_writer_stop(struct runtime *runtime);

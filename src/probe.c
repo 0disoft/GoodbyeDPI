@@ -15,7 +15,8 @@ struct probe_target {
     wchar_t host[MAX_HOST];
     const wchar_t *resource;
     INTERNET_PORT port;
-    bool tls, literal;
+    bool tls;
+    int family;
 };
 
 struct probe_events {
@@ -72,8 +73,8 @@ static bool parse_target(const wchar_t *url, struct probe_target *target) {
     target->port = parts.nPort;
     target->tls = parts.nScheme == INTERNET_SCHEME_HTTPS;
     IN_ADDR ipv4;
-    target->literal = target->host[0] == L'[' || wcschr(target->host, L':') ||
-                      InetPtonW(AF_INET, target->host, &ipv4) == 1;
+    target->family = target->host[0] == L'[' || wcschr(target->host, L':') ? AF_INET6 :
+        InetPtonW(AF_INET, target->host, &ipv4) == 1 ? AF_INET : AF_UNSPEC;
     return true;
 }
 
@@ -179,7 +180,9 @@ void probe_run(const wchar_t *url, HANDLE cancel, probe_read_context read_contex
         report->error = ERROR_INVALID_PARAMETER;
         return;
     }
-    if (target.literal)
+    report->scheme = target.tls ? "https" : "http";
+    report->target_kind = target.family == AF_INET6 ? "ipv6" : target.family == AF_INET ? "ipv4" : "hostname";
+    if (target.family != AF_UNSPEC)
         report->stages[PROBE_DNS] = PROBE_NOT_APPLICABLE;
     if (!target.tls)
         report->stages[PROBE_TLS] = PROBE_NOT_APPLICABLE;
@@ -282,6 +285,20 @@ static void print_context(const struct probe_context *context) {
     putchar('}');
 }
 
+void probe_write_result_json(const struct probe_report *report) {
+    fputs("\"transport\":\"winhttp_direct_tcp\",\"stages\":{", stdout);
+    for (enum probe_stage i = PROBE_DNS; i < PROBE_STAGE_COUNT; ++i)
+        printf("%s\"%s\":\"%s\"", i ? "," : "", probe_stage_name(i), probe_result_name(report->stages[i]));
+    fputs("},\"http_status\":", stdout);
+    if (report->http_status)
+        printf("%lu", (unsigned long)report->http_status);
+    else
+        fputs("null", stdout);
+    printf(",\"windows_error\":%lu,\"tls_error_flags\":%lu,\"elapsed_ms\":%llu,\"context_stable\":%s",
+           (unsigned long)report->error, (unsigned long)report->tls_error_flags,
+           (unsigned long long)report->elapsed_ms, json_bool(probe_context_stable(report)));
+}
+
 int probe_print(const wchar_t *url, bool json, probe_read_context read_context) {
     if (!probe_valid_url(url)) {
         fputs("Enter one HTTP or HTTPS URL. Use ASCII or URL-encoded text without credentials or a fragment.\n", stderr);
@@ -290,17 +307,9 @@ int probe_print(const wchar_t *url, bool json, probe_read_context read_context) 
     struct probe_report report;
     probe_run(url, NULL, read_context, &report);
     if (json) {
-        fputs("{\"schema_version\":1,\"transport\":\"winhttp_direct_tcp\",\"stages\":{", stdout);
-        for (enum probe_stage i = PROBE_DNS; i < PROBE_STAGE_COUNT; ++i)
-            printf("%s\"%s\":\"%s\"", i ? "," : "", probe_stage_name(i), probe_result_name(report.stages[i]));
-        fputs("},\"http_status\":", stdout);
-        if (report.http_status)
-            printf("%lu", (unsigned long)report.http_status);
-        else
-            fputs("null", stdout);
-        printf(",\"windows_error\":%lu,\"tls_error_flags\":%lu,\"elapsed_ms\":%llu,\"context_stable\":%s,\"before\":",
-               (unsigned long)report.error, (unsigned long)report.tls_error_flags,
-               (unsigned long long)report.elapsed_ms, json_bool(probe_context_stable(&report)));
+        fputs("{\"schema_version\":1,", stdout);
+        probe_write_result_json(&report);
+        fputs(",\"before\":", stdout);
         print_context(&report.before);
         fputs(",\"after\":", stdout);
         print_context(&report.after);
