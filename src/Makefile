@@ -50,8 +50,10 @@ CORE_TEST_SOURCES = ../tests/core.c protocol.c dnsredir.c ttltrack.c tracker.c
 core-test: goodbyedpi-core-test
 	./goodbyedpi-core-test
 
-CONTROL_OBJECTS = control.o diagnostics.o json.o managed-profiles.o status-record.o control-rc.o
-OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c diagnostics.c managed-profiles.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
+CONFIG_OBJECTS = config.o config-preview.o capture-filters.o profile.o utils/repl_str.o \
+                 divert.o windows-library.o fakepackets.o protocol.o blackwhitelist.o
+CONTROL_OBJECTS = control.o setup.o diagnostics.o json.o managed-profiles.o status-record.o control-rc.o $(CONFIG_OBJECTS)
+OBJECTS = $(patsubst %.c, %.o, $(filter-out control.c setup.c diagnostics.c managed-profiles.c,$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
 TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o service.o status.o,$(OBJECTS)) \
                goodbyedpi-test.o service-test.o status-test.o windows-stubs.o
@@ -91,7 +93,7 @@ control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h icon.ico
 	$(CCWINDRES) -D APP_CONTROL goodbyedpi-rc.rc control-rc.o
 
 $(CONTROL): $(CONTROL_OBJECTS) Makefile
-	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -l:libssp.a -s -o $@
+	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -lcomctl32 $(LIBS) -s -o $@
 
 .PRECIOUS: $(TARGET) $(OBJECTS)
 

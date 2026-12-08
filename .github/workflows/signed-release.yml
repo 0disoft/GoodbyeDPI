@@ -1,0 +1,132 @@
+name: Sign and verify a GoodbyeDPI release
+
+on:
+  workflow_dispatch:
+    inputs:
+      previous_release:
+        description: "Published managed release to test upgrade and rollback against"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the selected release tag
+        env:
+          PREVIOUS_RELEASE: ${{ github.event.inputs.previous_release }}
+        run: |
+          version=$(sed -n 's/^#define GOODBYEDPI_VERSION "\(v[0-9.]*\)"$/\1/p' src/version.h)
+          [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "$version" ]]
+          [[ "$PREVIOUS_RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$PREVIOUS_RELEASE" != "$version" ]]
+
+  build:
+    needs: check-tag
+    uses: ./.github/workflows/build.yml
+
+  sign:
+    needs: build
+    runs-on: [self-hosted, Windows, goodbyedpi-signing]
+    environment: release-signing
+    outputs:
+      signer: ${{ steps.sign.outputs.signer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-*
+          path: unsigned
+      - name: Sign and verify both distributions
+        id: sign
+        shell: powershell
+        env:
+          SIGNER_THUMBPRINT: ${{ vars.SIGNING_CERT_THUMBPRINT }}
+          TIMESTAMP_SERVER: ${{ vars.SIGNING_TIMESTAMP_SERVER }}
+          SIGNTOOL_PATH: ${{ vars.SIGNTOOL_PATH }}
+        run: |
+          if ($env:SIGNER_THUMBPRINT -notmatch '^[a-fA-F0-9]{40}$' -or !$env:TIMESTAMP_SERVER) {
+              throw 'Configure the signing certificate thumbprint and the HTTPS timestamp server.'
+          }
+          foreach ($architecture in 'x64','x86') {
+              $name = "goodbyedpi-$env:GITHUB_REF_NAME-windows-$architecture.zip"
+              $argsForSigning = @{
+                  Package = "unsigned/windows-$architecture/$name"
+                  Architecture = $architecture
+                  SourceCommit = $env:GITHUB_SHA
+                  SignerThumbprint = $env:SIGNER_THUMBPRINT
+                  TimestampServer = $env:TIMESTAMP_SERVER
+                  OutputDirectory = "signed/$architecture"
+              }
+              if ($env:SIGNTOOL_PATH) { $argsForSigning.SignTool = $env:SIGNTOOL_PATH }
+              & ./tools/sign-release.ps1 @argsForSigning
+          }
+          "signer=$env:SIGNER_THUMBPRINT" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows
+          path: signed/
+          if-no-files-found: error
+
+  verify:
+    needs: sign
+    runs-on: [self-hosted, Windows, goodbyedpi-release-test]
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [x64, x86]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-windows
+          path: signed
+      - name: Verify the exact signed ZIP against the previous release
+        shell: powershell
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+          SIGNER_THUMBPRINT: ${{ needs.sign.outputs.signer }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:SIGNER_THUMBPRINT -notmatch '^[a-fA-F0-9]{40}$') { throw 'The signing job supplied no publisher thumbprint.' }
+          if ($env:PREVIOUS_RELEASE -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or
+              [version]$env:PREVIOUS_RELEASE.Substring(1) -ge [version]$env:GITHUB_REF_NAME.Substring(1)) {
+              throw 'Select a previously published release.'
+          }
+          $prior = "goodbyedpi-$env:PREVIOUS_RELEASE-windows-$env:ARCHITECTURE.zip"
+          gh release download $env:PREVIOUS_RELEASE --repo $env:GITHUB_REPOSITORY --dir previous --pattern $prior --pattern "$prior.sha256"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $verify = @{
+              PreviousPackage = "previous/$prior"
+              CurrentPackage = "signed/$env:ARCHITECTURE/goodbyedpi-$env:GITHUB_REF_NAME-windows-$env:ARCHITECTURE.zip"
+              Architecture = $env:ARCHITECTURE
+              SourceCommit = $env:GITHUB_SHA
+              SignerThumbprint = $env:SIGNER_THUMBPRINT
+          }
+          & ./tests/verify-release.ps1 @verify
+
+  attest:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-windows
+          path: signed
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: signed/*/*.zip

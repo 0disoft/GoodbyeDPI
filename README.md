@@ -13,7 +13,22 @@ It handles DPI connected using optical splitter or port mirroring (**Passive DPI
 
 1. Download the Windows ZIP for your architecture from the fork's [releases](https://github.com/0disoft/GoodbyeDPI/releases) or a verified build artifact.
 2. Extract the whole ZIP into one directory. Keep the WinDivert DLL and driver files next to the executable.
-3. Run `start.cmd` or run `goodbyedpi.exe` from an administrator terminal. With no options, the program uses preset `-9`. Press Ctrl+C to stop it.
+3. Open `goodbyedpi-control.exe`. With a complete bundle and no service
+   installed, it opens **Setup**. Choose **Check settings** to validate the
+   default preset, **Run once** to start the portable engine, or **Install
+   service** to install and start the default managed profile. Windows requests
+   elevation for starting or installing when needed. Open **Setup** again from
+   the tray or with `goodbyedpi-control.exe --setup`. Press Ctrl+C in the
+   portable engine's window to stop it.
+
+On first use of a signed distribution, PowerShell may ask whether to trust the
+publisher. Check the publisher in the PowerShell window before proceeding.
+
+`start.cmd` and `goodbyedpi.exe` remain available from an administrator terminal.
+In scripts, use `goodbyedpi-control.exe --setup --json` to see the available
+actions, `--setup-run` to start the portable engine, and `--setup-install` to
+install the service. After installation, the tray's **Profiles** menu reviews
+profile changes before applying them.
 
 The fork uses the existing default preset and leaves DNS settings alone unless you specify a DNS redirection option.
 
@@ -30,7 +45,9 @@ records option names without raw values or file paths, so it also shows when a
 CLI option follows a profile option. For example, `--keep-quic` after profile
 `-9` turns off QUIC blocking. The output lists which features have independent
 scopes. Warnings and errors go to stderr, and stdout contains one JSON document
-on success. The preview uses the same validation as `--check-config`.
+on success. The preview uses the same validation as `--check-config`. Run
+`goodbyedpi-control.exe --preview-config` or `--preview-config-json` with the
+same options to use the preview without elevation.
 
 ## Supported arguments
 To get relevant information about your version of the program, use the -h (--help) argument at startup.
@@ -203,6 +220,35 @@ Windows VM and run:
 Keep each ZIP's `.sha256` file beside it and include the candidate's
 `.build.json`. The gate opens the driver and tests service start, stop, upgrade
 and rollback. Use the previous managed release for the same architecture.
+
+## Signed releases and build provenance
+
+The ordinary CI build produces development packages. For a signed distribution,
+run **Sign and verify a GoodbyeDPI release** from the tag matching
+`src/version.h` and supply the previous published tag.
+
+- Configure the `release-signing` environment for release tags and designated
+  reviewers. Use a Windows runner labeled `goodbyedpi-signing` with Python
+  3.12 or later, Windows SDK SignTool and the publisher's code-signing key in
+  the runner account's certificate store. Set `SIGNING_CERT_THUMBPRINT`,
+  `SIGNING_TIMESTAMP_SERVER` and, if needed, `SIGNTOOL_PATH` in that environment.
+  Use an HTTPS RFC 3161 timestamp endpoint.
+- Use disposable elevated Windows runners labeled
+  `goodbyedpi-release-test` with the GitHub CLI. They verify Authenticode
+  signatures and timestamps, then test installation, update and rollback
+  against the exact signed ZIP for each architecture. The signing key stays on
+  the signing runner.
+- The final job attests the ZIP digests after both architecture checks pass.
+  Use the `signed-windows` artifact when publishing the release. Verify a
+  downloaded ZIP with `gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG`,
+  replacing `ZIP` and `TAG` with the archive and release tag.
+
+To run just the signing stage on a configured Windows signing machine, use
+`tools/sign-release.ps1` with the unsigned ZIP, architecture, full commit SHA,
+certificate thumbprint, timestamp endpoint and a fresh output directory.
+The signing stage signs both executables and `manage.ps1` before building the
+manifest and ZIP. Pass `-SignerThumbprint` to `tests/verify-release.ps1` to
+require embedded timestamped signatures from that publisher.
 
 Run `make -C src core-test` on a host with GNU Make and a C17 compiler to exercise the parsers and connection tracking without WinDivert.
 

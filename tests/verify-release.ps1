@@ -4,13 +4,16 @@ param(
     [Parameter(Mandatory)][string] $PreviousPackage,
     [Parameter(Mandatory)][string] $CurrentPackage,
     [Parameter(Mandatory)][ValidateSet('x64','x86')][string] $Architecture,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $SourceCommit
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $SourceCommit,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string] $SignerThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
 $previous = Get-Item -LiteralPath $PreviousPackage
 $current = Get-Item -LiteralPath $CurrentPackage
-$build = & "$PSScriptRoot\verify-package.ps1" -Package $current.FullName -Architecture $Architecture -SourceCommit $SourceCommit
+$verification = @{ Package = $current.FullName; Architecture = $Architecture; SourceCommit = $SourceCommit }
+if ($SignerThumbprint) { $verification.SignerThumbprint = $SignerThumbprint }
+$build = & "$PSScriptRoot\verify-package.ps1" @verification
 $oldSum = (Get-Content -LiteralPath ($previous.FullName + '.sha256') -Raw).TrimEnd()
 $oldDigest = (Get-FileHash -LiteralPath $previous.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($oldSum -cne "$oldDigest  $($previous.Name)") {

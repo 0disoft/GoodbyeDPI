@@ -1,3 +1,4 @@
+#include "config.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <stdbool.h>
@@ -6,12 +7,15 @@
 #include "diagnostics.h"
 #include "json.h"
 #include "managed-profiles.h"
+#include "setup.h"
 #include "status.h"
 #include "version.h"
 
 enum {
     TRAY_EVENT = WM_APP + 1,
+    SHOW_SETUP = WM_APP + 2,
     MENU_STATUS = 1,
+    MENU_SETUP,
     MENU_START,
     MENU_STOP,
     MENU_EXIT,
@@ -326,6 +330,7 @@ static void tray_menu(HWND window) {
     if (!menu)
         return;
     AppendMenuA(menu, MF_STRING, MENU_STATUS, "Status");
+    AppendMenuA(menu, MF_STRING, MENU_SETUP, "Setup");
     AppendMenuA(menu, MF_STRING, MENU_START, "Start service");
     AppendMenuA(menu, MF_STRING, MENU_STOP, "Stop service");
     struct managed_profiles profiles;
@@ -351,6 +356,7 @@ static void tray_menu(HWND window) {
     PostMessageA(window, WM_NULL, 0, 0);
     switch (command) {
         case MENU_STATUS: show_status(window); break;
+        case MENU_SETUP: setup_show(window); break;
         case MENU_START: control_from_tray(window, true, true); break;
         case MENU_STOP: control_from_tray(window, false, true); break;
         case MENU_EXIT: DestroyWindow(window); break;
@@ -367,6 +373,9 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         return 0;
     }
     switch (message) {
+        case SHOW_SETUP:
+            setup_show(window);
+            return 0;
         case TRAY_EVENT:
             switch (LOWORD(lparam)) {
                 case NIN_SELECT:
@@ -432,6 +441,15 @@ static int profile_command(const char *target) {
 int main(int argc, char **argv) {
     SetDllDirectoryA("");
     bool json = argc == 3 && !strcmp(argv[2], "--json");
+    if (argc > 1 && (!strcmp(argv[1], CONFIG_PREVIEW_OPTION) || !strcmp(argv[1], CONFIG_PREVIEW_JSON_OPTION)))
+        return setup_preview_config(argc, argv);
+    if ((argc == 2 || json) && !strcmp(argv[1], "--setup")) {
+        if (json)
+            setup_print_json();
+        else
+            setup_show(NULL);
+        return 0;
+    }
     if ((argc == 2 || json) && !strcmp(argv[1], "--diagnose")) {
         print_diagnostics(json);
         return 0;
@@ -450,6 +468,12 @@ int main(int argc, char **argv) {
         return (int)view.error;
     }
     if (argc == 2) {
+        if (!strcmp(argv[1], "--setup-run") || !strcmp(argv[1], "--setup-install")) {
+            DWORD result = setup_launch(NULL, !strcmp(argv[1], "--setup-install"), false);
+            if (result)
+                fprintf(stderr, "Setup action failed (error %lu).\n", (unsigned long)result);
+            return (int)result;
+        }
         if (!strcmp(argv[1], "--list-profiles"))
             return profile_command(NULL);
         if (!strcmp(argv[1], "--start") || !strcmp(argv[1], "--stop")) {
@@ -484,6 +508,8 @@ int main(int argc, char **argv) {
         HWND window = CreateWindowExA(0, type.lpszClassName, "GoodbyeDPI Control", WS_OVERLAPPED,
                                       0, 0, 0, 0, NULL, NULL, instance, NULL);
         if (window && set_icon(window, true)) {
+            if (setup_first_run())
+                PostMessageW(window, SHOW_SETUP, 0, 0);
             MSG message;
             while (GetMessageA(&message, NULL, 0, 0) > 0) {
                 TranslateMessage(&message);

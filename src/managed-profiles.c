@@ -162,7 +162,7 @@ DWORD managed_profile_launch(HWND window, const struct managed_profiles *profile
     if (length >= MAX_PATH || FAILED(StringCchPrintfW(powershell, MAX_PATH,
         L"%ls\\WindowsPowerShell\\v1.0\\powershell.exe", system)) ||
         FAILED(StringCchPrintfW(arguments, _countof(arguments),
-            L"-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File \"%ls\" "
+            L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%ls\" "
             L"-Action SwitchProfile -Profile %hs -ExpectedRevision %ls%ls",
             profiles->manager, profiles->names[index], profiles->revision,
             window && profiles->review_dialog ? L" -ReviewInDialog" : L"")))
@@ -171,7 +171,7 @@ DWORD managed_profile_launch(HWND window, const struct managed_profiles *profile
     SHELLEXECUTEINFOW request = {
         .cbSize = sizeof(request), .fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
         .hwnd = window, .lpVerb = L"runas", .lpFile = powershell, .lpParameters = arguments,
-        .lpDirectory = system, .nShow = window ? SW_HIDE : SW_SHOWNORMAL
+        .lpDirectory = system, .nShow = SW_SHOWNORMAL
     };
     if (!ShellExecuteExW(&request))
         return GetLastError();

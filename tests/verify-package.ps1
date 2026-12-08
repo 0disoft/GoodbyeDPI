@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string] $Package,
     [Parameter(Mandatory)][ValidateSet('x64','x86')][string] $Architecture,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $SourceCommit
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string] $SourceCommit,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')][string] $SignerThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $temp = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-pe-' + [Guid]::NewGuid().ToString('N')))
 $zip = $null
 $expectedVersion = $build.version.Substring(1) + '.0'
+$executables = @('goodbyedpi.exe','goodbyedpi-control.exe')
+$verifiedFiles = if ($SignerThumbprint) { $executables + 'manage.ps1' } else { $executables }
 try {
     $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
     if ([version]$build.version.Substring(1) -ge [version]'0.9') {
@@ -51,19 +54,28 @@ try {
             $sha.Dispose()
         }
     }
-    foreach ($name in 'goodbyedpi.exe','goodbyedpi-control.exe') {
+    foreach ($name in $verifiedFiles) {
         $entry = $zip.GetEntry($name)
         if (!$entry) { throw "Missing $name in $($archive.Name)." }
         $file = Join-Path $temp.FullName $name
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $file)
-        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-        if ($version.ProductVersion -ne $expectedVersion -or $version.FileVersion -ne $expectedVersion) {
-            throw "$name does not report product and file version $expectedVersion."
+        if ($name -in $executables) {
+            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+            if ($version.ProductVersion -ne $expectedVersion -or $version.FileVersion -ne $expectedVersion) {
+                throw "$name does not report product and file version $expectedVersion."
+            }
+        }
+        if ($SignerThumbprint) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file
+            if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+                $signature.SignerCertificate.Thumbprint -ne $SignerThumbprint -or !$signature.TimeStamperCertificate) {
+                throw "$name requires a valid embedded, timestamped Authenticode signature from $SignerThumbprint."
+            }
         }
     }
 } finally {
     if ($zip) { $zip.Dispose() }
-    foreach ($name in 'goodbyedpi.exe','goodbyedpi-control.exe') {
+    foreach ($name in $verifiedFiles) {
         [IO.File]::Delete((Join-Path $temp.FullName $name))
     }
     [IO.Directory]::Delete($temp.FullName)

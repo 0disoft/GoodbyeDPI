@@ -20,6 +20,7 @@ on:
       - 'README.md'
       - 'LICENSE'
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -113,6 +114,14 @@ jobs:
             if ($packages.Count -ne 1) { throw "Expected one $arch package." }
             $build = & ./tests/verify-package.ps1 -Package $packages[0].FullName -Architecture $arch -SourceCommit $env:GITHUB_SHA
             Write-Host "Verified $($build.archive)"
+            $rejected = $false
+            try {
+              & ./tests/verify-package.ps1 -Package $packages[0].FullName -Architecture $arch -SourceCommit $env:GITHUB_SHA -SignerThumbprint ('1' * 40) | Out-Null
+            } catch {
+              if ($_.Exception.Message -notmatch 'valid embedded, timestamped Authenticode signature') { throw }
+              $rejected = $true
+            }
+            if (!$rejected) { throw "The signing gate accepted the unsigned $arch build." }
           }
       - name: Run the Windows regression suite
         run: |

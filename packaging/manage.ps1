@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'Recover', 'Rollback', 'Uninstall')]
     [string] $Action,
-    [string] $PackageDirectory = $PSScriptRoot,
+    [string] $PackageDirectory,
     [string] $SettingsDirectory,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,63}$')]
     [string] $Profile,
@@ -17,6 +17,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell can populate $PSScriptRoot after parameter binding with -File.
+if (!$PSBoundParameters.ContainsKey('PackageDirectory')) { $PackageDirectory = $PSScriptRoot }
 $serviceName = 'GoodbyeDPI'
 $legacyFiles = @('goodbyedpi.exe','WinDivert.dll','WinDivert64.sys','LICENSE',
     'WinDivert-LICENSE.txt','THIRD_PARTY_NOTICES.txt','WinDivert-2.2.0-source.tar.gz')
@@ -643,8 +645,8 @@ $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
 try {
-    # The controller can launch this action across an elevation boundary.
-    if ($Action -in 'SwitchProfile','PreviewProfile') { $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules') }
+    # The controller can launch management across an elevation boundary.
+    $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
     if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile') -or
         ($ReviewInDialog -and ($Action -ne 'SwitchProfile' -or $ExpectedReview)) -or
         ($Json -and $Action -notin 'PreviewUpdate','PreviewProfile','Recover')) {
@@ -760,5 +762,5 @@ try {
 } finally {
     if ($lock) { $lock.Dispose() }
     if ($registry) { $registry.Dispose() }
-    if ($Action -in 'SwitchProfile','PreviewProfile') { $env:PSModulePath = $modulePath }
+    $env:PSModulePath = $modulePath
 }

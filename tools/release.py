@@ -124,7 +124,7 @@ def write_zip(destination, files):
             archive.writestr(entry, content, compresslevel=9)
 
 
-def package(cache, executable, arch, output, source_commit):
+def package(cache, executable, arch, output, source_commit, management_script=None):
     if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise ValueError("Expected a full Git commit SHA")
     expected = MACHINES[arch]
@@ -158,7 +158,7 @@ def package(cache, executable, arch, output, source_commit):
         files = {
             "goodbyedpi.exe": compiled,
             control.name: controller,
-            "manage.ps1": (ROOT / "packaging/manage.ps1").read_bytes(),
+            "manage.ps1": (management_script or ROOT / "packaging/manage.ps1").read_bytes(),
             "WinDivert.dll": library,
             **drivers,
             "start.cmd": (ROOT / "packaging/start.cmd").read_text().replace("\n", "\r\n").encode("ascii"),
@@ -218,6 +218,7 @@ def main():
     build.add_argument("arch", choices=MACHINES)
     build.add_argument("output", type=Path)
     build.add_argument("--source-commit", help="Full commit SHA, defaults to the checkout's HEAD")
+    build.add_argument("--management-script", type=Path, help="Use the management script from the signing stage")
     args = parser.parse_args()
     if args.task == "prepare":
         prepare(args.cache)
@@ -232,7 +233,7 @@ def main():
             commit = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
             ).strip()
-        package(args.cache, args.executable, args.arch, args.output, commit)
+        package(args.cache, args.executable, args.arch, args.output, commit, args.management_script)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,8 @@ struct local_diagnostics {
     struct file_check engine;
     struct file_check dll;
     struct file_check driver;
+    struct file_check manager;
+    struct file_check manifest;
     const char *architecture;
     const char *driver_name;
     bool elevated;

@@ -97,6 +97,8 @@ void read_local_diagnostics(struct local_diagnostics *report) {
         --length;
     report->engine = check_file(path, _countof(path), length, L"goodbyedpi.exe");
     report->dll = check_file(path, _countof(path), length, L"WinDivert.dll");
+    report->manager = check_file(path, _countof(path), length, L"manage.ps1");
+    report->manifest = check_file(path, _countof(path), length, L"package-manifest.json");
     report->driver = driver ? check_file(path, _countof(path), length, driver)
         : (struct file_check){"unknown", ERROR_NOT_SUPPORTED};
 }

@@ -97,7 +97,7 @@ function Test-StandardUser([string] $ExpectedProfile) {
         if ($LASTEXITCODE) { throw 'Could not prepare the standard-user test directory.' }
         $test = Join-Path $standard 'read.ps1'
         @'
-param([string] $Control,[string] $Config,[string] $Catalog,[string] $Output,[switch] $Diagnose)
+param([string] $Control,[string] $Config,[string] $Catalog,[string] $Output,[switch] $Diagnose,[switch] $Setup)
 $ErrorActionPreference = 'Stop'
 $read = Start-Process -FilePath $Control -ArgumentList '--status --json' -RedirectStandardOutput "$Output\status.json" -PassThru -Wait
 if ($read.ExitCode -ne 0) { exit 20 }
@@ -106,6 +106,12 @@ if ($profiles.ExitCode -ne 0) { exit 23 }
 if ($Diagnose) {
     $diagnosis = Start-Process -FilePath $Control -ArgumentList '--diagnose --json' -RedirectStandardOutput "$Output\diagnosis.json" -PassThru -Wait
     if ($diagnosis.ExitCode -ne 0) { exit 25 }
+}
+if ($Setup) {
+    $plan = Start-Process -FilePath $Control -ArgumentList '--setup --json' -RedirectStandardOutput "$Output\setup.json" -PassThru -Wait
+    if ($plan.ExitCode -ne 0) { exit 26 }
+    $preview = Start-Process -FilePath $Control -ArgumentList '--preview-config-json' -RedirectStandardOutput "$Output\preview.json" -PassThru -Wait
+    if ($preview.ExitCode -ne 0) { exit 27 }
 }
 $stop = Start-Process -FilePath $Control -ArgumentList '--stop' -RedirectStandardError "$Output\stop.txt" -PassThru -Wait
 if ($stop.ExitCode -ne 5) { exit 21 }
@@ -123,6 +129,8 @@ exit 0
         $launch.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Control "{1}" -Config "{2}" -Catalog "{3}" -Output "{4}"' -f $test,$app,$config,$catalog,$standard
         $diagnose = [version]$ExpectedFileVersion -ge [version]'0.10.0.0'
         if ($diagnose) { $launch.Arguments += ' -Diagnose' }
+        $setup = [version]$ExpectedFileVersion -ge [version]'0.13.0.0'
+        if ($setup) { $launch.Arguments += ' -Setup' }
         $launch.WorkingDirectory = $standard
         $launch.UseShellExecute = $false
         $launch.CreateNoWindow = $true
@@ -153,6 +161,15 @@ exit 0
                 throw 'A standard user could not collect local diagnostics without elevation.'
             }
             Write-Output 'Standard user could collect local diagnostics without elevation.'
+        }
+        if ($setup) {
+            $plan = Get-Content -LiteralPath (Join-Path $standard 'setup.json') -Raw | ConvertFrom-Json
+            $preview = Get-Content -LiteralPath (Join-Path $standard 'preview.json') -Raw | ConvertFrom-Json
+            if (!$plan.actions.preview -or $plan.actions.install -or $plan.actions.run_once -or
+                $preview.default_preset -ne '-9' -or !$preview.settings.quic_block) {
+                throw 'A standard user could not review setup and default settings.'
+            }
+            Write-Output 'Standard user could preview setup and settings without elevation.'
         }
         Write-Output 'Standard user could read status and profiles. Service stop and profile writes were denied.'
     } finally {
@@ -453,6 +470,41 @@ try {
         throw 'The status JSON did not describe the missing service.'
     }
     Write-Output 'Installation, update, failed validation, rollback and uninstall passed.'
+    if ([version]$ExpectedFileVersion -ge [version]'0.13.0.0') {
+        $plan = Invoke-Control '--setup --json' | ConvertFrom-Json
+        $default = Invoke-Control '--preview-config-json' | ConvertFrom-Json
+        if (!$plan.actions.preview -or !$plan.actions.run_once -or !$plan.actions.install -or
+            $default.default_preset -ne '-9' -or (Read-Service)) {
+            throw 'Fresh setup did not offer its actions or changed the service while previewing.'
+        }
+        $enginePath = (Join-Path $CurrentPackage 'goodbyedpi.exe')
+        $portable = $null
+        try {
+            $launch = Start-Process -FilePath $control -ArgumentList '--setup-run' -WindowStyle Hidden -PassThru
+            if (!$launch.WaitForExit(30000) -or $launch.ExitCode -ne 0) { throw 'Run once could not start the engine.' }
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            do {
+                $portable = Get-Process -Name goodbyedpi -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -eq $enginePath }
+                if ($portable) { break }
+                Start-Sleep -Milliseconds 200
+            } while ([DateTime]::UtcNow -lt $deadline)
+            Start-Sleep -Milliseconds 800
+            if (!$portable -or $portable.HasExited -or (Read-Service)) {
+                throw 'Run once did not leave a running portable engine with the service absent.'
+            }
+        } finally {
+            if ($portable -and !$portable.HasExited) { Stop-Process -Id $portable.Id -Force }
+        }
+        Invoke-Control '--setup-install' | Out-Null
+        $installed = Invoke-Control '--setup --json' | ConvertFrom-Json
+        if ((Read-Service).State -ne 'Running' -or $installed.actions.install -or $installed.actions.run_once -or
+            (Invoke-Control '--status') -notmatch 'Profile: default') {
+            throw 'Setup did not install and start the default managed profile.'
+        }
+        & $manager Uninstall
+        Write-Output 'First-run setup preview, portable execution and service installation passed.'
+    }
 } finally {
     if (Read-Service) { & $manager Uninstall }
 }

@@ -280,7 +280,6 @@ def main():
     run(["-r", "--max-payload", "39"], scenario="payload-limit", expected=13,
         trace=["open 1", "recv 1", "send 79", "recv 2", "close 1"])
 
-    print(f"{count} CLI, packet and lifecycle cases passed for {executable.name}.")
     if args.control:
         control = args.control.resolve(strict=True)
         probe = subprocess.run([str(control), "--invalid"], cwd=control.parent, timeout=15)
@@ -291,6 +290,12 @@ def main():
         assert status["schema_version"] == 1 and status["query_error"] == probe.returncode, status
         if probe.returncode == 1060:
             assert status["service_state"] == "not_installed" and status["engine"] is None, status
+        preview = subprocess.run([str(control), "--preview-config-json", "-9", "--keep-quic"],
+                                 cwd=control.parent, capture_output=True, text=True, timeout=15, check=True)
+        assert json.loads(preview.stdout) == json.loads(run(["--preview-config-json", "-9", "--keep-quic"]))
+        invalid = subprocess.run([str(control), "--preview-config-json", "--port=0"], cwd=control.parent,
+                                 capture_output=True, text=True, timeout=15)
+        assert invalid.returncode == 2 and not invalid.stdout, (invalid.returncode, invalid.stderr)
         with tempfile.TemporaryDirectory() as temporary:
             isolated = Path(temporary) / control.name
             shutil.copyfile(control, isolated)
@@ -302,6 +307,11 @@ def main():
             assert diagnostics["bundle"]["windivert_dll"]["state"] == "missing", diagnostics
             if diagnostics["bundle"]["native_driver_file"]:
                 assert diagnostics["bundle"]["native_driver"]["state"] == "missing", diagnostics
+            setup = subprocess.run([str(isolated), "--setup", "--json"], cwd=control.parent,
+                                   capture_output=True, text=True, timeout=15, check=True)
+            plan = json.loads(setup.stdout)
+            assert plan["schema_version"] == 1 and plan["service_query_error"] == status["query_error"], plan
+            assert plan["actions"] == {"preview": False, "run_once": False, "install": False}, plan
             assert diagnostics["bfe"]["state"] in ("running", "stopped", "starting", "stopping",
                                                   "paused", "transitioning", "unknown", "not_installed")
             if status["service_state"] == "not_installed":
@@ -310,7 +320,8 @@ def main():
             probe = subprocess.run([str(isolated), "--diagnose"], cwd=control.parent,
                                    capture_output=True, text=True, timeout=15, check=True)
             assert "WinDivert.dll: missing" in probe.stdout and "Base Filtering Engine:" in probe.stdout
-        print(f"Controller startup, status JSON and local diagnostics passed for {control.name}.")
+        print(f"Controller startup, settings preview, setup checks and local diagnostics passed for {control.name}.")
+    print(f"{count} CLI, packet and lifecycle cases passed for {executable.name}.")
 
 
 if __name__ == "__main__":
