@@ -143,6 +143,9 @@ function Interrupt-Deployment {
     }, 1)
     [IO.File]::WriteAllText($fault, $interrupted)
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action ActivatePolicy -SettingsDirectory "{1}"' -f $fault,$native.FullName
+    if ([version](Get-Item -LiteralPath $control).VersionInfo.ProductVersion -ge [version]'1.1') {
+        $arguments += ' -Restart'
+    }
     $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
     try {
         if (!$process.WaitForExit(90000)) {
@@ -165,7 +168,10 @@ try {
     & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $legacy.FullName -Profile local @previousPolicy
     $oldImage = (Read-Service).PathName
     $old = Read-Status
-    if ($old.schema_version -ne 1 -or $old.service_state -cne 'running' -or $old.engine.profile -cne 'local') {
+    $oldProfile = if ($old.schema_version -eq 2) {
+        (Invoke-Control '--status --json-v1' | ConvertFrom-Json).engine.profile
+    } else { $old.engine.profile }
+    if ($old.service_state -cne 'running' -or $oldProfile -cne 'local') {
         throw ('Legacy baseline did not start with the requested profile. ' + ($old | ConvertTo-Json -Compress -Depth 6))
     }
     if ($AllowUnsignedCandidate) {

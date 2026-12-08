@@ -8,6 +8,7 @@
 
 struct app_config;
 struct policy_set;
+struct policy_flows;
 
 struct packet_sink {
     void *context;
@@ -23,6 +24,7 @@ enum packet_decision {
 struct packet_engine {
     const struct app_config *config;
     const struct policy_set *policy;
+    struct policy_flows *policy_flows;
     struct tracker dns;
     struct tracker tcp;
     struct tls_observer tls;

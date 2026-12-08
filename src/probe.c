@@ -257,6 +257,8 @@ cleanup:
 bool probe_context_stable(const struct probe_report *report) {
     const struct probe_context *a = &report->before, *b = &report->after;
     return a->service_state && b->service_state && !strcmp(a->service_state, b->service_state) &&
+           (!a->configured_generation || strcmp(a->service_state, "running") ||
+            a->configured_generation == a->applied_generation) &&
            a->service_pid == b->service_pid && a->run_id == b->run_id &&
            a->configured_generation == b->configured_generation &&
            a->applied_generation == b->applied_generation && !strcmp(a->profile, b->profile);

@@ -15,6 +15,7 @@ param(
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string] $ExpectedReview,
     [switch] $ReviewInDialog,
+    [switch] $Restart,
     [switch] $AllowUnsigned,
     [ValidatePattern('^[a-fA-F0-9]{40}$')]
     [string] $ExpectedPublisher,
@@ -882,7 +883,7 @@ function Assert-Deployment($Deployment) {
     else { Test-Profile $paths $Deployment.Profile }
 }
 
-function Wait-DeploymentReady($Deployment) {
+function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
     if ($Deployment.Format -ne 2) { return }
     $expected = [Convert]::ToUInt64($Deployment.Generation, 16).ToString()
     $paths = Get-Paths $Deployment.BuildId
@@ -891,13 +892,62 @@ function Wait-DeploymentReady($Deployment) {
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
         $status = Invoke-ProfileCommand $control '--status --json' 'policy readiness check' | ConvertFrom-Json
-        if ($status.schema_version -eq 2 -and $status.engine.phase -ceq 'ready' -and $status.engine.process_identity_verified -and
+        if ($SameProcess -and $status.service_pid -ne $SameProcess) {
+            throw 'The service process changed during live policy activation.'
+        }
+        if ($status.schema_version -eq 2 -and $status.service_state -ceq 'running' -and
+            $status.engine.phase -ceq 'ready' -and $status.engine.process_identity_verified -and
             $status.engine.policy_generation -ceq $expected -and $status.configured_deployment.policy_id -ceq $Deployment.PolicyId) {
             return
         }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'The service did not acknowledge the expected policy generation.'
+}
+
+function Write-DeploymentHistory($Deployment, $Previous) {
+    $null = Convert-Activation $Deployment
+    $journal = Join-Path $history ($Deployment.Generation + '.json')
+    $record = [pscustomobject]@{ Schema = 2; Previous = $Previous; Candidate = $Deployment; Phase = 'committed' }
+    Write-ChangeJournal $record 'committed'
+}
+
+function Restore-LiveDeployment($Change, $Service, [string] $Value) {
+    if (!$Service -or $Change.Previous.Format -ne 2 -or $Change.Candidate.Format -ne 2 -or
+        $Change.Previous.BuildId -cne $Change.Candidate.BuildId -or !$Change.WasRunning) {
+        throw 'The live policy journal does not match the service.'
+    }
+    if ($Value -ceq (Convert-Activation $Change.Previous) -and !$Change.Restore) {
+        Start-ManagedService
+        Wait-DeploymentReady $Change.Previous
+        return
+    }
+    if (!$Change.Restore) {
+        $Change.Restore = [pscustomobject]@{
+            Format = 2; BuildId = $Change.Previous.BuildId; PolicyId = $Change.Previous.PolicyId
+            Generation = (New-PolicyGeneration)
+        }
+        Write-ChangeJournal $Change $Change.Phase
+    }
+    $restored = Convert-Activation $Change.Restore
+    if (!$restored -or $Change.Restore.BuildId -cne $Change.Previous.BuildId -or
+        $Change.Restore.PolicyId -cne $Change.Previous.PolicyId -or $Change.Restore.Generation -cle $Change.Candidate.Generation) {
+        throw 'Invalid compensating policy activation.'
+    }
+    if ($Value -cne $restored) { Set-ActivationValue 'ActiveDeploymentV2' $restored }
+    Start-ManagedService
+    Wait-DeploymentReady $Change.Restore
+    $oldHistory = Join-Path $history ($Change.Previous.Generation + '.json')
+    $previous = $null
+    if (Test-Path -LiteralPath $oldHistory) {
+        Assert-RegularFile (Get-Item -LiteralPath $oldHistory -Force)
+        $entry = Get-Content -LiteralPath $oldHistory -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($entry.Schema -ne 2 -or (Convert-Activation $entry.Candidate) -cne (Convert-Activation $Change.Previous)) {
+            throw 'The previous policy history does not match the live journal.'
+        }
+        $previous = $entry.Previous
+    }
+    Write-DeploymentHistory $Change.Restore $previous
 }
 
 function Resolve-DeploymentChange($Change) {
@@ -913,7 +963,8 @@ function Resolve-DeploymentChange($Change) {
     if ($current -and $current.PathName -cne $previousImage -and $current.PathName -cne $candidateImage) {
         throw 'The service image changed outside this operation. Inspect the deployment journal.'
     }
-    if ($value -cne $previousValue -and $value -cne $candidateValue) {
+    $restoreValue = if ($Change.Hot -and $Change.Restore) { Convert-Activation $Change.Restore }
+    if ($value -cne $previousValue -and $value -cne $candidateValue -and (!$restoreValue -or $value -cne $restoreValue)) {
         throw 'The activation changed outside this operation. Inspect the deployment journal.'
     }
     if ($Change.Phase -ceq 'committed') {
@@ -923,7 +974,9 @@ function Resolve-DeploymentChange($Change) {
         [IO.File]::Delete($journal)
         return 'committed'
     }
-    if ($previousImage) {
+    if ($Change.Hot) {
+        Restore-LiveDeployment $Change $current $value
+    } elseif ($previousImage) {
         if (!$current) { throw 'The managed service was removed outside this operation.' }
         if ($current.PathName -cne $previousImage -or $value -cne $previousValue) {
             Stop-ManagedService
@@ -943,7 +996,7 @@ function Resolve-DeploymentChange($Change) {
     'restored'
 }
 
-function Switch-Deployment($Service, $Candidate) {
+function Switch-Deployment($Service, $Candidate, [switch] $Live) {
     $current = Get-ManagedService
     if ([bool]$Service -ne [bool]$current -or
         ($Service -and ($Service.PathName -cne $current.PathName -or $Service.State -cne $current.State))) {
@@ -954,24 +1007,36 @@ function Switch-Deployment($Service, $Candidate) {
     $value = Convert-Activation $Candidate
     $image = Get-DeploymentImage $Candidate
     $running = !$Service -or $Service.State -ceq 'Running'
-    $change = [pscustomobject]@{ Schema = 2; Previous = $previous; Candidate = $Candidate; WasRunning = $running; Phase = 'prepared' }
+    if ($Live -and (!$current -or !$current.ProcessId -or $current.State -cne 'Running' -or
+                    $previous.Format -ne 2 -or $Candidate.Format -ne 2 -or $current.PathName -cne $image)) {
+        throw 'The service is no longer eligible for live policy activation. Review the change again.'
+    }
+    $change = [pscustomobject]@{
+        Schema = 2; Previous = $previous; Candidate = $Candidate; WasRunning = $running
+        Hot = [bool]$Live; Restore = $null; Phase = 'prepared'
+    }
     Write-ChangeJournal $change 'prepared'
     try {
-        if ($current) { Stop-ManagedService }
-        Write-ChangeJournal $change 'stopped'
-        Clear-Diagnostics
-        Set-ActivationValue 'ActiveDeploymentV2' $value
-        if (!$current) { New-Service -Name $serviceName -BinaryPathName $image -StartupType Manual | Out-Null }
-        elseif ($current.PathName -cne $image) { Set-ImagePath $image }
-        Write-ChangeJournal $change 'configured'
-        if ($running) {
-            Start-ManagedService
-            Wait-DeploymentReady $Candidate
+        if ($Live) {
+            Set-ActivationValue 'ActiveDeploymentV2' $value
+            Write-ChangeJournal $change 'configured'
+            Wait-DeploymentReady $Candidate $current.ProcessId
+        } else {
+            if ($current) { Stop-ManagedService }
+            Write-ChangeJournal $change 'stopped'
+            Clear-Diagnostics
+            Set-ActivationValue 'ActiveDeploymentV2' $value
+            if (!$current) { New-Service -Name $serviceName -BinaryPathName $image -StartupType Manual | Out-Null }
+            elseif ($current.PathName -cne $image) { Set-ImagePath $image }
+            Write-ChangeJournal $change 'configured'
+            if ($running) {
+                Start-ManagedService
+                Wait-DeploymentReady $Candidate
+            }
         }
         Write-ChangeJournal $change 'started'
         if ($Candidate.Format -eq 2) {
-            $record = Join-Path $history ($Candidate.Generation + '.json')
-            [IO.File]::Copy($journal, $record)
+            Write-DeploymentHistory $Candidate $previous
         }
         Write-ChangeJournal $change 'committed'
     } catch {
@@ -980,8 +1045,21 @@ function Switch-Deployment($Service, $Candidate) {
         throw $failure
     }
     [IO.File]::Delete($journal)
-    if ($value) { Write-Output "Active policy: $($Candidate.PolicyId)  Generation: $($Candidate.Generation)" }
+    if ($value) {
+        $application = if ($Live) { ' (live)' } else { '' }
+        Write-Output "Active policy: $($Candidate.PolicyId)  Generation: $($Candidate.Generation)$application"
+    }
     else { Write-Output "Restored legacy build: $($Candidate.BuildId)  Profile: $($Candidate.Profile)" }
+}
+
+function Test-LivePolicyChange($Service, $Active, $Build, $CandidatePolicy) {
+    if ($Restart -or !$Service -or $Service.State -cne 'Running' -or !$Active -or $Active.Format -ne 2 -or
+        $Active.BuildId -cne $Build.Id -or !$CandidatePolicy.reload_contract) {
+        return $false
+    }
+    $previous = Read-PolicyPreview $Build $Active.PolicyId
+    return [bool]($previous.reload_contract -and $previous.reload_contract.preset -ceq $CandidatePolicy.reload_contract.preset -and
+        $previous.reload_contract.observe_tls -eq $CandidatePolicy.reload_contract.observe_tls)
 }
 
 function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId) {
@@ -1016,12 +1094,14 @@ function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId) {
         $settings[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
     }
     $generation = if ($Active.Format -eq 2) { [Convert]::ToUInt64($Active.Generation, 16).ToString() }
+    $live = Test-LivePolicyChange $Service $Active $Build $view
     $token = Get-ReviewDigest ([ordered]@{
-        Schema = 2; Active = $Active; State = $Service.State; Build = $buildHashes; Policy = $settings
+        Schema = 2; Active = $Active; State = $Service.State; Live = $live; Build = $buildHashes; Policy = $settings
     })
     [pscustomobject]@{
         SchemaVersion = 2; ReviewToken = $token; ActiveGeneration = $generation; CurrentBuild = $Active.BuildId
-        ServiceState = $Service.State; RestartRequired = $Service.State -ceq 'Running'; Policy = $view
+        ServiceState = $Service.State; RestartRequired = $Service.State -ceq 'Running' -and !$live
+        LiveActivation = $live; Policy = $view
         CandidateFiles = $buildHashes; PolicyFiles = $settings
     }
 }
@@ -1055,7 +1135,13 @@ function Invoke-DeploymentAction($Service) {
             $candidate = $entry.Previous
             if ($candidate.Format -eq 2) { $candidate.Generation = New-PolicyGeneration }
             Assert-Deployment $candidate
-            Switch-Deployment $Service $candidate
+            $live = $false
+            if ($candidate.Format -eq 2 -and $candidate.BuildId -ceq $active.BuildId) {
+                $build = Get-Paths $candidate.BuildId
+                $candidatePolicy = Read-PolicyPreview $build $candidate.PolicyId
+                $live = Test-LivePolicyChange $Service $active $build $candidatePolicy
+            }
+            Switch-Deployment $Service $candidate -Live:$live
             return
         }
         { $_ -in 'Install','PreviewUpdate','Update','PreviewPolicy','ActivatePolicy' } {
@@ -1087,7 +1173,7 @@ function Invoke-DeploymentAction($Service) {
                 }
                 $candidate = [pscustomobject]@{ Format = 2; BuildId = $build.Id; PolicyId = $policyId; Generation = (New-PolicyGeneration) }
                 $usesStage = $true
-                Switch-Deployment $Service $candidate
+                Switch-Deployment $Service $candidate -Live:$review.LiveActivation
                 return
             } finally {
                 if (!$usesStage) {
@@ -1114,7 +1200,8 @@ try {
     if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy') -or
         ($ReviewInDialog -and ($Action -ne 'SwitchProfile' -or $ExpectedReview)) -or
         ($Json -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','Recover') -or
-        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy'))) {
+        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy')) -or
+        ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','Rollback')) {
         throw 'Invalid review options for this action.'
     }
     if (($AllowUnsigned -and $ExpectedPublisher) -or

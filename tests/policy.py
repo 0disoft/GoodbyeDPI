@@ -15,6 +15,7 @@ def run(executable, *arguments, expected=0):
 
 def main():
     control, benchmark = (Path(path).resolve() for path in sys.argv[1:])
+    run(benchmark, "verify-policy-flows")
     with TemporaryDirectory(prefix="gdpi-policy-") as temporary:
         directory = Path(temporary)
         (directory / "include.txt").write_text("example.test\n", encoding="ascii")
@@ -44,6 +45,7 @@ include = pass.txt
         assert report["schema_version"] == 2 and report["unmatched"] == "pass", report
         assert [rule["id"] for rule in report["rules"]] == ["bypass", "change"], report
         assert report["base_settings"]["observe_tls"] and not report["base_settings"]["quic_block"], report
+        assert report["reload_contract"] == {"preset": "keep-http3", "observe_tls": True}, report
         run(benchmark, "verify-managed-policy", path)
 
         for bad in (native.replace("priority = 10", "priority = 20"),
@@ -60,6 +62,7 @@ include = pass.txt
         path.write_text("version = 2\nimported-profile = original\n", encoding="ascii")
         report = json.loads(run(control, "--preview-policy-json", path))
         assert report["imported_profile"] == "original" and report["base_settings"]["include_count"] == 1, report
+        assert report["reload_contract"] is None, report
         run(benchmark, "verify-managed-policy", path)
     print("Policy schema, ordered rules, packet scope and legacy packet replay passed.")
 

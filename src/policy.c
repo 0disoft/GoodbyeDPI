@@ -230,6 +230,7 @@ int policy_load(struct policy_set *policy, const char *file) {
         }
     } else {
         char *args[] = {"goodbyedpi", "--check-config", "-9", NULL, NULL, NULL};
+        policy->preset = keep_http3 ? BUILTIN_KEEP_HTTP3 : BUILTIN_DEFAULT;
         int argc = 3;
         if (keep_http3)
             args[argc++] = "--keep-quic";
@@ -249,6 +250,13 @@ void policy_release(struct policy_set *policy) {
     config_release(&policy->base);
 }
 
+bool policy_reload_compatible(const struct policy_set *previous, const struct policy_set *candidate) {
+    return !previous->imported_profile[0] && !candidate->imported_profile[0] &&
+        previous->preset == candidate->preset && previous->base.observe_tls == candidate->base.observe_tls &&
+        !strcmp(previous->base.filters.packet, candidate->base.filters.packet) &&
+        !strcmp(previous->base.filters.passive, candidate->base.filters.passive);
+}
+
 enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host) {
     if (host.length) {
         for (size_t i = 0; i < policy->count; ++i) {
@@ -265,6 +273,12 @@ void policy_write_preview(const struct policy_set *policy) {
     json_write_string(policy->imported_profile[0] ? policy->imported_profile : NULL);
     fputs(",\"unmatched\":", stdout);
     json_write_string(mode_name(policy->unmatched));
+    fputs(",\"reload_contract\":", stdout);
+    if (policy->imported_profile[0])
+        fputs("null", stdout);
+    else
+        printf("{\"preset\":\"%s\",\"observe_tls\":%s}", builtin_profiles[policy->preset].name,
+               json_bool(policy->base.observe_tls));
     fputs(",\"base_settings\":", stdout);
     struct compatibility_settings settings = compatibility_capture(&policy->base);
     compatibility_write_json(&settings);

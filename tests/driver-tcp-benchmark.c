@@ -5,6 +5,8 @@
 #include "config.h"
 #include "goodbyedpi.h"
 #include "packet.h"
+#include "policy.h"
+#include "policy-flows.h"
 #include "runtime.h"
 #include "version.h"
 
@@ -396,4 +398,167 @@ done:
     WSACleanup();
     return measured ? report_result(name, clients, servers, &driver, wait, elapsed, process_cpu, driver_cpu,
                                     frequency.QuadPart) : 1;
+}
+
+/* Uses the controlled loopback ports and socket helpers above. */
+struct policy_driver_job {
+    struct runtime runtime;
+    struct packet_engine engine;
+    SRWLOCK lock;
+    DWORD error;
+};
+
+static bool policy_driver_send(void *context, const void *packet, UINT length, const WINDIVERT_ADDRESS *address) {
+    return runtime_send(context, packet, length, address);
+}
+
+static DWORD WINAPI run_policy_driver(void *context) {
+    struct policy_driver_job *job = context;
+    const struct packet_sink sink = {.context = &job->runtime, .send = policy_driver_send};
+    char packet[MAX_PACKET_SIZE];
+    WINDIVERT_ADDRESS address;
+    UINT length;
+    while (runtime_recv(&job->runtime, packet, sizeof(packet), &length, &address)) {
+        AcquireSRWLockExclusive(&job->lock);
+        enum packet_decision decision = packet_process(&job->engine, &sink, packet, length, &address, GetTickCount64());
+        ReleaseSRWLockExclusive(&job->lock);
+        if (decision == PACKET_FORWARD_UPDATED)
+            divert.calc_checksums(packet, length, &address, 0);
+        if (decision != PACKET_CONSUMED && !runtime_send(&job->runtime, packet, length, &address)) {
+            job->error = job->runtime.last_send_error;
+            return job->error;
+        }
+    }
+    DWORD error = GetLastError();
+    if (error != ERROR_NO_DATA || !runtime_stopping(&job->runtime))
+        job->error = error;
+    return job->error;
+}
+
+struct socket_pair { SOCKET client, server; };
+
+static bool open_pair(const struct listener *listener, struct socket_pair *pair) {
+    pair->client = socket(listener->endpoint.ss_family, SOCK_STREAM, IPPROTO_TCP);
+    if (pair->client == INVALID_SOCKET || !set_socket_options(pair->client) || !connect_bounded(pair->client, listener))
+        return false;
+    pair->server = accept(listener->socket, NULL, NULL);
+    return pair->server != INVALID_SOCKET && set_socket_options(pair->server);
+}
+
+static bool check_http_policy(const struct socket_pair *pair, bool renamed) {
+    static const char original[] = "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n";
+    static const char expected[] = "GET / HTTP/1.1\r\nhoSt: example.test\r\n\r\n";
+    enum { length = sizeof(original) - 1 };
+    if (send(pair->client, original, length, 0) != length)
+        return false;
+    char response[length];
+    int offset = 0;
+    while (offset < length) {
+        int count = recv(pair->server, response + offset, length - offset, 0);
+        if (count <= 0)
+            return false;
+        offset += count;
+    }
+    return !memcmp(response, renamed ? expected : original, length);
+}
+
+static void close_pair(struct socket_pair *pair) {
+    if (pair->server != INVALID_SOCKET)
+        closesocket(pair->server);
+    if (pair->client != INVALID_SOCKET)
+        closesocket(pair->client);
+}
+
+int live_policy_benchmark(const char *before, const char *after) {
+    static const char original_id[] = "00000000000000000000000000000000";
+    static const char candidate_id[] = "11111111111111111111111111111111";
+    struct policy_set startup = {0};
+    struct policy_set *candidate = calloc(1, sizeof(*candidate));
+    struct policy_flows flows = {0};
+    struct policy_driver_job job = {.runtime.lock = SRWLOCK_INIT, .lock = SRWLOCK_INIT};
+    struct listener listeners[] = {{.socket = INVALID_SOCKET}, {.socket = INVALID_SOCKET}};
+    struct socket_pair existing[2] = {{INVALID_SOCKET, INVALID_SOCKET}, {INVALID_SOCKET, INVALID_SOCKET}};
+    struct socket_pair replacement[2] = {{INVALID_SOCKET, INVALID_SOCKET}, {INVALID_SOCKET, INVALID_SOCKET}};
+    struct socket_pair restored[2] = {{INVALID_SOCKET, INVALID_SOCKET}, {INVALID_SOCKET, INVALID_SOCKET}};
+    HANDLE filter = INVALID_HANDLE_VALUE, thread = NULL;
+    WSADATA ws;
+    bool winsock = WSAStartup(MAKEWORD(2, 2), &ws) == 0;
+    const char *stage = "setup";
+    bool passed = false;
+    if (!winsock || !candidate || policy_load(&startup, before) || policy_load(candidate, after) ||
+        !policy_reload_compatible(&startup, candidate) || !policy_flows_init(&flows, &startup, original_id) ||
+        !packet_engine_init(&job.engine, &startup.base) ||
+        !open_listener(&listeners[0], AF_INET) || !open_listener(&listeners[1], AF_INET6))
+        goto done;
+    job.engine.policy_flows = &flows;
+    char expression[256];
+    snprintf(expression, sizeof(expression), "outbound and loopback and !impostor and tcp and "
+             "((ip and (tcp.SrcPort == %u or tcp.DstPort == %u)) or (ipv6 and (tcp.SrcPort == %u or tcp.DstPort == %u)))",
+             listeners[0].port, listeners[0].port, listeners[1].port, listeners[1].port);
+    filter = divert.open(expression, WINDIVERT_LAYER_NETWORK, 0, 0);
+    if (filter == INVALID_HANDLE_VALUE)
+        goto done;
+    job.runtime.receive = filter;
+    thread = CreateThread(NULL, 0, run_policy_driver, &job, 0, NULL);
+    if (!thread)
+        goto done;
+    stage = "initial flows";
+    for (size_t i = 0; i < 2; ++i)
+        if (!open_pair(&listeners[i], &existing[i]) || !check_http_policy(&existing[i], true))
+            goto done;
+    stage = "apply";
+    AcquireSRWLockExclusive(&job.lock);
+    struct policy_set *release;
+    bool activated = policy_flows_activate(&flows, candidate, candidate_id, GetTickCount64(), &release);
+    ReleaseSRWLockExclusive(&job.lock);
+    candidate = release;
+    if (!activated)
+        goto done;
+    stage = "existing and new flows";
+    for (size_t i = 0; i < 2; ++i)
+        if (!check_http_policy(&existing[i], true) || !open_pair(&listeners[i], &replacement[i]) ||
+            !check_http_policy(&replacement[i], false))
+            goto done;
+    stage = "rollback";
+    AcquireSRWLockExclusive(&job.lock);
+    activated = policy_flows_activate(&flows, NULL, original_id, GetTickCount64(), &release);
+    ReleaseSRWLockExclusive(&job.lock);
+    if (!activated || release)
+        goto done;
+    for (size_t i = 0; i < 2; ++i)
+        if (!check_http_policy(&existing[i], true) || !check_http_policy(&replacement[i], false) ||
+            !open_pair(&listeners[i], &restored[i]) || !check_http_policy(&restored[i], true))
+            goto done;
+    passed = true;
+done:
+    for (size_t i = 0; i < 2; ++i) {
+        close_pair(&existing[i]);
+        close_pair(&replacement[i]);
+        close_pair(&restored[i]);
+        if (listeners[i].socket != INVALID_SOCKET)
+            closesocket(listeners[i].socket);
+    }
+    if (thread) {
+        runtime_request_stop(&job.runtime);
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+    }
+    if (filter != INVALID_HANDLE_VALUE)
+        divert.close(filter);
+    packet_engine_release(&job.engine);
+    policy_flows_release(&flows);
+    policy_release(&startup);
+    if (candidate) {
+        policy_release(candidate);
+        free(candidate);
+    }
+    if (winsock)
+        WSACleanup();
+    if (!passed || job.error) {
+        fprintf(stderr, "Live policy workload failed at %s (driver %lu, Windows %lu, Winsock %d).\n",
+                stage, (unsigned long)job.error, (unsigned long)GetLastError(), WSAGetLastError());
+        return 1;
+    }
+    puts("Live WinDivert IPv4 and IPv6 connections kept their policy across apply and rollback.");
+    return 0;
 }

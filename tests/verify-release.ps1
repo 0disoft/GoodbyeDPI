@@ -34,6 +34,9 @@ $after = Join-Path $workspace.FullName 'current'
 $allowUnsigned = !$SignerThumbprint -and [version]$build.version.Substring(1) -ge [version]'0.15'
 if ([version]$build.version.Substring(1) -ge [version]'1.0') {
     & "$PSScriptRoot\live-policy.ps1" -PreviousPackage $before -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned
+    if ([version]$build.version.Substring(1) -ge [version]'1.1') {
+        & "$PSScriptRoot\live-reload.ps1" -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned
+    }
 } else {
     & "$PSScriptRoot\live-management.ps1" -PreviousPackage $before -CurrentPackage $after `
         -ExpectedFileVersion ($build.version.Substring(1) + '.0') -AllowUnsignedCandidate:$allowUnsigned

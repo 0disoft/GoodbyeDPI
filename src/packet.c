@@ -7,6 +7,7 @@
 #include "goodbyedpi.h"
 #include "packet.h"
 #include "policy.h"
+#include "policy-flows.h"
 #include "protocol.h"
 #include "ttltrack.h"
 
@@ -314,6 +315,14 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
         return PACKET_FORWARD;
     }
 
+    const struct policy_set *policy = engine->policy;
+    if (engine->policy_flows) {
+        struct endpoint source = packet_endpoint(&view, true, view.tcp->SrcPort);
+        struct endpoint target = packet_endpoint(&view, false, view.tcp->DstPort);
+        policy = policy_flows_select(engine->policy_flows, &source, &target, ipv6,
+                                    view.tcp->Syn, view.tcp->Ack, view.tcp->Rst, view.tcp->SeqNum, now);
+    }
+
     if (engine->tls.capture)
         observe_tls(engine, &view, now);
 
@@ -350,7 +359,7 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
         return PACKET_FORWARD;
     }
 
-    if (engine->policy && (engine->policy->count || engine->policy->unmatched != POLICY_INHERIT)) {
+    if (policy && (policy->count || policy->unmatched != POLICY_INHERIT)) {
         struct http_field host = {0};
         enum policy_protocol protocol = POLICY_HTTP;
         struct text_span name = {0};
@@ -363,7 +372,7 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
             if (!hello.ech && hello.state == TLS_HELLO_NAME && domain_hostname_valid(hello.name))
                 name = hello.name;
         }
-        enum policy_mode mode = policy_select(engine->policy, protocol, name);
+        enum policy_mode mode = policy_select(policy, protocol, name);
         if (mode == POLICY_PASS)
             return PACKET_FORWARD;
         if (mode == POLICY_HTTP_HOST_CASE && host.name.length == sizeof("Host") - 1) {

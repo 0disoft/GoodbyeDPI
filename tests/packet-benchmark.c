@@ -5,6 +5,7 @@
 #include "config.h"
 #include "packet.h"
 #include "policy.h"
+#include "policy-flows.h"
 #include <psapi.h>
 
 enum { BATCH = 128, BATCHES = 16384, WARMUP_BATCHES = 64, SAMPLE_EVERY = 17, FIXTURE_COUNT = 16 };
@@ -400,6 +401,7 @@ done:
 }
 
 int tcp_driver_benchmark(const char *name);
+int live_policy_benchmark(const char *before, const char *after);
 
 static int verify_managed_policy(const char *path) {
     struct policy_set policy;
@@ -447,7 +449,71 @@ static int verify_managed_policy(const char *path) {
     return result;
 }
 
+
+static int verify_policy_flows(void) {
+    static const char ids[][33] = {
+        "00000000000000000000000000000000", "11111111111111111111111111111111",
+        "22222222222222222222222222222222", "33333333333333333333333333333333",
+        "44444444444444444444444444444444"
+    };
+    struct policy_set startup = {0};
+    struct policy_flows flows;
+    const uint8_t address[] = {192, 0, 2, 1};
+    struct endpoint server = endpoint_make(address, htons(443), false);
+    struct endpoint client = endpoint_make(address, htons(55000), false);
+    bool pass = policy_flows_init(&flows, &startup, ids[0]);
+    if (!pass)
+        return 1;
+    const struct policy_set *retained[4] = {&startup};
+    pass = policy_flows_select(&flows, &server, &client, false, true, true, false, 900, 10) == &startup;
+    uint16_t initial_port = client.port;
+    for (size_t i = 1; i < 5 && pass; ++i) {
+        struct policy_set *candidate = calloc(1, sizeof(*candidate)), *release = NULL;
+        if (!candidate) {
+            pass = false;
+            break;
+        }
+        bool applied = policy_flows_activate(&flows, candidate, ids[i], 20 + i, &release);
+        if (i < 4) {
+            pass = applied && !release;
+            client.port = htons((uint16_t)(55000 + i));
+            retained[i] = policy_flows_select(&flows, &client, &server, false, true, false, false, 100, 20 + i);
+            pass = pass && retained[i] == candidate;
+        } else {
+            pass = !applied && release == candidate;
+        }
+        free(release);
+    }
+    client.port = initial_port;
+    pass = pass && policy_flows_select(&flows, &server, &client, false, true, true, false, 900, 42) == &startup;
+    pass = pass && policy_flows_select(&flows, &server, &client, false, true, true, false, 901, 43) == retained[3];
+    struct policy_set *release = NULL;
+    pass = pass && policy_flows_activate(&flows, NULL, ids[1], 44, &release) && !release;
+    pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 45) == retained[3];
+    client.port = htons(55003);
+    pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 100, 46) == retained[3];
+    struct policy_set *candidate = calloc(1, sizeof(*candidate));
+    uint64_t after_idle = POLICY_FLOW_IDLE_MS + UINT64_C(50);
+    if (candidate && pass) {
+        pass = policy_flows_activate(&flows, candidate, ids[4], after_idle, &release);
+        free(release);
+        pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, after_idle) == &startup;
+        pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 101, after_idle) == candidate;
+    } else {
+        pass = false;
+        free(candidate);
+    }
+    policy_flows_release(&flows);
+    if (pass)
+        puts("TCP generation pinning, retransmission, tuple reuse, rollback, capacity and idle retirement passed.");
+    return pass ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "verify-policy-flows"))
+        return verify_policy_flows();
+    if (argc == 4 && !strcmp(argv[1], "verify-live-policy") && divert_load())
+        return live_policy_benchmark(argv[2], argv[3]);
     if (argc == 3 && !strcmp(argv[1], "driver-tcp") && divert_load())
         return tcp_driver_benchmark(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "verify-managed-policy") && divert_load())

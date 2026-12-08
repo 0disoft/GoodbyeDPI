@@ -6,6 +6,7 @@
 #include "goodbyedpi.h"
 #include "packet.h"
 #include "policy.h"
+#include "policy-reload.h"
 #include "runtime.h"
 #include "service.h"
 #include "status.h"
@@ -15,11 +16,10 @@ static bool emit_packet(void *context, const void *buffer, UINT length, const WI
     return runtime_send(context, buffer, length, address);
 }
 
-static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
+static int run_packets(struct runtime *runtime, struct packet_engine *engine, bool snapshots, SRWLOCK *policy_lock) {
     const struct packet_sink sink = {.context = runtime, .send = emit_packet};
-    const bool snapshots = status_writer_start(runtime);
     uint64_t next_snapshot = snapshots ? GetTickCount64() + 1000 : 0;
-    bool timed = engine->dns.capacity || engine->tcp.capacity || engine->tls.capture || snapshots;
+    bool timed = engine->dns.capacity || engine->tcp.capacity || engine->tls.capture || snapshots || policy_lock;
     char packet[MAX_PACKET_SIZE];
     while (!runtime_stopping(runtime)) {
         WINDIVERT_ADDRESS address;
@@ -28,13 +28,19 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
             DWORD error = GetLastError();
             if (runtime_stopping(runtime))
                 break;
+            if (policy_lock)
+                AcquireSRWLockExclusive(policy_lock);
             runtime->last_error = error;
             runtime->error_stage = STATUS_ERROR_RECEIVE;
+            if (policy_lock)
+                ReleaseSRWLockExclusive(policy_lock);
             fprintf(stderr, "WinDivert receive failed (Windows error %lu).\n",
                     (unsigned long)error);
             return ERROR_DRIVER_RECV;
         }
 
+        if (policy_lock)
+            AcquireSRWLockExclusive(policy_lock);
         uint64_t now = timed ? GetTickCount64() : 0;
         enum packet_decision decision = packet_process(engine, &sink, packet, length, &address, now);
         if (decision == PACKET_FORWARD_UPDATED)
@@ -49,6 +55,8 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine) {
                 next_snapshot = now + 1000;
             }
         }
+        if (policy_lock)
+            ReleaseSRWLockExclusive(policy_lock);
     }
     return 0;
 }
@@ -58,6 +66,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     struct app_config *config = &portable;
     struct policy_set *policy = NULL;
     struct packet_engine engine = {0};
+    struct policy_reload reload = {0};
     bool managed = argc == 2 && !strcmp(argv[1], MANAGED_SERVICE_OPTION);
     char policy_file[MAX_PATH];
     int code = 0;
@@ -138,9 +147,19 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     status_publish(runtime, STATUS_READY, 0);
     if (!managed)
         status_publish_compatibility(runtime, config);
+    bool snapshots = status_writer_start(runtime);
+    if (policy && !policy->imported_profile[0]) {
+        if (!snapshots || !policy_reload_start(&reload, runtime, policy)) {
+            fputs("Cannot start managed policy monitoring.\n", stderr);
+            runtime->error_stage = STATUS_ERROR_TRACKER;
+            code = ERROR_CONFIG;
+            goto finished;
+        }
+        engine.policy_flows = &reload.flows;
+    }
     if (ready)
         ready(context);
-    code = run_packets(runtime, &engine);
+    code = run_packets(runtime, &engine, snapshots, reload.worker ? &reload.lock : NULL);
     if (!runtime->publish_status && runtime->tls_observation) {
         char summary[512];
         status_format_tls(summary, sizeof(summary), runtime->tls_observation);
@@ -148,6 +167,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     }
 
 finished:
+    policy_reload_stop(&reload);
     runtime_close(runtime);
     status_writer_stop(runtime);
     status_publish(runtime, code ? STATUS_FAILED : STATUS_STOPPED, code);

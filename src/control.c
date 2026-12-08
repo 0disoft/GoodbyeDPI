@@ -82,14 +82,20 @@ static void read_managed_status(struct control_status *view) {
     if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_MANAGED_STATUS_VALUE,
         RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, snapshot, &size) != ERROR_SUCCESS ||
         size != sizeof(*snapshot) || snapshot->schema != 2 ||
-        !deployment_matches(&snapshot->deployment, &view->configured) ||
+        !snapshot->deployment.generation || snapshot->deployment.generation > view->configured.generation ||
+        memcmp(snapshot->deployment.build, view->configured.build, sizeof(snapshot->deployment.build)) ||
         !status_record_valid(&snapshot->status))
         return;
+    bool configured = deployment_matches(&snapshot->deployment, &view->configured);
     if (view->service.dwCurrentState == SERVICE_STOPPED) {
-        if ((snapshot->status.phase != STATUS_STOPPED && snapshot->status.phase != STATUS_FAILED) ||
+        if (!configured || (snapshot->status.phase != STATUS_STOPPED && snapshot->status.phase != STATUS_FAILED) ||
             snapshot->status.result != view->service.dwServiceSpecificExitCode)
             return;
     } else {
+        // Only a running process may report an older, still-applied policy.
+        if (!configured && (view->service.dwCurrentState != SERVICE_RUNNING ||
+                            snapshot->deployment.generation == view->configured.generation))
+            return;
         if (snapshot->status.pid != view->service.dwProcessId)
             return;
         enum process_identity identity = process_started_at(snapshot->status.pid, snapshot->status.started_at);

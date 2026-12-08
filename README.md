@@ -473,14 +473,25 @@ DNS redirection and early TCP processing use the service-wide settings.
   to review a 0.x migration. The manager copies the active legacy INI and its
   lists into a protected policy revision with `imported-profile` referencing the
   selected profile. The original revision remains usable for rollback. Existing
-  v1.0 installations keep their current policy on binary updates unless an
+  v1.x installations keep their current policy on binary updates unless an
   explicit settings directory is supplied.
 - Use `.\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json`
   to review a policy-only change, then repeat the arguments with
   `-Action ActivatePolicy -ExpectedReview TOKEN -ExpectedGeneration GENERATION`
   using the preview's `ReviewToken` and `ActiveGeneration`. The binary revision
-  and service command line stay in place. A running service restarts for the
-  change. A stopped service stays stopped.
+  and service command line stay in place. In v1.1, a running service can apply
+  native policies live when the preset, TLS observation and capture filters stay
+  the same. Check `LiveActivation` and `RestartRequired` in the preview. Other
+  policy changes restart a running service. A stopped service stays stopped.
+- For a live change, newly tracked TCP connections use the new policy and
+  existing tracked connections retain theirs. Untracked traffic uses the policy
+  loaded when the service started. Tracking allows up to 16,384 connections and
+  expires idle entries after two minutes. The service retains up to four policy
+  revisions including the startup revision. When all slots are in use, wait for
+  idle connections to expire or use `-Restart` in both preview and activation.
+  `-Restart` also applies to `Rollback`. During a live change, controller status
+  can show different configured and applied generations until the service
+  acknowledges the new policy.
 - `PreviewProfile`, `SwitchProfile` and the controller's profile switch are
   available for legacy service registrations. Use the policy commands for v1.0
   managed deployments. File-based portable profiles and the portable CLI retain
@@ -501,7 +512,9 @@ In a disposable Windows VM, `tests/live-policy.ps1` exercises migration,
 policy-only activation, stale review rejection, recovery after a forced
 manager exit, downgrade to a stopped 0.x installation, and a clean install.
 `tests/verify-release.ps1` runs it after verifying the package and exercising
-the packaged driver.
+the packaged driver. On v1.1 and later it also runs `tests/live-reload.ps1`,
+which checks activation and recovery with the same service PID, generation
+changes during diagnostics, and restart and stopped-service cases.
 
 ## Manual service registration
 

@@ -24,11 +24,13 @@ struct policy_set {
     struct policy_rule rules[POLICY_LIMIT];
     size_t count;
     enum policy_mode unmatched;
+    enum builtin_profile_id preset;
     char imported_profile[PROFILE_NAME_MAX + 1];
 };
 
 int policy_load(struct policy_set *policy, const char *file);
 void policy_release(struct policy_set *policy);
+bool policy_reload_compatible(const struct policy_set *previous, const struct policy_set *candidate);
 enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host);
 void policy_write_preview(const struct policy_set *policy);
 int policy_check_command(int argc, char **argv);
