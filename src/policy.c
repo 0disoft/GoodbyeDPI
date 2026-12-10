@@ -255,11 +255,27 @@ void policy_share_domains(struct policy_set *policy, struct domain_pool *pool) {
         domain_policy_share(&policy->rules[i].domains, pool);
 }
 
+enum reload_field {
+    RELOAD_PRESET, RELOAD_OBSERVE_TLS, RELOAD_PACKET_FILTER, RELOAD_PASSIVE_FILTER, RELOAD_FIELD_COUNT
+};
+
+static void reload_fields(const struct policy_set *policy, const char *fields[RELOAD_FIELD_COUNT]) {
+    fields[RELOAD_PRESET] = builtin_profiles[policy->preset].name;
+    fields[RELOAD_OBSERVE_TLS] = json_bool(policy->base.observe_tls);
+    fields[RELOAD_PACKET_FILTER] = policy->base.filters.packet;
+    fields[RELOAD_PASSIVE_FILTER] = policy->base.filters.passive;
+}
+
 bool policy_reload_compatible(const struct policy_set *previous, const struct policy_set *candidate) {
-    return !previous->imported_profile[0] && !candidate->imported_profile[0] &&
-        previous->preset == candidate->preset && previous->base.observe_tls == candidate->base.observe_tls &&
-        !strcmp(previous->base.filters.packet, candidate->base.filters.packet) &&
-        !strcmp(previous->base.filters.passive, candidate->base.filters.passive);
+    if (previous->imported_profile[0] || candidate->imported_profile[0])
+        return false;
+    const char *before[RELOAD_FIELD_COUNT], *after[RELOAD_FIELD_COUNT];
+    reload_fields(previous, before);
+    reload_fields(candidate, after);
+    for (size_t i = 0; i < RELOAD_FIELD_COUNT; ++i)
+        if (strcmp(before[i], after[i]))
+            return false;
+    return true;
 }
 
 enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host) {
@@ -297,11 +313,20 @@ void policy_write_preview(const struct policy_set *policy) {
     fputs(",\"unmatched\":", stdout);
     json_write_string(mode_name(policy->unmatched));
     fputs(",\"reload_contract\":", stdout);
-    if (policy->imported_profile[0])
+    if (policy->imported_profile[0]) {
         fputs("null", stdout);
-    else
-        printf("{\"preset\":\"%s\",\"observe_tls\":%s}", builtin_profiles[policy->preset].name,
-               json_bool(policy->base.observe_tls));
+    } else {
+        const char *fields[RELOAD_FIELD_COUNT];
+        reload_fields(policy, fields);
+        printf("{\"preset\":\"%s\",\"observe_tls\":%s,\"comparison_key\":[",
+               fields[RELOAD_PRESET], fields[RELOAD_OBSERVE_TLS]);
+        for (size_t i = 0; i < RELOAD_FIELD_COUNT; ++i) {
+            if (i)
+                putchar(',');
+            json_write_string(fields[i]);
+        }
+        fputs("]}", stdout);
+    }
     fputs(",\"base_settings\":", stdout);
     struct compatibility_settings settings = compatibility_capture(&policy->base);
     compatibility_write_json(&settings);

@@ -6,12 +6,39 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($manager, [ref] $tokens, [ref] $errors)
 if ($errors) { throw ($errors | Out-String) }
 $functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-ManagedService','Start-ManagedService',
-    'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Switch-Revision'
+    'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Throw-ManagementError',
+    'Restore-FailedChange','Switch-Revision','Test-LivePolicyChange'
 foreach ($name in $functions) {
     $definition = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
     }, $false)
     . ([scriptblock]::Create($definition.Extent.Text))
+}
+
+function Read-PolicyPreview($Build, $Id) { $script:policyPreview }
+
+$policyService = @{ State = 'Running' }
+$policyBuild = @{ Id = 'build' }
+$activePolicy = @{ Format = 2; BuildId = 'build'; PolicyId = 'policy' }
+$legacyKey = [pscustomobject]@{ preset = 'default'; observe_tls = $false }
+$script:policyPreview = @{ reload_contract = $legacyKey }
+if (Test-LivePolicyChange $policyService $activePolicy $policyBuild $script:policyPreview) {
+    throw 'An older engine without the comparison key was accepted for live activation.'
+}
+$currentKey = [pscustomobject]@{ preset = 'default'; observe_tls = $false; comparison_key = @('default','false','packet','passive') }
+$candidatePolicy = @{ reload_contract = $currentKey }
+if (Test-LivePolicyChange $policyService $activePolicy $policyBuild $candidatePolicy) {
+    throw 'A mismatched contract format was accepted.'
+}
+$script:policyPreview = $candidatePolicy
+if (!(Test-LivePolicyChange $policyService $activePolicy $policyBuild $candidatePolicy)) {
+    throw 'Equivalent engine comparison keys were rejected.'
+}
+$different = @{ reload_contract = [pscustomobject]@{
+    preset = 'default'; observe_tls = $false; comparison_key = @('default','false','PACKET','passive')
+} }
+if (Test-LivePolicyChange $policyService $activePolicy $policyBuild $different) {
+    throw 'A changed capture filter was accepted as an eligible live change.'
 }
 
 $fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-recovery-' + [Guid]::NewGuid().ToString('N')))
@@ -128,12 +155,16 @@ function Check-RecoveryFailure([string] $Fault, [string] $ActivationError, [stri
     $script:starts = $script:stops = 0
     $script:nextState = $null
     $failure = ''
+    $operation = [pscustomobject]@{ Recovery = 'none' }
+    $code = $null
     try {
         Switch-Revision (Get-ManagedService) (Get-Paths $newId) 'default' | Out-Null
     } catch {
         $failure = $_.Exception.Message
+        $code = $_.Exception.Data['GoodbyeDPICode']
     }
-    if (!$failure.Contains($ActivationError) -or !$failure.Contains($RecoveryError)) {
+    if (!$failure.Contains($ActivationError) -or !$failure.Contains($RecoveryError) -or
+        $code -cne 'operation_failed' -or $operation.Recovery -cne 'failed') {
         throw "Both error causes are required for $Fault. Received: $failure"
     }
     if ($script:image -ne $ExpectedImage -or $script:state -ne 'Stopped' -or

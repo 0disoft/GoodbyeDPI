@@ -163,6 +163,8 @@ if ((Get-AuthenticodeSignature -LiteralPath (Join-Path $PreviousPackage 'goodbye
 }
 $candidatePolicy = @{}
 if ($AllowUnsignedCandidate) { $candidatePolicy.AllowUnsigned = $true }
+$oldVersion = [version](Get-Item -LiteralPath (Join-Path $PreviousPackage 'goodbyedpi.exe')).VersionInfo.ProductVersion
+$newVersion = [version](Get-Item -LiteralPath (Join-Path $CurrentPackage 'goodbyedpi.exe')).VersionInfo.ProductVersion
 
 try {
     & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $legacy.FullName -Profile local @previousPolicy
@@ -183,8 +185,19 @@ try {
         (Read-Service).PathName -cne $oldImage) {
         throw 'Migration preview did not preserve the legacy effective settings.'
     }
-    & $manager Update -PackageDirectory $CurrentPackage -ExpectedReview $review.ReviewToken @candidatePolicy
+    if ($newVersion -ge [version]'1.4') {
+        $update = & $manager Update -PackageDirectory $CurrentPackage -ExpectedReview $review.ReviewToken -Json @candidatePolicy |
+            ConvertFrom-Json
+    } else {
+        & $manager Update -PackageDirectory $CurrentPackage -ExpectedReview $review.ReviewToken @candidatePolicy
+    }
     $migrated = Read-Status
+    if ($newVersion -ge [version]'1.4' -and ($update.Action -cne 'Update' -or
+        $update.Result -cne 'applied' -or $update.Code -cne 'ok' -or $update.LiveActivation -or
+        $update.RequestedGeneration -cne $migrated.engine.policy_generation -or
+        $update.AppliedGeneration -cne $migrated.engine.policy_generation)) {
+        throw 'Update did not return a receipt for the running generation.'
+    }
     $first = Read-Report
     $v2Image = (Read-Service).PathName
     if ($migrated.schema_version -ne 2 -or $migrated.engine.phase -cne 'ready' -or !$migrated.engine.process_identity_verified -or
@@ -258,6 +271,27 @@ try {
         throw 'Fresh v2 installation did not load its selected preset.'
     }
     Write-Output 'Policy rollback, downgrade of a stopped service and fresh v2 installation passed.'
+
+    if ($newVersion -ge [version]'1.4' -and $oldVersion -ge [version]'1.1' -and $oldVersion -lt [version]'1.4') {
+        & $manager Uninstall
+        & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $native.FullName @previousPolicy
+        $previous = Read-Status
+        $legacyReview = & $manager PreviewPolicy -SettingsDirectory $native.FullName -Json | ConvertFrom-Json
+        if ($legacyReview.LiveActivation -or !$legacyReview.RestartRequired -or !$legacyReview.Policy.reload_contract -or
+            $legacyReview.Policy.reload_contract.PSObject.Properties['comparison_key']) {
+            throw 'The manager did not require a restart with the installed older engine.'
+        }
+        $guard = @{ ExpectedGeneration = $legacyReview.ActiveGeneration; ExpectedReview = $legacyReview.ReviewToken }
+        $legacyResult = & $manager ActivatePolicy -SettingsDirectory $native.FullName -Json @guard | ConvertFrom-Json
+        $legacyApplied = Read-Status
+        if ($legacyResult.Code -cne 'ok' -or $legacyResult.Result -cne 'applied' -or $legacyResult.LiveActivation -or
+            $legacyResult.AppliedGeneration -cne $legacyApplied.engine.policy_generation -or
+            $legacyApplied.engine.run_id -ceq $previous.engine.run_id -or
+            [uint64]$legacyApplied.engine.policy_generation -le [uint64]$previous.engine.policy_generation) {
+            throw 'The new manager could not apply policy by restarting the older engine.'
+        }
+        Write-Output 'An older engine without the comparison key applied policy after restarting.'
+    }
 } finally {
     if (Read-Service) { & $manager Uninstall }
 }

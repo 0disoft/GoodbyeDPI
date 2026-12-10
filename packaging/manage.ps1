@@ -449,12 +449,31 @@ function Resolve-ServiceChange {
     return 'restored'
 }
 
+function Throw-ManagementError([string] $Code, [string] $Message) {
+    $failure = [InvalidOperationException]::new($Message)
+    $failure.Data['GoodbyeDPICode'] = $Code
+    throw $failure
+}
+
+function Restore-FailedChange($Failure) {
+    try {
+        $recovery = Resolve-ServiceChange
+        if ($operation) { $operation.Recovery = $recovery }
+    } catch {
+        if ($operation) { $operation.Recovery = 'failed' }
+        $code = $Failure.Exception.Data['GoodbyeDPICode']
+        if (!$code) { $code = 'operation_failed' }
+        Throw-ManagementError $code "Activation failed: $Failure Recovery also failed: $_"
+    }
+    throw $Failure
+}
+
 function Switch-Revision($Service, $Paths, [string] $Name) {
     $previous = $null
     if ($Service) {
         $current = Get-ManagedService
         if (!$current -or $current.PathName -ne $Service.PathName -or $current.State -ne $Service.State) {
-            throw 'The active revision or service state changed during validation. Review the change again.'
+            Throw-ManagementError 'service_changed' 'The active revision or service state changed during validation. Review the change again.'
         }
         $previous = Get-ActiveRevision $current
         $Service = $current
@@ -489,16 +508,14 @@ function Switch-Revision($Service, $Paths, [string] $Name) {
         Write-ChangeJournal $change 'started'
         Write-ChangeJournal $change 'committed'
     } catch {
-        $failure = $_
-        try {
-            Resolve-ServiceChange | Out-Null
-        } catch {
-            throw "Activation failed: $failure Recovery also failed: $_"
-        }
-        throw $failure
+        Restore-FailedChange $_
     }
     [IO.File]::Delete($journal)
-    Write-Output "Active revision: $($Paths.Id)  Profile: $Name"
+    if ($operation) {
+        $operation.Result = if ($running) { 'applied' } else { 'configured' }
+    } else {
+        Write-Output "Active revision: $($Paths.Id)  Profile: $Name"
+    }
 }
 
 function Remove-UnactivatedRevision($Paths) {
@@ -884,26 +901,34 @@ function Assert-Deployment($Deployment) {
     else { Test-Profile $paths $Deployment.Profile }
 }
 
-function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
-    if ($Deployment.Format -ne 2) { return }
-    $expected = [Convert]::ToUInt64($Deployment.Generation, 16).ToString()
+function Get-DeploymentStatus($Deployment) {
     $paths = Get-Paths $Deployment.BuildId
     $control = $paths.Clone()
     $control.Engine = Join-Path $paths.Directory 'goodbyedpi-control.exe'
+    Assert-Directory $control.Directory
+    Assert-RegularFile (Get-Item -LiteralPath $control.Engine -Force)
+    Invoke-ProfileCommand $control '--status --json' 'policy readiness check' | ConvertFrom-Json
+}
+
+function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
+    if ($Deployment.Format -ne 2) { return }
+    $expected = [Convert]::ToUInt64($Deployment.Generation, 16).ToString()
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
-        $status = Invoke-ProfileCommand $control '--status --json' 'policy readiness check' | ConvertFrom-Json
+        $status = Get-DeploymentStatus $Deployment
         if ($SameProcess -and $status.service_pid -ne $SameProcess) {
-            throw 'The service process changed during live policy activation.'
+            Throw-ManagementError 'service_changed' 'The service process changed during live policy activation.'
         }
         if ($status.engine.process_identity_verified -and $status.configured_deployment.policy_id -ceq $Deployment.PolicyId -and
             $status.policy_activation.generation -ceq $expected) {
-            switch -CaseSensitive ($status.policy_activation.result) {
-                'policy_load_failed' { throw 'Live policy activation failed (policy_load_failed). Check the staged policy and domain lists, then review the change again.' }
-                'restart_required' { throw 'Live policy activation requires a restart (restart_required). Review and apply the change with -Restart.' }
-                'policy_slots_full' { throw 'All policy slots are in use (policy_slots_full). Wait for old connections to close or review and apply the change with -Restart.' }
-                'out_of_memory' { throw 'The service could not allocate the staged policy (out_of_memory). Free memory and retry after reviewing the change.' }
+            $result = $status.policy_activation.result
+            $message = switch -CaseSensitive ($result) {
+                'policy_load_failed' { 'Live policy activation failed (policy_load_failed). Check the staged policy and domain lists, then review the change again.' }
+                'restart_required' { 'Live policy activation requires a restart (restart_required). Review and apply the change with -Restart.' }
+                'policy_slots_full' { 'All policy slots are in use (policy_slots_full). Wait for old connections to close or review and apply the change with -Restart.' }
+                'out_of_memory' { 'The service could not allocate the staged policy (out_of_memory). Free memory and retry after reviewing the change.' }
             }
+            if ($message) { Throw-ManagementError $result $message }
         }
         if ($status.schema_version -eq 2 -and $status.service_state -ceq 'running' -and
             $status.engine.phase -ceq 'ready' -and $status.engine.process_identity_verified -and
@@ -912,7 +937,7 @@ function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
         }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw 'The service did not acknowledge the expected policy generation.'
+    Throw-ManagementError 'activation_timeout' 'The service did not acknowledge the expected policy generation.'
 }
 
 function Write-DeploymentHistory($Deployment, $Previous) {
@@ -968,6 +993,9 @@ function Resolve-DeploymentChange($Change) {
     $candidateImage = Get-DeploymentImage $Change.Candidate
     $previousValue = Convert-Activation $Change.Previous
     $candidateValue = Convert-Activation $Change.Candidate
+    if ($operation -and $Action -eq 'Recover' -and $candidateValue) {
+        $operation.RequestedGeneration = [Convert]::ToUInt64($Change.Candidate.Generation, 16).ToString()
+    }
     $current = Get-ManagedService
     $value = Get-ActivationValue
     if ($current -and $current.PathName -cne $previousImage -and $current.PathName -cne $candidateImage) {
@@ -1007,19 +1035,23 @@ function Resolve-DeploymentChange($Change) {
 }
 
 function Switch-Deployment($Service, $Candidate, [switch] $Live) {
+    $value = Convert-Activation $Candidate
+    if ($operation) {
+        if ($value) { $operation.RequestedGeneration = [Convert]::ToUInt64($Candidate.Generation, 16).ToString() }
+        $operation.LiveActivation = [bool]$Live
+    }
     $current = Get-ManagedService
     if ([bool]$Service -ne [bool]$current -or
         ($Service -and ($Service.PathName -cne $current.PathName -or $Service.State -cne $current.State))) {
-        throw 'The service changed during validation. Review the change again.'
+        Throw-ManagementError 'service_changed' 'The service changed during validation. Review the change again.'
     }
     if ($Service -and $Service.State -cnotin 'Running','Stopped') { throw 'Wait for the service transition to finish.' }
     $previous = Get-Deployment $current
-    $value = Convert-Activation $Candidate
     $image = Get-DeploymentImage $Candidate
     $running = !$Service -or $Service.State -ceq 'Running'
     if ($Live -and (!$current -or !$current.ProcessId -or $current.State -cne 'Running' -or
                     $previous.Format -ne 2 -or $Candidate.Format -ne 2 -or $current.PathName -cne $image)) {
-        throw 'The service is no longer eligible for live policy activation. Review the change again.'
+        Throw-ManagementError 'service_changed' 'The service is no longer eligible for live policy activation. Review the change again.'
     }
     $change = [pscustomobject]@{
         Schema = 2; Previous = $previous; Candidate = $Candidate; WasRunning = $running
@@ -1050,12 +1082,12 @@ function Switch-Deployment($Service, $Candidate, [switch] $Live) {
         }
         Write-ChangeJournal $change 'committed'
     } catch {
-        $failure = $_
-        try { Resolve-ServiceChange | Out-Null } catch { throw "Activation failed: $failure Recovery also failed: $_" }
-        throw $failure
+        Restore-FailedChange $_
     }
     [IO.File]::Delete($journal)
-    if ($value) {
+    if ($operation) {
+        $operation.Result = if ($running) { 'applied' } else { 'configured' }
+    } elseif ($value) {
         $application = if ($Live) { ' (live)' } else { '' }
         Write-Output "Active policy: $($Candidate.PolicyId)  Generation: $($Candidate.Generation)$application"
     }
@@ -1067,9 +1099,19 @@ function Test-LivePolicyChange($Service, $Active, $Build, $CandidatePolicy) {
         $Active.BuildId -cne $Build.Id -or !$CandidatePolicy.reload_contract) {
         return $false
     }
-    $previous = Read-PolicyPreview $Build $Active.PolicyId
-    return [bool]($previous.reload_contract -and $previous.reload_contract.preset -ceq $CandidatePolicy.reload_contract.preset -and
-        $previous.reload_contract.observe_tls -eq $CandidatePolicy.reload_contract.observe_tls)
+    $before = (Read-PolicyPreview $Build $Active.PolicyId).reload_contract
+    $after = $CandidatePolicy.reload_contract
+    $left = $before.comparison_key
+    $right = $after.comparison_key
+    if ($left -isnot [array] -or $right -isnot [array] -or !$left.Count -or $left.Count -ne $right.Count) {
+        return $false
+    }
+    for ($i = 0; $i -lt $left.Count; ++$i) {
+        if ($left[$i] -isnot [string] -or $right[$i] -isnot [string] -or $left[$i] -cne $right[$i]) {
+            return $false
+        }
+    }
+    return $true
 }
 
 function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId) {
@@ -1121,10 +1163,10 @@ function Invoke-DeploymentAction($Service) {
     if ($Action -eq 'Install' -and $Service) { throw 'GoodbyeDPI already has a service. Use Update.' }
     if ($Action -ne 'Install' -and !$Service) { throw 'The managed GoodbyeDPI service is not installed.' }
     if ($ExpectedRevision -and ($active.Format -ne 1 -or $ExpectedRevision -cne $active.BuildId)) {
-        throw 'The legacy revision changed. Review the change again.'
+        Throw-ManagementError 'stale_revision' 'The legacy revision changed. Review the change again.'
     }
     if ($ExpectedGeneration -and ($active.Format -ne 2 -or $ExpectedGeneration -cne [Convert]::ToUInt64($active.Generation, 16).ToString())) {
-        throw 'The policy generation changed. Review the change again.'
+        Throw-ManagementError 'stale_generation' 'The policy generation changed. Review the change again.'
     }
     switch ($Action) {
         'Uninstall' {
@@ -1179,7 +1221,7 @@ function Invoke-DeploymentAction($Service) {
                 $review = Get-PolicyReview $Service $active $build $policyId
                 if ($Action -in 'PreviewUpdate','PreviewPolicy') { Write-ManagementResult $review; return }
                 if ($ExpectedReview -and $ExpectedReview -cne $review.ReviewToken) {
-                    throw 'The reviewed change no longer matches the service or candidate files. Review the change again.'
+                    Throw-ManagementError 'stale_review' 'The reviewed change no longer matches the service or candidate files. Review the change again.'
                 }
                 $candidate = [pscustomobject]@{ Format = 2; BuildId = $build.Id; PolicyId = $policyId; Generation = (New-PolicyGeneration) }
                 $usesStage = $true
@@ -1201,22 +1243,58 @@ function Write-ManagementResult($Result) {
     else { $Result }
 }
 
+function Write-OperationResult([string] $Result, [string] $Code) {
+    $configured = $null
+    $applied = $null
+    if ($lock) {
+        try {
+            $service = Get-ManagedService
+            $deployment = Get-Deployment $service
+            if ($deployment.Format -eq 2) {
+                $configured = [Convert]::ToUInt64($deployment.Generation, 16).ToString()
+                if ($service.State -ceq 'Running') {
+                    $status = Get-DeploymentStatus $deployment
+                    if ($status.schema_version -eq 2 -and $status.service_state -ceq 'running' -and
+                        $status.service_pid -eq $service.ProcessId -and $status.engine.phase -ceq 'ready' -and
+                        $status.engine.process_identity_verified -and
+                        $status.configured_deployment.generation -ceq $configured -and
+                        $status.configured_deployment.build_id -ceq $deployment.BuildId -and
+                        $status.configured_deployment.policy_id -ceq $deployment.PolicyId) {
+                        $applied = $status.engine.policy_generation
+                    }
+                }
+            }
+        } catch {
+            # An unavailable status query must not replace the operation's outcome.
+        }
+    }
+    Write-ManagementResult ([pscustomobject]@{
+        SchemaVersion = 1; Action = $Action; Result = $Result; Code = $Code
+        RequestedGeneration = $operation.RequestedGeneration
+        ConfiguredGeneration = $configured; AppliedGeneration = $applied
+        LiveActivation = $operation.LiveActivation; Recovery = $operation.Recovery
+    })
+}
+
 $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
+$operation = if ($Json -and $Action -in 'ActivatePolicy','Install','Update','Rollback','Recover') {
+    [pscustomobject]@{ Result = $null; RequestedGeneration = $null; LiveActivation = $null; Recovery = 'none' }
+}
 try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
     if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy') -or
         ($ReviewInDialog -and ($Action -ne 'SwitchProfile' -or $ExpectedReview)) -or
-        ($Json -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','Recover') -or
+        ($Json -and !$operation -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy') -or
         ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy')) -or
         ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','Rollback')) {
-        throw 'Invalid review options for this action.'
+        Throw-ManagementError 'invalid_options' 'Invalid review options for this action.'
     }
     if (($AllowUnsigned -and $ExpectedPublisher) -or
         (($AllowUnsigned -or $ExpectedPublisher) -and $Action -notin 'Install','Update','PreviewUpdate')) {
-        throw 'Invalid publisher options for this action.'
+        Throw-ManagementError 'invalid_options' 'Invalid publisher options for this action.'
     }
     $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
@@ -1231,7 +1309,11 @@ try {
     $history = Join-Path $root 'deployments'
     $journal = Join-Path $root 'service-change.json'
     if (!(Test-Path -LiteralPath $root)) {
-        if ($Action -eq 'Recover') { Write-ManagementResult ([pscustomobject]@{ Recovery = 'none' }); return }
+        if ($Action -eq 'Recover') {
+            if ($operation) { Write-OperationResult 'no_change' 'ok' }
+            else { Write-ManagementResult ([pscustomobject]@{ Recovery = 'none' }) }
+            return
+        }
         if ($Action -ne 'Install') { throw 'The managed GoodbyeDPI service is not installed.' }
         New-Item -ItemType Directory -Path $root | Out-Null
         Protect-Root
@@ -1246,12 +1328,26 @@ try {
         throw 'A service change is pending recovery. Run Recover before reviewing another change.'
     }
     if (!$preview) {
-        $recovery = Resolve-ServiceChange
+        try {
+            $recovery = Resolve-ServiceChange
+        } catch {
+            if ($operation) {
+                $operation.Recovery = 'failed'
+                Throw-ManagementError 'recovery_failed' $_.Exception.Message
+            }
+            throw
+        }
+        if ($operation) { $operation.Recovery = $recovery }
         if ($Action -eq 'Recover') {
-            Write-ManagementResult ([pscustomobject]@{ Recovery = $recovery })
+            if ($operation) {
+                $result = if ($recovery -eq 'none') { 'no_change' } else { 'recovered' }
+                Write-OperationResult $result 'ok'
+            } else {
+                Write-ManagementResult ([pscustomobject]@{ Recovery = $recovery })
+            }
             return
         }
-        if ($recovery -ne 'none') { Write-Warning "Previous service change recovery: $recovery." }
+        if (!$operation -and $recovery -ne 'none') { Write-Warning "Previous service change recovery: $recovery." }
     }
     $service = Get-ManagedService
     $deploymentAction = ($service -and $service.PathName -clike '* --managed-service-v2') -or
@@ -1268,6 +1364,7 @@ try {
             Assert-Directory $directory
         }
         Invoke-DeploymentAction $service
+        if ($operation) { Write-OperationResult $operation.Result 'ok' }
         return
     }
     if ($ExpectedGeneration) { throw 'A v2 deployment is required for -ExpectedGeneration.' }
@@ -1281,7 +1378,7 @@ try {
             { $_ -in 'Update','PreviewUpdate','SwitchProfile','PreviewProfile' } {
                 $switchProfile = $Action -in 'SwitchProfile','PreviewProfile'
                 if ($ExpectedRevision -and $ExpectedRevision -cne $active.Id) {
-                    throw 'The active revision changed. Review the service change again.'
+                    Throw-ManagementError 'stale_revision' 'The active revision changed. Review the service change again.'
                 }
                 if ($switchProfile) {
                     if (!$Profile -or $SettingsDirectory -or $PSBoundParameters.ContainsKey('PackageDirectory')) {
@@ -1321,7 +1418,7 @@ try {
                         $review = Get-ChangeReview $service $active $candidate $Profile $kind
                         if ($preview) { Write-ManagementResult $review; break }
                         if ($review.ReviewToken -cne $reviewToken) {
-                            throw 'The reviewed change no longer matches the service or candidate files. Review the service change again.'
+                            Throw-ManagementError 'stale_review' 'The reviewed change no longer matches the service or candidate files. Review the service change again.'
                         }
                     }
                     if ($noChange) { Write-Output "Profile '$Profile' is already active."; break }
@@ -1347,6 +1444,14 @@ try {
             }
         }
     }
+    if ($operation) { Write-OperationResult $operation.Result 'ok' }
+} catch {
+    if ($operation) {
+        $code = $_.Exception.Data['GoodbyeDPICode']
+        if (!$code) { $code = 'operation_failed' }
+        Write-OperationResult 'failed' $code
+    }
+    throw
 } finally {
     if ($lock) { $lock.Dispose() }
     if ($registry) { $registry.Dispose() }

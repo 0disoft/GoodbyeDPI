@@ -7,6 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $manager = Join-Path $CurrentPackage 'manage.ps1'
 $control = Join-Path $CurrentPackage 'goodbyedpi-control.exe'
+$version = [version](Get-Item -LiteralPath $control).VersionInfo.ProductVersion
+$structured = $version -ge [version]'1.4'
 $fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-live-reload-' + [Guid]::NewGuid().ToString('N')))
 $before = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'before')
 $after = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'after')
@@ -39,6 +41,23 @@ function Read-Status {
         if (!$process.WaitForExit(10000)) { $process.Kill(); throw 'Status timed out.' }
         if ($process.ExitCode) { throw "Status failed: $($process.ExitCode)." }
         $text.GetAwaiter().GetResult() | ConvertFrom-Json
+    } finally { $process.Dispose() }
+}
+
+function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $ExpectedExit = 0) {
+    $command = '-NoProfile -ExecutionPolicy RemoteSigned -File "{0}" {1} -Json' -f $Script,$Arguments
+    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'), $command)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $text = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(90000)) { $process.Kill(); throw 'Management command timed out.' }
+        $errorText = $errors.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne $ExpectedExit) { throw "Unexpected manager exit ($($process.ExitCode)): $errorText" }
+        [pscustomobject]@{ Result = ($text.GetAwaiter().GetResult() | ConvertFrom-Json); Stderr = $errorText }
     } finally { $process.Dispose() }
 }
 
@@ -100,9 +119,16 @@ if ($Live) {
     Set-Content -LiteralPath (Join-Path $fixture.FullName 'invalid-policy.ini') -Value $InvalidPolicy -Encoding Ascii
     [IO.File]::WriteAllText($fault, $point.Replace($source, { $replacement }, 1))
     $message = $null
-    try {
-        & $fault ActivatePolicy -SettingsDirectory $reject.FullName
-    } catch { $message = $_.Exception.Message }
+    $failure = $null
+    if ($structured) {
+        $response = Invoke-JsonManager $fault ('-Action ActivatePolicy -SettingsDirectory "{0}"' -f $reject.FullName) 1
+        $message = $response.Stderr
+        $failure = $response.Result
+    } else {
+        try {
+            & $fault ActivatePolicy -SettingsDirectory $reject.FullName
+        } catch { $message = $_.Exception.Message }
+    }
     if (!$message -or !$message.Contains("($Kind)")) {
         throw "The manager did not report the engine's rejection ($Kind). Result was [$message]."
     }
@@ -113,6 +139,15 @@ if ($Live) {
         $restored.policy_activation.result -ceq $Kind) {
         throw 'A rejection did not restore the previous policy or left a stale result.'
     }
+    if ($structured -and ($failure.SchemaVersion -ne 1 -or $failure.Action -cne 'ActivatePolicy' -or
+        $failure.Result -cne 'failed' -or $failure.Code -cne $Kind -or $failure.Recovery -cne 'restored' -or
+        !$failure.LiveActivation -or $failure.RequestedGeneration -isnot [string] -or
+        [uint64]$failure.RequestedGeneration -le [uint64]$old.engine.policy_generation -or
+        [uint64]$failure.RequestedGeneration -ge [uint64]$restored.engine.policy_generation -or
+        $failure.AppliedGeneration -cne $restored.engine.policy_generation -or
+        $failure.ConfiguredGeneration -cne $restored.configured_deployment.generation)) {
+        throw "The JSON receipt did not distinguish the rejected and restored generations: $($failure | ConvertTo-Json -Compress)"
+    }
     Write-Output "The engine reported $Kind and the manager recovered in place."
 }
 
@@ -120,8 +155,19 @@ if (Read-Service) { throw 'Use a disposable Windows VM without an installed Good
 $install = @{}
 if ($AllowUnsignedCandidate) { $install.AllowUnsigned = $true }
 try {
-    & $manager Install -PackageDirectory $CurrentPackage -SettingsDirectory $before.FullName @install
+    if ($structured) {
+        $installed = & $manager Install -PackageDirectory $CurrentPackage -SettingsDirectory $before.FullName -Json @install |
+            ConvertFrom-Json
+    } else {
+        & $manager Install -PackageDirectory $CurrentPackage -SettingsDirectory $before.FullName @install
+    }
     $baseline = Read-Status
+    if ($structured -and ($installed.Action -cne 'Install' -or $installed.Result -cne 'applied' -or
+        $installed.Code -cne 'ok' -or $installed.LiveActivation -or
+        $installed.RequestedGeneration -cne $baseline.engine.policy_generation -or
+        $installed.AppliedGeneration -cne $baseline.engine.policy_generation)) {
+        throw 'Install did not return a receipt for the running generation.'
+    }
     $review = & $manager PreviewPolicy -SettingsDirectory $after.FullName -Json | ConvertFrom-Json
     $restart = & $manager PreviewPolicy -SettingsDirectory $after.FullName -Restart -Json | ConvertFrom-Json
     if (!$review.LiveActivation -or $review.RestartRequired -or $review.ReviewToken -ceq $restart.ReviewToken -or
@@ -175,12 +221,32 @@ try {
         $diagnosis.after.applied_generation -cne $applied.engine.policy_generation) {
         throw 'The live policy generation did not advance.'
     }
-    & $manager Rollback
+    if ($structured) {
+        $stale = Invoke-JsonManager $manager ('-Action ActivatePolicy -SettingsDirectory "{0}" -ExpectedGeneration {1}' -f
+            $after.FullName,$baseline.engine.policy_generation) 1
+        $wrongReview = Invoke-JsonManager $manager ('-Action ActivatePolicy -SettingsDirectory "{0}" -ExpectedReview {1}' -f
+            $after.FullName,('0' * 64)) 1
+        if ($stale.Result.Code -cne 'stale_generation' -or $wrongReview.Result.Code -cne 'stale_review' -or
+            $stale.Result.RequestedGeneration -or $wrongReview.Result.RequestedGeneration -or
+            $stale.Result.AppliedGeneration -cne $applied.engine.policy_generation -or
+            $wrongReview.Result.AppliedGeneration -cne $applied.engine.policy_generation) {
+            throw 'A stale request produced the wrong result or changed the applied policy.'
+        }
+        $rollback = (Invoke-JsonManager $manager '-Action Rollback').Result
+    } else {
+        & $manager Rollback
+    }
     $rolledBack = Read-Status
     Assert-SameProcess $baseline $rolledBack
     if ($rolledBack.configured_deployment.policy_id -cne $baseline.configured_deployment.policy_id -or
         [uint64]$rolledBack.engine.policy_generation -le [uint64]$applied.engine.policy_generation) {
         throw 'Live rollback did not restore the previous policy under a fresh generation.'
+    }
+    if ($structured -and ($rollback.Result -cne 'applied' -or $rollback.Code -cne 'ok' -or !$rollback.LiveActivation -or
+        $rollback.RequestedGeneration -cne $rollback.AppliedGeneration -or
+        $rollback.AppliedGeneration -cne $rolledBack.engine.policy_generation -or
+        $rollback.ConfiguredGeneration -cne $rolledBack.configured_deployment.generation)) {
+        throw 'Live rollback did not return the applied generation.'
     }
     Write-Output 'Live apply, same-process probe transition and rollback passed.'
 
@@ -198,6 +264,11 @@ try {
         [uint64]$recovered.engine.policy_generation -le [uint64]$interrupted.engine.policy_generation) {
         throw 'Interrupted activation did not restore the previous policy without restarting.'
     }
+    if ($structured -and ($result.Result -cne 'recovered' -or $result.Code -cne 'ok' -or
+        $result.RequestedGeneration -cne $interrupted.engine.policy_generation -or
+        $result.AppliedGeneration -cne $recovered.engine.policy_generation)) {
+        throw 'Recovery JSON did not identify the interrupted and recovered generations.'
+    }
     & $manager Rollback
     $history = Read-Status
     Assert-SameProcess $baseline $history
@@ -206,7 +277,7 @@ try {
     }
     Write-Output 'Interrupted live activation and compensation history passed.'
 
-    if ([version](Get-Item -LiteralPath $control).VersionInfo.ProductVersion -ge [version]'1.3') {
+    if ($version -ge [version]'1.3') {
         Assert-ActivationRejected 'policy_load_failed' 'version = invalid'
         Assert-ActivationRejected 'restart_required' (@('version = 2','preset = default','unmatched = pass') -join [Environment]::NewLine)
     }
@@ -219,7 +290,17 @@ try {
     Stop-Service -Name GoodbyeDPI
     $review = & $manager PreviewPolicy -SettingsDirectory $after.FullName -Json | ConvertFrom-Json
     if ($review.RestartRequired -or $review.LiveActivation) { throw 'A stopped service should stay stopped.' }
-    & $manager ActivatePolicy -SettingsDirectory $after.FullName -ExpectedReview $review.ReviewToken
+    if ($structured) {
+        $stopped = (Invoke-JsonManager $manager ('-Action ActivatePolicy -SettingsDirectory "{0}" -ExpectedReview {1}' -f
+            $after.FullName,$review.ReviewToken)).Result
+        if ($stopped.Result -cne 'configured' -or $stopped.Code -cne 'ok' -or $stopped.LiveActivation -or
+            !$stopped.RequestedGeneration -or $stopped.RequestedGeneration -cne $stopped.ConfiguredGeneration -or
+            $null -ne $stopped.AppliedGeneration) {
+            throw 'A stopped service reported an applied generation.'
+        }
+    } else {
+        & $manager ActivatePolicy -SettingsDirectory $after.FullName -ExpectedReview $review.ReviewToken
+    }
     if ((Read-Service).State -cne 'Stopped') { throw 'Policy activation started a stopped service.' }
     Start-Service -Name GoodbyeDPI
     $restarted = Read-Status

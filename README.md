@@ -226,6 +226,22 @@ mode = pass
 
 Add `-Restart` to force a service restart if all policy slots are occupied by active connections. `--status --json` reports the outcome under `policy_activation`.
 
+In v1.4.0, the native policy preview includes `reload_contract.comparison_key`.
+The manager and running engine compare the same preset, TLS observer setting
+and compiled capture filters. A running engine whose preview omits the
+comparison key applies policy changes through a service restart.
+
+Use `-Json` with `Install`, `Update`, `ActivatePolicy`, `Rollback` or `Recover`
+for a versioned operation result. `RequestedGeneration`, `ConfiguredGeneration`
+and `AppliedGeneration` are decimal strings when known. For a stopped or
+unverified service, `AppliedGeneration` is null. `Result` reports `applied`,
+`configured` (service remains stopped), `recovered`, `no_change` or `failed`.
+`Code` reports `ok` or a stable reason such as `stale_review`, `stale_generation`,
+`policy_load_failed`, `restart_required` or `activation_timeout`. `Recovery`
+reports `none`, `restored`, `committed` or `failed`. A rejected activation can
+report a different applied generation after recovery. Failures retain a
+nonzero process exit code and a human-readable error on stderr.
+
 ### Manual service registration
 
 From an elevated Command Prompt (validate flags with `--check-config` first):

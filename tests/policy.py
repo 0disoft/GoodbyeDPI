@@ -51,7 +51,10 @@ include = pass.txt
         assert report["schema_version"] == 2 and report["unmatched"] == "pass", report
         assert [rule["id"] for rule in report["rules"]] == ["bypass", "change"], report
         assert report["base_settings"]["observe_tls"] and not report["base_settings"]["quic_block"], report
-        assert report["reload_contract"] == {"preset": "keep-http3", "observe_tls": True}, report
+        contract = report["reload_contract"]
+        assert contract["preset"] == "keep-http3" and contract["observe_tls"] is True, report
+        key = contract["comparison_key"]
+        assert len(key) == 4 and key[:2] == ["keep-http3", "true"] and all(isinstance(field, str) for field in key), key
         run(benchmark, "verify-managed-policy", path)
 
         (directory / "equivalent.txt").write_bytes(b"# alternate source\r\nEXAMPLE.test.\r\nexample.test\r\n")
@@ -61,6 +64,11 @@ include = pass.txt
         second.write_text(first.read_text(encoding="ascii").replace("include.txt", "equivalent.txt")
                           .replace("exclude.txt", "pass.txt").replace("http-host-case", "pass"), encoding="ascii")
         run(benchmark, "verify-policy-sharing", first, second)
+        for candidate in (first, second):
+            assert json.loads(run(control, "--preview-policy-json", candidate))["reload_contract"]["comparison_key"] == key
+        for changed in (native.replace("keep-http3", "default"), native.replace("observe-tls = true", "observe-tls = false")):
+            path.write_text(changed, encoding="ascii")
+            assert json.loads(run(control, "--preview-policy-json", path))["reload_contract"]["comparison_key"] != key
 
         for bad in (native.replace("priority = 10", "priority = 20"),
                     native.replace("include = pass.txt", r"include = ..\pass.txt"),

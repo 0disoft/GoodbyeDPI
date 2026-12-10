@@ -226,6 +226,17 @@ mode = pass
 
 모든 정책 슬롯이 활성 연결로 차 있는 경우 서비스 재시작을 강제하려면 `-Restart`를 추가하세요. `--status --json`은 `policy_activation` 항목 아래에 결과를 보고합니다.
 
+v1.4.0부터 네이티브 정책 미리보기에 `reload_contract.comparison_key`가 포함됩니다.
+관리 스크립트와 엔진은 프리셋, TLS 관찰 설정, 캡처 필터를 같은 기준으로 비교합니다.
+실행 중인 구형 엔진이 비교 키를 제공하지 않으면 서비스를 재시작해 정책을 적용합니다.
+
+`Install`, `Update`, `ActivatePolicy`, `Rollback`, `Recover`에 `-Json`을 추가하면
+작업 결과를 받을 수 있습니다. `RequestedGeneration`, `ConfiguredGeneration`,
+`AppliedGeneration`은 확인 가능한 경우 10진 문자열로 기록됩니다. 서비스가 중지됐거나
+실행 상태를 검증할 수 없으면 `AppliedGeneration`은 null입니다.
+`Result`와 `Code`는 성공 여부와 사유를, `Recovery`는 복구 상태를 나타냅니다.
+실패 시에도 JSON을 출력하며 프로세스 종료 코드는 0이 아닙니다.
+
 ### 수동 서비스 등록
 
 관리자 권한 명령 프롬프트에서 실행하세요(먼저 `--check-config`로 플래그를 검증하세요).
