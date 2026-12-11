@@ -580,7 +580,7 @@ function New-Revision($Previous, [string] $Name, [string] $SourceDirectory = $Pa
         }
         return $paths
     } catch {
-        Remove-UnactivatedRevision $paths
+        Remove-StagedFiles $paths '' $_
         throw
     }
 }
@@ -811,6 +811,24 @@ function Remove-PolicyStage([string] $Id) {
     Remove-Item -LiteralPath $path -Recurse -Force
 }
 
+function Remove-StagedFiles($Build, [string] $PolicyId, [Management.Automation.ErrorRecord] $Failure) {
+    $cleanupFailures = @()
+    if ($PolicyId) {
+        try { Remove-PolicyStage $PolicyId } catch { $cleanupFailures += $_ }
+    }
+    if ($Build) {
+        try { Remove-UnactivatedRevision $Build } catch { $cleanupFailures += $_ }
+    }
+    if (!$cleanupFailures.Count) { return }
+    if (!$Failure -and $cleanupFailures.Count -eq 1) { throw $cleanupFailures[0] }
+
+    $detail = ($cleanupFailures | ForEach-Object { $_.Exception.Message }) -join [Environment]::NewLine
+    $code = if ($Failure) { $Failure.Exception.Data['GoodbyeDPICode'] }
+    if (!$code) { $code = 'operation_failed' }
+    if ($Failure) { Throw-ManagementError $code "$($Failure.Exception.Message) Cleanup also failed: $detail" }
+    Throw-ManagementError $code "Staging cleanup failed: $detail"
+}
+
 function Assert-PolicyDirectory([string] $Directory) {
     Assert-Directory $Directory
     $files = @(Get-ChildItem -LiteralPath $Directory -Force)
@@ -853,7 +871,7 @@ function New-PolicyRevision($Active, [string] $Name, [string] $Source) {
         }
         $id
     } catch {
-        Remove-PolicyStage $id
+        Remove-StagedFiles $null $id $_
         throw
     }
 }
@@ -875,7 +893,7 @@ function New-BuildRevision([string] $Source, [string] $ActivePublisher) {
         }
         $paths
     } catch {
-        Remove-UnactivatedRevision $paths
+        Remove-StagedFiles $paths '' $_
         throw
     }
 }
@@ -1296,6 +1314,7 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
             $build = $null
             $newPolicy = $null
             $usesStage = $false
+            $stageFailure = $null
             try {
                 if ($policyOnly) { $build = Get-Paths $active.BuildId; Test-ReleasePayload $build -RequireManifest }
                 else {
@@ -1316,10 +1335,13 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
                 $usesStage = $true
                 Switch-Deployment $Service $candidate -Live:$review.LiveActivation
                 return
+            } catch {
+                $stageFailure = $_
+                throw
             } finally {
                 if (!$usesStage) {
-                    if ($newPolicy) { Remove-PolicyStage $newPolicy }
-                    if (!$policyOnly -and $build) { Remove-UnactivatedRevision $build }
+                    $stagedBuild = if (!$policyOnly) { $build }
+                    Remove-StagedFiles $stagedBuild $newPolicy $stageFailure
                 }
             }
         }
@@ -1571,6 +1593,7 @@ try {
                 $candidate = New-Revision $active $Profile $source -RequireManifest:(!$switchProfile) `
                     -ExternalPackage:(!$switchProfile) -ActivePublisher $publisher
                 $activating = $false
+                $stageFailure = $null
                 try {
                     if ($preview -or $reviewToken) {
                         $review = Get-ChangeReview $service $active $candidate $Profile $kind
@@ -1582,8 +1605,11 @@ try {
                     if ($noChange) { Write-Output "Profile '$Profile' is already active."; break }
                     $activating = $true
                     Switch-Revision $service $candidate $Profile
+                } catch {
+                    $stageFailure = $_
+                    throw
                 } finally {
-                    if (!$activating) { Remove-UnactivatedRevision $candidate }
+                    if (!$activating) { Remove-StagedFiles $candidate '' $stageFailure }
                 }
             }
             'Rollback' {

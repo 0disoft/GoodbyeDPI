@@ -9,7 +9,7 @@ $functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-M
     'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Throw-ManagementError',
     'Restore-FailedChange','Switch-Revision','Test-LivePolicyChange','Convert-Activation','Get-DeploymentImage',
     'Get-Deployment','Resolve-DeploymentChange','Invoke-DeploymentAction','Invoke-ProfileCommand',
-    'Get-DeploymentStatus','Wait-DeploymentReady'
+    'Get-DeploymentStatus','Wait-DeploymentReady','Remove-StagedFiles'
 foreach ($name in $functions) {
     $definition = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -272,6 +272,37 @@ try {
     }
     if ($script:statusBudgets.Count -ne 2 -or $script:statusBudgets[1] -ge $script:statusBudgets[0]) {
         throw 'Repeated readiness probes must share one shrinking timeout budget.'
+    }
+
+    $script:image = Get-DeploymentImage $deployment
+    $script:activation = Convert-Activation $deployment
+    $script:state = 'Running'
+    $SettingsDirectory = $fixture.FullName
+    $ExpectedReview = 'outdated'
+    $script:cleanupAttempts = @()
+    function Get-ReleasePublisher { return }
+    function New-BuildRevision { Get-Paths $newId }
+    function New-PolicyRevision { $newId }
+    function Get-PolicyReview { @{ ReviewToken = 'current' } }
+    function Remove-PolicyStage {
+        $script:cleanupAttempts += 'policy'
+        throw 'policy stage cleanup failed'
+    }
+    function Remove-UnactivatedRevision {
+        $script:cleanupAttempts += 'build'
+        throw 'build stage cleanup failed'
+    }
+    try {
+        Invoke-DeploymentAction (Get-ManagedService) 'Update'
+        throw 'Expected the staged update to fail.'
+    } catch {
+        $message = $_.Exception.Message
+        if ($_.Exception.Data['GoodbyeDPICode'] -cne 'stale_review' -or
+            !$message.Contains('reviewed change no longer matches') -or
+            !$message.Contains('policy stage cleanup failed') -or !$message.Contains('build stage cleanup failed')) { throw }
+    }
+    if (($script:cleanupAttempts -join ',') -cne 'policy,build') {
+        throw 'A failed cleanup prevented the other staged files from being cleaned up.'
     }
     Write-Output 'Managed service recovery checks passed.'
 } finally {
