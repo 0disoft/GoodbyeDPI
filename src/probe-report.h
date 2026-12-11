@@ -3,14 +3,9 @@
 
 #include "probe.h"
 
-enum probe_service {
-    PROBE_SERVICE_UNKNOWN, PROBE_SERVICE_ABSENT, PROBE_SERVICE_STOPPED, PROBE_SERVICE_RUNNING,
-    PROBE_SERVICE_STARTING, PROBE_SERVICE_STOPPING, PROBE_SERVICE_PAUSED, PROBE_SERVICE_TRANSITIONING
-};
-
 struct probe_service_summary {
     uint64_t configured_generation, applied_generation;
-    enum probe_service state;
+    enum service_state state;
     enum probe_driver driver;
     uint32_t activation;
 };
@@ -30,7 +25,6 @@ struct probe_comparison {
 };
 
 struct probe_sample probe_summarize(const struct probe_report *report);
-const char *probe_service_name(enum probe_service state);
 const char *probe_driver_name(enum probe_driver driver);
 bool probe_comparable(const struct probe_comparison *comparison);
 DWORD probe_comparison_open(const wchar_t *path, struct probe_comparison *comparison);

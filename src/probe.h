@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <windows.h>
+#include "service-state.h"
 
 enum { PROBE_URL_CAPACITY = 2048, PROBE_TIMEOUT_MS = 10000 };
 enum probe_stage { PROBE_DNS, PROBE_TCP, PROBE_TLS, PROBE_HTTP, PROBE_STAGE_COUNT };
@@ -11,7 +12,7 @@ enum probe_stage_result { PROBE_UNOBSERVED, PROBE_OK, PROBE_FAILED, PROBE_NOT_AP
 enum probe_driver { PROBE_DRIVER_UNKNOWN, PROBE_DRIVER_NOT_READY, PROBE_DRIVER_READY };
 
 struct probe_context {
-    const char *service_state;
+    enum service_state service_state;
     const char *profile_source;
     DWORD service_pid;
     uint64_t run_id;

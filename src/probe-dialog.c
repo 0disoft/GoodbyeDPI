@@ -32,7 +32,7 @@ static void format_context(wchar_t *text, size_t size, const wchar_t *label,
     format_generation(applied, _countof(applied), service->applied_generation);
     const char *activation = activation_result_name(service->activation);
     StringCchPrintfW(text, size, L"%ls: service %hs, driver %hs, activation %hs\r\n"
-        L"Configured generation %ls, applied generation %ls\r\n", label, probe_service_name(service->state),
+        L"Configured generation %ls, applied generation %ls\r\n", label, service_state_name(service->state),
         probe_driver_name(service->driver), activation ? activation : "unknown", configured, applied);
 }
 

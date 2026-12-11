@@ -13,7 +13,7 @@ struct cancellation_probe {
 };
 
 static void read_test_context(struct probe_context *context) {
-    *context = (struct probe_context){.service_state = "not_installed", .driver = PROBE_DRIVER_NOT_READY};
+    *context = (struct probe_context){.service_state = SERVICE_STATE_NOT_INSTALLED, .driver = PROBE_DRIVER_NOT_READY};
 }
 
 static DWORD WINAPI run_cancellation_probe(void *argument) {
@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
     }
     assert(argc == 1);
     struct probe_context ready = {
-        .service_state = "running", .service_pid = 314159, .run_id = 271828,
+        .service_state = SERVICE_STATE_RUNNING, .service_pid = 314159, .run_id = 271828,
         .driver = PROBE_DRIVER_READY, .activation = ACTIVATION_APPLIED,
         .applied_generation = UINT64_MAX - 1, .configured_generation = UINT64_MAX - 1,
         .profile = "private-test-profile"
@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
     result.before.driver = result.after.driver = PROBE_DRIVER_UNKNOWN;
     result.after = result.before;
     assert(!probe_summarize(&result).stable);
-    result.before = result.after = (struct probe_context){.service_state = "not_installed", .driver = PROBE_DRIVER_NOT_READY};
+    result.before = result.after = (struct probe_context){.service_state = SERVICE_STATE_NOT_INSTALLED, .driver = PROBE_DRIVER_NOT_READY};
     assert(probe_summarize(&result).stable);
     result.error = ERROR_CANCELLED;
     assert(!probe_summarize(&result).present);

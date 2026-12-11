@@ -256,8 +256,8 @@ cleanup:
 
 bool probe_context_stable(const struct probe_report *report) {
     const struct probe_context *a = &report->before, *b = &report->after;
-    return a->service_state && b->service_state && !strcmp(a->service_state, b->service_state) &&
-           (!a->configured_generation || strcmp(a->service_state, "running") ||
+    return a->service_state != SERVICE_STATE_UNOBSERVED && a->service_state == b->service_state &&
+           (!a->configured_generation || a->service_state != SERVICE_STATE_RUNNING ||
             a->configured_generation == a->applied_generation) &&
            a->service_pid == b->service_pid && a->run_id == b->run_id &&
            a->configured_generation == b->configured_generation &&
@@ -276,7 +276,7 @@ const char *probe_result_name(enum probe_stage_result result) {
 
 static void print_context(const struct probe_context *context) {
     fputs("{\"service_state\":", stdout);
-    json_write_string(context->service_state);
+    json_write_string(service_state_name(context->service_state));
     fputs(",\"profile\":", stdout);
     json_write_string(context->profile[0] ? context->profile : NULL);
     fputs(",\"profile_source\":", stdout);
@@ -335,7 +335,7 @@ int probe_print(const wchar_t *url, bool json, probe_read_context read_context) 
         if (report.error)
             printf("Windows error: %lu\n", (unsigned long)report.error);
         printf("Elapsed: %llu ms\nManaged service: %s\nProfile: %s (%s)\nContext stable: %s\n",
-               (unsigned long long)report.elapsed_ms, report.before.service_state,
+               (unsigned long long)report.elapsed_ms, service_state_name(report.before.service_state),
                report.before.profile[0] ? report.before.profile : "unknown",
                report.before.profile_source ? report.before.profile_source : "unconfirmed",
                probe_context_stable(&report) ? "yes" : "no");

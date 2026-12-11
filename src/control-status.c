@@ -3,23 +3,7 @@
 #include "control-status.h"
 #include "diagnostics.h"
 #include "json.h"
-
-static const char *service_state(DWORD state) {
-    switch (state) {
-        case SERVICE_STOPPED: return "stopped";
-        case SERVICE_START_PENDING: return "starting";
-        case SERVICE_STOP_PENDING: return "stopping";
-        case SERVICE_RUNNING: return "running";
-        case SERVICE_PAUSED: return "paused";
-        default: return "transitioning";
-    }
-}
-
-const char *control_service_state_name(DWORD error, DWORD state) {
-    if (error == ERROR_SERVICE_DOES_NOT_EXIST)
-        return "not_installed";
-    return error ? "unknown" : service_state(state);
-}
+#include "service-state.h"
 
 enum process_identity { PROCESS_DIFFERENT, PROCESS_VERIFIED, PROCESS_QUERY_DENIED };
 
@@ -156,10 +140,11 @@ void control_status_format(const struct control_status *view, char *text, size_t
         return;
     }
     const SERVICE_STATUS_PROCESS *service = &view->service;
+    const char *state = service_state_name(service_state_from_query(ERROR_SUCCESS, service->dwCurrentState));
     if (view->configured.generation) {
         int length = snprintf(text, capacity, "Service: %s\r\nPolicy generation: %llu\r\nEngine: %s\r\n"
             "Last error stage: %s\r\nLast Windows error: %lu\r\nPackets received: %llu\r\nPackets sent: %llu\r\n",
-            service_state(service->dwCurrentState), (unsigned long long)view->configured.generation,
+            state, (unsigned long long)view->configured.generation,
             view->has_record && (view->managed_identity_verified || service->dwCurrentState == SERVICE_STOPPED)
                 ? status_phase_name(view->record.phase) : "unconfirmed",
             status_error_stage_name(view->record.error_stage), (unsigned long)view->record.last_error,
@@ -174,7 +159,7 @@ void control_status_format(const struct control_status *view, char *text, size_t
     }
     const char *scope = view->has_legacy && service->dwCurrentState == SERVICE_STOPPED ? "Last run\r\n" : "";
     int length = snprintf(text, capacity, "Service: %s\r\nService Windows exit code: %lu\r\n"
-             "Application exit code: %lu\r\n\r\n%s%s", service_state(service->dwCurrentState),
+             "Application exit code: %lu\r\n\r\n%s%s", state,
              (unsigned long)service->dwWin32ExitCode, (unsigned long)service->dwServiceSpecificExitCode,
              scope, view->has_legacy ? view->legacy : "No engine diagnostics for this service state.\r\n");
     if (view->has_tls && length >= 0 && (size_t)length < capacity)
@@ -205,7 +190,7 @@ static void write_activation_metrics(const struct activation_metrics *metrics) {
 
 static void write_status_json(const struct control_status *view, bool managed) {
     const SERVICE_STATUS_PROCESS *service = &view->service;
-    const char *state = control_service_state_name(view->error, service->dwCurrentState);
+    const char *state = service_state_name(service_state_from_query(view->error, service->dwCurrentState));
     printf("{\"schema_version\":%u,\"service_state\":\"%s\",\"query_error\":%lu,"
            "\"service_pid\":%lu,\"service_windows_exit_code\":%lu,\"service_application_exit_code\":%lu,"
            "\"diagnostics_scope\":\"%s\",\"diagnostics_source\":\"%s\",\"engine\":",

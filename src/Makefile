@@ -54,7 +54,7 @@ core-test: goodbyedpi-core-test
 
 CONFIG_OBJECTS = config.o config-preview.o capture-filters.o profile.o utils/repl_str.o \
                  divert.o windows-library.o fakepackets.o protocol.o blackwhitelist.o
-CONTROL_SOURCES = control.c control-status.c setup.c diagnostics.c managed-profiles.c probe.c probe-dialog.c probe-report.c
+CONTROL_SOURCES = control.c control-status.c service-state.c setup.c diagnostics.c managed-profiles.c probe.c probe-dialog.c probe-report.c
 CONTROL_OBJECTS = $(CONTROL_SOURCES:.c=.o) compatibility.o deployment.o policy.o json.o status-record.o control-rc.o $(CONFIG_OBJECTS)
 OBJECTS = $(patsubst %.c, %.o, $(filter-out $(CONTROL_SOURCES),$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
@@ -70,7 +70,7 @@ goodbyedpi-load-test.exe: $(filter-out runtime.o,$(OBJECTS)) runtime-load-test.o
 goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
 
-goodbyedpi-probe-report-test.exe: ../tests/probe-report.c probe-report.o probe.o status-record.o json.o $(HEADERS) Makefile
+goodbyedpi-probe-report-test.exe: ../tests/probe-report.c probe-report.o probe.o service-state.o status-record.o json.o $(HEADERS) Makefile
 	$(CC) $(CFLAGS) -I. $(filter %.c %.o,$^) $(LDFLAGS) -lwinhttp -lole32 $(LIBS) -o $@
 
 goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c ../tests/driver-tcp-benchmark.c $(HEADERS) divert.o windows-library.o runtime.o \

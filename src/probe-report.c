@@ -10,13 +10,6 @@
 
 enum { REPORT_CAPACITY = 4096 };
 static const char comparison_header[] = "GoodbyeDPI comparison 1";
-static const char *const service_names[] = {
-    "unknown", "not_installed", "stopped", "running", "starting", "stopping", "paused", "transitioning"
-};
-
-const char *probe_service_name(enum probe_service state) {
-    return service_names[state];
-}
 
 const char *probe_driver_name(enum probe_driver driver) {
     static const char *const names[] = {"unknown", "not_ready", "ready"};
@@ -24,23 +17,17 @@ const char *probe_driver_name(enum probe_driver driver) {
 }
 
 static struct probe_service_summary summarize_service(const struct probe_context *context) {
-    struct probe_service_summary summary = {
+    return (struct probe_service_summary){
         .configured_generation = context->configured_generation, .applied_generation = context->applied_generation,
+        .state = context->service_state == SERVICE_STATE_UNOBSERVED ? SERVICE_STATE_UNKNOWN : context->service_state,
         .driver = context->driver, .activation = context->activation
     };
-    for (size_t i = 0; context->service_state && i < _countof(service_names); ++i) {
-        if (!strcmp(service_names[i], context->service_state)) {
-            summary.state = (enum probe_service)i;
-            break;
-        }
-    }
-    return summary;
 }
 
 static bool service_context_stable(const struct probe_sample *sample) {
     const struct probe_service_summary *before = &sample->before, *after = &sample->after;
-    bool known_state = before->state == PROBE_SERVICE_STOPPED || before->state == PROBE_SERVICE_ABSENT ||
-        (before->state == PROBE_SERVICE_RUNNING && before->driver == PROBE_DRIVER_READY &&
+    bool known_state = before->state == SERVICE_STATE_STOPPED || before->state == SERVICE_STATE_NOT_INSTALLED ||
+        (before->state == SERVICE_STATE_RUNNING && before->driver == PROBE_DRIVER_READY &&
          after->driver == PROBE_DRIVER_READY && before->configured_generation == before->applied_generation);
     return known_state && before->state == after->state &&
         before->configured_generation == after->configured_generation &&
@@ -49,12 +36,12 @@ static bool service_context_stable(const struct probe_sample *sample) {
 
 struct probe_sample probe_summarize(const struct probe_report *report) {
     struct probe_sample sample = {
-        .present = report->before.service_state && report->error != ERROR_CANCELLED,
+        .present = report->before.service_state != SERVICE_STATE_UNOBSERVED && report->error != ERROR_CANCELLED,
         .elapsed_ms = report->elapsed_ms, .http_status = report->http_status,
         .error = report->error, .tls_error_flags = report->tls_error_flags,
         .before = summarize_service(&report->before), .after = summarize_service(&report->after)
     };
-    bool verified_run = sample.before.state != PROBE_SERVICE_RUNNING || (report->before.service_pid && report->before.run_id);
+    bool verified_run = sample.before.state != SERVICE_STATE_RUNNING || (report->before.service_pid && report->before.run_id);
     sample.stable = sample.present && verified_run && service_context_stable(&sample) && probe_context_stable(report);
     memcpy(sample.stages, report->stages, sizeof(sample.stages));
     memcpy(sample.profile, report->before.profile, sizeof(sample.profile));
@@ -129,7 +116,9 @@ static DWORD save_text(const wchar_t *path, const struct report_text *text) {
 }
 
 static void write_service(struct report_text *text, const struct probe_service_summary *service) {
-    append(text, " %u %u %lu %llu %llu", (unsigned)service->state, (unsigned)service->driver,
+    // The V1 file encodes observed states starting at zero for unknown.
+    unsigned state = (unsigned)(service->state - SERVICE_STATE_UNKNOWN);
+    append(text, " %u %u %lu %llu %llu", state, (unsigned)service->driver,
         (unsigned long)service->activation, (unsigned long long)service->configured_generation,
         (unsigned long long)service->applied_generation);
 }
@@ -184,11 +173,11 @@ static bool read_numbers(const char **cursor, uint64_t *values, size_t count) {
 
 static bool read_service(const char **row, struct probe_service_summary *service) {
     uint64_t values[5];
-    if (!read_numbers(row, values, _countof(values)) || values[0] >= _countof(service_names) ||
+    if (!read_numbers(row, values, _countof(values)) || values[0] > SERVICE_STATE_TRANSITIONING - SERVICE_STATE_UNKNOWN ||
         values[1] > PROBE_DRIVER_READY || values[2] > ACTIVATION_NO_MEMORY)
         return false;
     *service = (struct probe_service_summary){
-        .state = (enum probe_service)values[0], .driver = (enum probe_driver)values[1],
+        .state = (enum service_state)(values[0] + SERVICE_STATE_UNKNOWN), .driver = (enum probe_driver)values[1],
         .activation = (uint32_t)values[2], .configured_generation = values[3], .applied_generation = values[4]
     };
     return true;
@@ -270,7 +259,7 @@ static void write_generation(struct report_text *text, const char *key, uint64_t
 }
 
 static void write_service_json(struct report_text *text, const struct probe_service_summary *service) {
-    append(text, "{\"service_state\":\"%s\",\"driver\":\"%s\"", probe_service_name(service->state),
+    append(text, "{\"service_state\":\"%s\",\"driver\":\"%s\"", service_state_name(service->state),
         probe_driver_name(service->driver));
     const char *activation = activation_result_name(service->activation);
     if (activation)

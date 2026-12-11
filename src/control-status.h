@@ -21,7 +21,6 @@ struct control_status {
     char legacy[GOODBYEDPI_STATUS_TEXT_CAPACITY];
 };
 
-const char *control_service_state_name(DWORD error, DWORD state);
 void control_status_read(struct control_status *view);
 void control_status_format(const struct control_status *view, char *text, size_t capacity);
 bool control_status_engine_ready(const struct control_status *view);

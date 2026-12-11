@@ -10,6 +10,7 @@
 #include "managed-profiles.h"
 #include "policy.h"
 #include "probe.h"
+#include "service-state.h"
 #include "setup.h"
 #include "status.h"
 #include "version.h"
@@ -37,7 +38,7 @@ static void read_probe_context(struct probe_context *context) {
     struct control_status view;
     control_status_read(&view);
     *context = (struct probe_context){
-        .service_state = control_service_state_name(view.error, view.service.dwCurrentState),
+        .service_state = service_state_from_query(view.error, view.service.dwCurrentState),
         .service_pid = view.service.dwProcessId,
         .configured_generation = view.configured.generation,
         .activation = activation_result_name(view.activation) ? view.activation : 0,
@@ -104,9 +105,9 @@ static int print_compatibility_report(const wchar_t *url) {
     fputs(",\"address_kind\":", stdout);
     json_write_string(probe.target_kind);
     fputs("},\"service_state_before\":", stdout);
-    json_write_string(probe.before.service_state);
+    json_write_string(service_state_name(probe.before.service_state));
     fputs(",\"service_state_after\":", stdout);
-    json_write_string(probe.after.service_state);
+    json_write_string(service_state_name(probe.after.service_state));
     fputs(",\"engine\":", stdout);
     if (matched_run) {
         fputs("{\"version\":", stdout);
@@ -142,7 +143,8 @@ static void write_file_check(const struct file_check *file) {
 
 static void write_service_check(const struct service_check *service) {
     printf("{\"state\":\"%s\",\"windows_error\":%lu}",
-           control_service_state_name(service->error, service->status.dwCurrentState), (unsigned long)service->error);
+           service_state_name(service_state_from_query(service->error, service->status.dwCurrentState)),
+           (unsigned long)service->error);
 }
 
 static void print_diagnostics(bool json) {
@@ -179,8 +181,8 @@ static void print_diagnostics(bool json) {
            "WinDivert service: %s (Windows error %lu)\nFilter readiness: %s\n\n",
            GOODBYEDPI_VERSION, report.architecture, report.elevation_error ? "unknown" : report.elevated ? "yes" : "no",
            report.engine.state, report.dll.state, report.driver_name ? report.driver_name : "Native driver",
-           report.driver.state, control_service_state_name(report.bfe.error, report.bfe.status.dwCurrentState),
-           (unsigned long)report.bfe.error, control_service_state_name(report.windivert.error, report.windivert.status.dwCurrentState),
+           report.driver.state, service_state_name(service_state_from_query(report.bfe.error, report.bfe.status.dwCurrentState)),
+           (unsigned long)report.bfe.error, service_state_name(service_state_from_query(report.windivert.error, report.windivert.status.dwCurrentState)),
            (unsigned long)report.windivert.error, ready ? "current managed engine reports ready" : "unconfirmed");
     char status[960];
     control_status_format(&view, status, sizeof(status));
