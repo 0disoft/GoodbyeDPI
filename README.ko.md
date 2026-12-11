@@ -300,7 +300,12 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
 - **Windows 스텁 회귀 테스트 스위트**: `default test-exe`를 빌드하고 바이너리 옆에 맞는 `WinDivert.dll`을 둔 뒤 `python tests/smoke.py src/goodbyedpi-test.exe --control src/goodbyedpi-control.exe`를 실행합니다.
 - **일회용 VM 릴리스 및 라이브 정책 게이트**: `.\tests\verify-release.ps1 -PreviousPackage ... -CurrentPackage ... -Architecture x64 -SourceCommit ...`, `tests/live-service.ps1`, `tests/live-policy.ps1`, `tests/live-reload.ps1`.
 - **벤치마크**: `packet-benchmark`를 빌드하고 `tests/compare-packet-benchmark.py` 또는 `tests/compare-driver-tcp.ps1`을 사용합니다.
-- **서명된 릴리스**: `src/version.h`와 일치하는 태그에서 **Sign and verify a GoodbyeDPI release** 워크플로를 트리거하거나 다음 명령으로 서명된 다운로드를 검증하세요.
+- **일반 릴리스**: `src/version.h`와 일치하는 태그에서 **Verify and publish a GoodbyeDPI release**를 실행하세요. x64·x86 ZIP을 별도 Windows VM에서 최신 공개 릴리스와 비교하고, 검증한 ZIP과 `.verification.json`에 출처 증명을 붙입니다. 보고서에는 Windows 빌드와 OS 아키텍처, 패키지 아키텍처, 비교 대상 ZIP의 해시, 서비스 시작·중지, 업데이트·롤백, IPv4·IPv6 루프백 HTTP 검사 결과가 담깁니다. `publish`를 선택하면 검증된 파일과 체크섬, 빌드 메타데이터를 함께 게시합니다.
+- 일반 릴리스 ZIP 또는 검증 보고서의 출처를 확인하려면 다음 명령의 `TAG`를 실제 릴리스 태그로 바꾸세요.
+  ```sh
+  gh attestation verify FILE -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
+  ```
+- **Authenticode 서명 릴리스**: `src/version.h`와 일치하는 태그에서 **Sign and verify a GoodbyeDPI release** 워크플로를 실행하거나 다음 명령으로 서명된 다운로드를 검증하세요.
   ```sh
   gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
   ```

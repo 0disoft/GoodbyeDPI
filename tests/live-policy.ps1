@@ -25,7 +25,7 @@ function Read-Service {
     Get-CimInstance -ClassName Win32_Service -Filter "Name = 'GoodbyeDPI'"
 }
 
-function Invoke-Control([string] $Arguments, [int] $ExitCode = 0) {
+function Invoke-Control([string] $Arguments, [int] $ExitCode = 0, [scriptblock] $Respond) {
     $launch = [Diagnostics.ProcessStartInfo]::new($control, $Arguments)
     $launch.UseShellExecute = $false
     $launch.CreateNoWindow = $true
@@ -37,6 +37,13 @@ function Invoke-Control([string] $Arguments, [int] $ExitCode = 0) {
         if (!$process.Start()) { throw 'Could not launch the controller.' }
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
+        if ($Respond) {
+            try { & $Respond }
+            catch {
+                if (!$process.HasExited) { $process.Kill() }
+                throw
+            }
+        }
         if (!$process.WaitForExit(45000)) { $process.Kill(); throw 'The controller timed out.' }
         if ($process.ExitCode -ne $ExitCode) {
             throw "Controller exited $($process.ExitCode), expected $ExitCode. $($errors.GetAwaiter().GetResult())"
@@ -68,6 +75,47 @@ function Read-Report {
     } finally { $socket.Dispose() }
 }
 
+function Confirm-Loopback([string] $Generation) {
+    foreach ($kind in 'ipv4','ipv6') {
+        $ip = if ($kind -eq 'ipv4') { [Net.IPAddress]::Loopback } else { [Net.IPAddress]::IPv6Loopback }
+        $listener = [Net.Sockets.TcpListener]::new($ip, 0)
+        try {
+            $listener.Start()
+            $endpoint = $listener.LocalEndpoint.ToString()
+            $accept = $listener.AcceptTcpClientAsync()
+            $output = Invoke-Control "--compat-report http://$endpoint/private-loopback" 0 {
+                if (!$accept.Wait(8000)) { throw "No $kind connection from the packaged controller." }
+                $client = $accept.GetAwaiter().GetResult()
+                try {
+                    $stream = $client.GetStream()
+                    $stream.ReadTimeout = 5000
+                    $stream.WriteTimeout = 5000
+                    $reader = [IO.StreamReader]::new($stream)
+                    if ($reader.ReadLine() -cnotmatch '^GET /private-loopback HTTP/1\.[01]$') {
+                        throw "Unexpected $kind probe request."
+                    }
+                    for ($line = 0; $line -lt 40; $line++) {
+                        if ($reader.ReadLine() -ceq '') { break }
+                    }
+                    if ($line -eq 40) { throw "Incomplete $kind probe request headers." }
+                    $crlf = [string][char]13 + [char]10
+                    $response = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 204 No Content" + $crlf +
+                        "Connection: close" + $crlf + $crlf)
+                    $stream.Write($response, 0, $response.Length)
+                } finally { $client.Dispose() }
+            }
+            $report = $output | ConvertFrom-Json
+            if ($output.Contains($endpoint) -or $output.Contains('private-loopback') -or
+                $report.target.address_kind -cne $kind -or $report.connection.http_status -ne 204 -or
+                $report.connection.stages.tcp -cne 'ok' -or $report.connection.stages.http -cne 'ok' -or
+                !$report.connection.context_stable -or $report.engine.policy_generation -cne $Generation) {
+                throw "The $kind probe did not verify the running generation and redacted HTTP response."
+            }
+        } finally { $listener.Stop() }
+    }
+    Write-Output "IPv4 and IPv6 loopback HTTP probes passed at generation $Generation."
+}
+
 function Confirm-Rejected([scriptblock] $Command, [string] $Message) {
     try { & $Command | Out-Null }
     catch { if ($_.Exception.Message -match $Message) { return }; throw }
@@ -89,6 +137,9 @@ function Confirm-StandardAccess($Status) {
         @'
 param([string] $Control, [string] $Generation)
 $ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]::new($identity)
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 16 }
 $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
 try {
     $leaf = 'SOFTWARE\0disoft\GoodbyeDPI\Deployment'
@@ -115,7 +166,7 @@ if ($report.schema_version -ne 2 -or $report.engine.policy_generation -cne $Gene
 exit 0
 '@ | Set-Content -LiteralPath $test -Encoding ASCII
         $launch = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'),
-            ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Control "{1}" -Generation {2}' -f $test, $installedControl, $Status.engine.policy_generation))
+            ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Control "{1}" -Generation {2}' -f $test, $installedControl, $Status.engine.policy_generation))
         $launch.WorkingDirectory = $work.FullName
         $launch.UseShellExecute = $false
         $launch.CreateNoWindow = $true
@@ -211,6 +262,7 @@ try {
         throw 'The explicit legacy projection did not report the imported profile.'
     }
     Write-Output 'Legacy migration and live schema-v2 compatibility report passed.'
+    Confirm-Loopback $migrated.engine.policy_generation
 
     $next = & $manager PreviewPolicy -SettingsDirectory $native.FullName -Json | ConvertFrom-Json
     $generation = $migrated.engine.policy_generation
@@ -250,6 +302,7 @@ try {
         [uint64]$reverted.engine.policy_generation -le [uint64]$active.engine.policy_generation) {
         throw 'Policy rollback did not acknowledge the prior settings under a new generation.'
     }
+    Confirm-Loopback $reverted.engine.policy_generation
 
     # A fresh migration keeps the old registration as its immediate predecessor.
     & $manager Uninstall

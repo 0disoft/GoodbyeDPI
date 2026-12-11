@@ -1,0 +1,165 @@
+name: Verify and publish a GoodbyeDPI release
+
+on:
+  workflow_dispatch:
+    inputs:
+      previous_release:
+        description: "Published upgrade baseline (defaults to the latest release)"
+        type: string
+      publish:
+        description: "Publish a regular release after x64 and x86 verification"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-24.04
+    outputs:
+      previous: ${{ steps.baseline.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the selected tag and upgrade baseline
+        id: baseline
+        env:
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^#define GOODBYEDPI_VERSION "\(v[0-9.]*\)"$/\1/p' src/version.h)
+          [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "$version" ]]
+          if [[ -z "$PREVIOUS_RELEASE" ]]; then
+            PREVIOUS_RELEASE=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          [[ "$PREVIOUS_RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$PREVIOUS_RELEASE" != "$version" ]]
+          [[ "$(printf '%s\n' "$PREVIOUS_RELEASE" "$version" | sort -V | head -n1)" == "$PREVIOUS_RELEASE" ]]
+          published=$(gh release view "$PREVIOUS_RELEASE" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
+          [[ "$published" == true ]]
+          printf 'previous=%s\n' "$PREVIOUS_RELEASE" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check-tag
+    uses: ./.github/workflows/build.yml
+
+  live:
+    needs: [check-tag, build]
+    runs-on: windows-2022
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [x64, x86]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-${{ matrix.architecture }}
+          path: candidate
+      - name: Test the exact candidate ZIP against the previous release
+        shell: powershell
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+          PREVIOUS_RELEASE: ${{ needs.check-tag.outputs.previous }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $prior = "goodbyedpi-$env:PREVIOUS_RELEASE-windows-$env:ARCHITECTURE.zip"
+          gh release download $env:PREVIOUS_RELEASE --repo $env:GITHUB_REPOSITORY --dir previous --pattern $prior --pattern "$prior.sha256"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $name = "goodbyedpi-$env:GITHUB_REF_NAME-windows-$env:ARCHITECTURE"
+          & ./tests/verify-release.ps1 -PreviousPackage "previous/$prior" -CurrentPackage "candidate/$name.zip" -Architecture $env:ARCHITECTURE -SourceCommit $env:GITHUB_SHA -EvidencePath "$name.verification.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-verification-${{ matrix.architecture }}
+          path: '*.verification.json'
+          if-no-files-found: error
+
+  attest:
+    needs: [check-tag, live]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-*
+          path: verified
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: live-verification-*
+          path: evidence
+      - name: Bind live verification to the candidate ZIPs
+        env:
+          PREVIOUS_RELEASE: ${{ needs.check-tag.outputs.previous }}
+        run: |
+          set -euo pipefail
+          for arch in x64 x86; do
+            name="goodbyedpi-$GITHUB_REF_NAME-windows-$arch"
+            cp "evidence/live-verification-$arch/$name.verification.json" "verified/windows-$arch/"
+            python3 tools/release.py verify-evidence "verified/windows-$arch/$name.zip" \
+              "$arch" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$PREVIOUS_RELEASE"
+          done
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            verified/windows-*/*.zip
+            verified/windows-*/*.verification.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-release
+          path: verified/
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish
+    needs: [check-tag, attest]
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: goodbyedpi-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-release
+          path: verified
+      - name: Verify provenance and publish the tested assets
+        env:
+          PREVIOUS_RELEASE: ${{ needs.check-tag.outputs.previous }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=()
+          for arch in x64 x86; do
+            asset="verified/windows-$arch/goodbyedpi-$GITHUB_REF_NAME-windows-$arch"
+            python3 tools/release.py verify-evidence "$asset.zip" "$arch" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$PREVIOUS_RELEASE"
+            for file in "$asset.zip" "$asset.verification.json"; do
+              gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+                --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+            done
+            assets+=("$asset.zip" "$asset.zip.sha256" "$asset.build.json" "$asset.verification.json")
+          done
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          [[ "$latest" == "$PREVIOUS_RELEASE" ]] || { echo "The latest release changed. Re-run against $latest."; exit 1; }
+          remote=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          [[ "$remote" == "$GITHUB_SHA" ]]
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --title "GoodbyeDPI $GITHUB_REF_NAME" --generate-notes --notes-start-tag "$PREVIOUS_RELEASE" \
+            --notes "The executables are unsigned. The ZIPs and live verification reports carry GitHub build provenance."

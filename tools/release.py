@@ -1,4 +1,4 @@
-"""Prepare verified WinDivert files and produce a portable GoodbyeDPI ZIP."""
+"""Prepare, package and verify a portable GoodbyeDPI release."""
 
 import argparse
 import hashlib
@@ -32,6 +32,10 @@ DEPENDENCIES = {
 }
 MACHINES = {"x86": 0x14C, "x64": 0x8664}
 DRIVERS = ("WinDivert32.sys", "WinDivert64.sys")
+LIVE_RELEASE_CHECKS = {
+    "driver_open_close", "service_start_stop", "managed_upgrade_rollback", "standard_user_status",
+    "ipv4_loopback_http", "ipv6_loopback_http", "live_policy_reload",
+}
 
 
 def retryable_download_error(error):
@@ -77,8 +81,8 @@ def dependency(cache, name):
                     raise ValueError(f"{name} checksum mismatch")
             if not archive.exists():
                 try:
-                    temporary.replace(archive)
-                except PermissionError:
+                    temporary.rename(archive)
+                except (FileExistsError, PermissionError):
                     # Another process may have published and opened the verified path on Windows.
                     if not archive.is_file():
                         raise
@@ -214,6 +218,44 @@ def package(cache, executable, arch, output, source_commit, management_script=No
     print(f"Verified {destination} ({len(files)} files).")
 
 
+def verify_evidence(archive, arch, version, source_commit, previous):
+    for tag in (version, previous):
+        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+            raise ValueError(f"Invalid release version: {tag}")
+    if tuple(map(int, previous[1:].split("."))) >= tuple(map(int, version[1:].split("."))):
+        raise ValueError("Expected an earlier baseline release")
+    if not re.fullmatch(r"[0-9a-f]{40}", source_commit) or archive.name != f"goodbyedpi-{version}-windows-{arch}.zip":
+        raise ValueError("Unexpected candidate archive or source commit")
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    checksum = archive.with_suffix(".zip.sha256").read_text(encoding="ascii").rstrip("\r\n")
+    identity = {
+        "schema_version": 1, "archive": archive.name, "sha256": digest,
+        "version": version, "architecture": arch, "source_commit": source_commit,
+    }
+    metadata = json.loads(archive.with_suffix(".build.json").read_text(encoding="ascii"))
+    if checksum != f"{digest}  {archive.name}" or metadata != identity:
+        raise ValueError(f"Build metadata or checksum does not identify {archive.name}")
+    report = json.loads(archive.with_suffix(".verification.json").read_text(encoding="ascii"))
+    if any(report.get(key) != value for key, value in identity.items()):
+        raise ValueError(f"Live verification does not identify {archive.name}")
+    prior = report.get("previous", {})
+    if (prior.get("version") != previous or prior.get("archive") != f"goodbyedpi-{previous}-windows-{arch}.zip"
+            or not re.fullmatch(r"[0-9a-f]{64}", prior.get("sha256", ""))):
+        raise ValueError(f"Live verification used an unexpected baseline for {archive.name}")
+    windows = report.get("windows", {})
+    build = windows.get("build", "")
+    revision = windows.get("revision")
+    if (not re.fullmatch(r"[0-9]+", build) or not re.fullmatch(rf"[0-9]+\.[0-9]+\.{build}", windows.get("version", ""))
+            or type(revision) is not int or revision < 0 or windows.get("architecture") not in ("x86", "x64", "arm64")
+            or (arch == "x64" and windows["architecture"] == "x86")):
+        raise ValueError(f"Live verification did not identify the Windows environment for {archive.name}")
+    checks = report.get("checks", [])
+    if not isinstance(checks, list) or set(checks) != LIVE_RELEASE_CHECKS or len(checks) != len(LIVE_RELEASE_CHECKS):
+        raise ValueError(f"Required live checks are missing or invalid for {archive.name}")
+    print(f"Verified live evidence for {archive.name} ({digest}).")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     tasks = parser.add_subparsers(dest="task", required=True)
@@ -227,9 +269,20 @@ def main():
     build.add_argument("--source-commit", help="Full commit SHA, defaults to the checkout's HEAD")
     build.add_argument("--management-script", type=Path, help="Use the management script from the signing stage")
     build.add_argument("--manifest-seal", type=Path, help="Include the Authenticode-signed manifest digest")
+    verify = tasks.add_parser("verify-evidence", help="Check that a release ZIP and its live verification agree")
+    verify.add_argument("archive", type=Path)
+    verify.add_argument("arch", choices=MACHINES)
+    verify.add_argument("version")
+    verify.add_argument("source_commit")
+    verify.add_argument("previous")
     args = parser.parse_args()
     if args.task == "prepare":
         prepare(args.cache)
+    elif args.task == "verify-evidence":
+        try:
+            verify_evidence(args.archive, args.arch, args.version, args.source_commit, args.previous)
+        except (OSError, ValueError, AttributeError, TypeError) as error:
+            parser.error(str(error))
     else:
         commit = args.source_commit
         if commit is None:

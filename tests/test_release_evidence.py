@@ -1,0 +1,57 @@
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from tools import release
+
+
+class ReleaseEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = self.enterContext(TemporaryDirectory())
+        self.archive = Path(temporary, "goodbyedpi-v1.9.0-windows-x64.zip")
+        release.write_zip(self.archive, {"fixture.txt": b"release payload"})
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.args = self.archive, "x64", "v1.9.0", "a" * 40, "v1.8.0"
+        self.identity = {
+            "schema_version": 1, "version": "v1.9.0", "architecture": "x64",
+            "source_commit": "a" * 40, "archive": self.archive.name, "sha256": digest,
+        }
+        self.report = {
+            **self.identity,
+            "previous": {"version": "v1.8.0", "archive": "goodbyedpi-v1.8.0-windows-x64.zip", "sha256": "b" * 64},
+            "windows": {"version": "10.0.20348", "build": "20348", "revision": 1, "architecture": "x64"},
+            "checks": sorted(release.LIVE_RELEASE_CHECKS),
+        }
+        self.archive.with_suffix(".zip.sha256").write_text(f"{digest}  {self.archive.name}\n", encoding="ascii")
+        self.archive.with_suffix(".build.json").write_text(json.dumps(self.identity), encoding="ascii")
+        self.evidence = self.archive.with_suffix(".verification.json")
+        self.evidence.write_text(json.dumps(self.report), encoding="ascii")
+
+    def test_accepts_matching_zip_and_report(self):
+        release.verify_evidence(*self.args)
+
+    def test_rejects_repacked_zip_with_new_checksum(self):
+        release.write_zip(self.archive, {"fixture.txt": b"different release payload"})
+        digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        self.archive.with_suffix(".zip.sha256").write_text(f"{digest}  {self.archive.name}\n", encoding="ascii")
+        self.archive.with_suffix(".build.json").write_text(
+            json.dumps({**self.identity, "sha256": digest}), encoding="ascii",
+        )
+        with self.assertRaisesRegex(ValueError, "Live verification does not identify"):
+            release.verify_evidence(*self.args)
+
+    def test_rejects_missing_or_mismatched_live_results(self):
+        for key, value, error in (
+            ("source_commit", "c" * 40, "does not identify"),
+            ("architecture", "x86", "does not identify"),
+            ("previous", {**self.report["previous"], "version": "v1.7.0"}, "unexpected baseline"),
+            ("windows", {**self.report["windows"], "architecture": "x86"}, "Windows environment"),
+            ("checks", sorted(release.LIVE_RELEASE_CHECKS - {"ipv6_loopback_http"}), "Required live checks"),
+        ):
+            with self.subTest(key=key):
+                changed = {**self.report, key: value}
+                self.evidence.write_text(json.dumps(changed), encoding="ascii")
+                with self.assertRaisesRegex(ValueError, error):
+                    release.verify_evidence(*self.args)

@@ -73,6 +73,16 @@ try {
         $file = Join-Path $temp.FullName $name
         [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $file)
         if ($name -in $executables) {
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file))
+            try {
+                if ($reader.ReadUInt16() -ne 0x5a4d) { throw "Invalid DOS header: $name" }
+                $reader.BaseStream.Position = 60
+                $reader.BaseStream.Position = $reader.ReadUInt32()
+                $machine = if ($Architecture -ceq 'x64') { 0x8664 } else { 0x14c }
+                if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) {
+                    throw ('The executable architecture does not match {0}: {1}' -f $Architecture, $name)
+                }
+            } finally { $reader.Dispose() }
             $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
             if ($version.ProductVersion -ne $expectedVersion -or $version.FileVersion -ne $expectedVersion) {
                 throw "$name does not report product and file version $expectedVersion."

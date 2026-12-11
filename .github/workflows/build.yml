@@ -8,6 +8,7 @@ on:
       - 'tools/**'
       - 'packaging/**'
       - '.github/workflows/build.yml'
+      - '.github/workflows/release.yml'
       - 'README.md'
       - 'LICENSE'
   pull_request:
@@ -17,6 +18,7 @@ on:
       - 'tools/**'
       - 'packaging/**'
       - '.github/workflows/build.yml'
+      - '.github/workflows/release.yml'
       - 'README.md'
       - 'LICENSE'
   workflow_dispatch:
@@ -45,9 +47,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Test protocol parsers and trackers
+      - name: Test protocol parsers, trackers and release evidence
         if: matrix.arch == 'x64'
-        run: make -C src core-test
+        run: |
+          make -C src core-test
+          python3 -m unittest discover -s tests
 
       - name: Install the MinGW-w64 toolchain
         run: |

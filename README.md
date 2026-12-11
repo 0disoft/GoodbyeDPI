@@ -322,7 +322,12 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
   The fixture captures TCP on loopback port 17616 and keeps IPv4 and IPv6 streams active
   across three changes and a fourth request that runs out of policy slots.
   The report includes verified exchanges, worker timings and end-to-end management time.
-- **Signed releases**: trigger **Sign and verify a GoodbyeDPI release** from the tag matching `src/version.h`, or verify signed downloads via:
+- **Regular releases**: run **Verify and publish a GoodbyeDPI release** on the tag matching `src/version.h`. It tests the x64 and x86 ZIPs on separate Windows VMs against the latest published release and attests the exact ZIPs and `.verification.json` reports. The reports record Windows build and OS architecture, package architecture, the baseline ZIP digest, and checks including service start/stop, upgrade/rollback and IPv4/IPv6 loopback HTTP. Selecting `publish` also publishes these files with the checksums and build metadata.
+- Verify the provenance of a regular release ZIP or its verification report, using the release tag in place of `TAG`:
+  ```sh
+  gh attestation verify FILE -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
+  ```
+- **Authenticode-signed releases**: trigger **Sign and verify a GoodbyeDPI release** from the tag matching `src/version.h`, or verify signed downloads via:
   ```sh
   gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
   ```
