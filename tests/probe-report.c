@@ -1,8 +1,34 @@
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 #include "probe-report.h"
 #include "status.h"
+
+static DWORD save_long_name(const struct probe_comparison *comparison, bool export_report) {
+    enum { BASENAME_LENGTH = 230, PREFIX_LENGTH = 4 };
+    wchar_t name[BASENAME_LENGTH + sizeof(L".json") / sizeof(wchar_t)];
+    wmemset(name, L'a', BASENAME_LENGTH);
+    wcscpy(name + BASENAME_LENGTH, export_report ? L".json" : L".gdc");
+
+    wchar_t path[MAX_PATH + _countof(name)] = L"\\\\?\\";
+    DWORD capacity = _countof(path) - PREFIX_LENGTH;
+    DWORD length = GetFullPathNameW(name, capacity, path + PREFIX_LENGTH, NULL);
+    assert(length && length < capacity);
+
+    HANDLE destination = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(destination != INVALID_HANDLE_VALUE);
+    assert(CloseHandle(destination));
+
+    DWORD error = export_report ? probe_report_export(path, comparison) : probe_comparison_save(path, comparison);
+    if (!error && !export_report) {
+        struct probe_comparison reopened;
+        assert(!probe_comparison_open(path, &reopened));
+        assert(!wcscmp(reopened.url, comparison->url));
+    }
+    assert(DeleteFileW(path));
+    return error;
+}
 
 int main(int argc, char **argv) {
     const wchar_t comparison_path[] = L"local-\xacf5\xac1c.gdc";
@@ -34,6 +60,13 @@ int main(int argc, char **argv) {
     assert(probe_comparable(&comparison));
     assert(!probe_comparison_save(comparison_path, &comparison));
     assert(!probe_report_export(L"stable.json", &comparison));
+
+    DWORD long_comparison_error = save_long_name(&comparison, false);
+    DWORD long_report_error = save_long_name(&comparison, true);
+    if (long_comparison_error || long_report_error)
+        fprintf(stderr, "Saving long filenames: comparison=%lu report=%lu\n",
+                (unsigned long)long_comparison_error, (unsigned long)long_report_error);
+    assert(!long_comparison_error && !long_report_error);
 
     struct probe_comparison reopened;
     assert(!probe_comparison_open(comparison_path, &reopened));

@@ -94,7 +94,20 @@ static DWORD save_text(const wchar_t *path, const struct report_text *text) {
     wchar_t suffix[40];
     if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(&id, suffix, _countof(suffix)))
         return ERROR_GEN_FAILURE;
-    if (swprintf(temporary, _countof(temporary), L"%ls.%ls.tmp", path, suffix) < 0)
+
+    const wchar_t *filename = path;
+    if (path[0] && path[1] == L':')
+        filename += 2;
+    for (const wchar_t *cursor = filename; *cursor; ++cursor) {
+        if (*cursor == L'\\' || *cursor == L'/')
+            filename = cursor + 1;
+    }
+    size_t directory_length = (size_t)(filename - path);
+    if (directory_length >= _countof(temporary))
+        return ERROR_FILENAME_EXCED_RANGE;
+    wmemcpy(temporary, path, directory_length);
+    if (swprintf(temporary + directory_length, _countof(temporary) - directory_length,
+                 L".%ls.tmp", suffix) < 0)
         return ERROR_FILENAME_EXCED_RANGE;
 
     HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
