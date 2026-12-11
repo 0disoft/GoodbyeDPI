@@ -197,17 +197,6 @@ static DWORD launch_manager(HWND window, const wchar_t *arguments, int show, HAN
     return 0;
 }
 
-DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process) {
-    wchar_t arguments[MAX_PATH + 256];
-    if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
-            L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%ls\" "
-            L"-Action SwitchProfile -Profile %hs -ExpectedRevision %ls%ls",
-            profiles->manager, profiles->names[index], profiles->revision,
-            window && profiles->review_dialog ? L" -ReviewInDialog" : L"")))
-        return ERROR_BUFFER_OVERFLOW;
-    return launch_manager(window, arguments, SW_SHOWNORMAL, process);
-}
-
 static bool trusted_sid(PSID sid) {
     return IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
 }
@@ -242,6 +231,29 @@ static bool protected_path(wchar_t *path, bool directory) {
     return safe;
 }
 
+static bool protected_manager(wchar_t *root, wchar_t *revisions, wchar_t *directory, wchar_t *manager) {
+    return protected_path(root, true) && protected_path(revisions, true) &&
+        protected_path(directory, true) && protected_path(manager, false);
+}
+
+DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process) {
+    wchar_t root[MAX_PATH], revisions[MAX_PATH], directory[MAX_PATH], manager[MAX_PATH];
+    if (!revision_root(root, revisions) ||
+        FAILED(StringCchPrintfW(directory, MAX_PATH, L"%ls\\%ls", revisions, profiles->revision)) ||
+        FAILED(StringCchPrintfW(manager, MAX_PATH, L"%ls\\manage.ps1", directory)) ||
+        wcscmp(manager, profiles->manager) || !protected_manager(root, revisions, directory, manager))
+        return ERROR_ACCESS_DENIED;
+
+    wchar_t arguments[MAX_PATH + 256];
+    if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
+            L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%ls\" "
+            L"-Action SwitchProfile -Profile %hs -ExpectedRevision %ls%ls",
+            manager, profiles->names[index], profiles->revision,
+            window && profiles->review_dialog ? L" -ReviewInDialog" : L"")))
+        return ERROR_BUFFER_OVERFLOW;
+    return launch_manager(window, arguments, SW_SHOWNORMAL, process);
+}
+
 DWORD managed_policy_read(struct managed_policy *policy) {
     *policy = (struct managed_policy){0};
     if (!deployment_read(&policy->deployment))
@@ -260,8 +272,7 @@ DWORD managed_policy_read(struct managed_policy *policy) {
     free(config);
     if (result)
         return result;
-    if (!protected_path(root, true) || !protected_path(revisions, true) ||
-        !protected_path(directory, true) || !protected_path(policy->manager, false))
+    if (!protected_manager(root, revisions, directory, policy->manager))
         return ERROR_ACCESS_DENIED;
     return has_manager_version(directory, 1, 5) ? 0 : ERROR_REVISION_MISMATCH;
 }
