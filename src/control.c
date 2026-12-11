@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#include "control-status.h"
 #include "diagnostics.h"
 #include "json.h"
 #include "managed-profiles.h"
@@ -32,295 +33,11 @@ static UINT taskbar_created;
 static HANDLE profile_switch;
 static bool policy_operation;
 
-static const char *service_state(DWORD state) {
-    switch (state) {
-        case SERVICE_STOPPED: return "stopped";
-        case SERVICE_START_PENDING: return "starting";
-        case SERVICE_STOP_PENDING: return "stopping";
-        case SERVICE_RUNNING: return "running";
-        case SERVICE_PAUSED: return "paused";
-        default: return "transitioning";
-    }
-}
-
-static const char *queried_state(DWORD error, DWORD state) {
-    if (error == ERROR_SERVICE_DOES_NOT_EXIST)
-        return "not_installed";
-    return error ? "unknown" : service_state(state);
-}
-
-struct control_status {
-    SERVICE_STATUS_PROCESS service;
-    DWORD error;
-    bool has_legacy;
-    bool has_record;
-    bool has_tls;
-    bool managed_identity_verified;
-    struct status_record record;
-    struct tls_status_record tls;
-    struct deployment configured;
-    struct status_snapshot managed;
-    uint32_t activation;
-    bool has_activation_metrics;
-    struct activation_metrics activation_metrics;
-    char legacy[GOODBYEDPI_STATUS_TEXT_CAPACITY];
-};
-
-enum process_identity { PROCESS_DIFFERENT, PROCESS_VERIFIED, PROCESS_QUERY_DENIED };
-
-static enum process_identity process_started_at(DWORD pid, uint64_t started_at) {
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process)
-        return GetLastError() == ERROR_ACCESS_DENIED ? PROCESS_QUERY_DENIED : PROCESS_DIFFERENT;
-    FILETIME created, exited, kernel, user;
-    BOOL read = GetProcessTimes(process, &created, &exited, &kernel, &user);
-    DWORD error = read ? ERROR_SUCCESS : GetLastError();
-    CloseHandle(process);
-    if (error == ERROR_ACCESS_DENIED)
-        return PROCESS_QUERY_DENIED;
-    return read && started_at == (((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime)
-        ? PROCESS_VERIFIED : PROCESS_DIFFERENT;
-}
-
-static bool activation_matches(const struct control_status *view, const struct activation_status *activation) {
-    return activation->pid == view->record.pid && activation->started_at == view->record.started_at &&
-        deployment_matches(&activation->request, &view->configured);
-}
-
-static void read_activation(struct control_status *view) {
-    struct activation_report report;
-    DWORD size = sizeof(report);
-    if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_REPORT_VALUE,
-        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &report, &size) == ERROR_SUCCESS &&
-        size == sizeof(report) && activation_matches(view, &report.status)) {
-        view->activation = report.status.result;
-        view->activation_metrics = report.metrics;
-        view->has_activation_metrics = true;
-        return;
-    }
-    struct activation_status activation;
-    size = sizeof(activation);
-    if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_STATUS_VALUE,
-        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &activation, &size) == ERROR_SUCCESS &&
-        size == sizeof(activation) && activation_matches(view, &activation))
-        view->activation = activation.result;
-}
-
-static void read_managed_status(struct control_status *view) {
-    struct status_snapshot *snapshot = &view->managed;
-    DWORD size = sizeof(*snapshot);
-    if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_MANAGED_STATUS_VALUE,
-        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, snapshot, &size) != ERROR_SUCCESS ||
-        size != sizeof(*snapshot) || snapshot->schema != 2 ||
-        !snapshot->deployment.generation || snapshot->deployment.generation > view->configured.generation ||
-        memcmp(snapshot->deployment.build, view->configured.build, sizeof(snapshot->deployment.build)) ||
-        !status_record_valid(&snapshot->status))
-        return;
-    bool configured = deployment_matches(&snapshot->deployment, &view->configured);
-    if (view->service.dwCurrentState == SERVICE_STOPPED) {
-        if (!configured || (snapshot->status.phase != STATUS_STOPPED && snapshot->status.phase != STATUS_FAILED) ||
-            snapshot->status.result != view->service.dwServiceSpecificExitCode)
-            return;
-    } else {
-        // Only a running process may report an older, still-applied policy.
-        if (!configured && (view->service.dwCurrentState != SERVICE_RUNNING ||
-                            snapshot->deployment.generation == view->configured.generation))
-            return;
-        if (snapshot->status.pid != view->service.dwProcessId)
-            return;
-        enum process_identity identity = process_started_at(snapshot->status.pid, snapshot->status.started_at);
-        if (identity == PROCESS_DIFFERENT)
-            return;
-        view->managed_identity_verified = identity == PROCESS_VERIFIED;
-    }
-    view->has_record = true;
-    view->record = snapshot->status;
-    view->has_tls = tls_status_matches(&snapshot->tls, &snapshot->status);
-    if (view->has_tls)
-        view->tls = snapshot->tls;
-    if (view->service.dwCurrentState == SERVICE_RUNNING && snapshot->status.phase == STATUS_READY)
-        read_activation(view);
-}
-
-static bool legacy_matches_service(const char *text, const SERVICE_STATUS_PROCESS *service) {
-    char expected[40];
-    if (service->dwCurrentState == SERVICE_STOPPED) {
-        snprintf(expected, sizeof(expected), GOODBYEDPI_STATUS_EXIT_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
-                 (unsigned long)service->dwServiceSpecificExitCode);
-        return (strstr(text, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_STOPPED GOODBYEDPI_STATUS_LINE_END) ||
-                strstr(text, GOODBYEDPI_STATUS_ENGINE_FIELD GOODBYEDPI_STATUS_FAILED GOODBYEDPI_STATUS_LINE_END)) &&
-            strstr(text, expected);
-    }
-    snprintf(expected, sizeof(expected), GOODBYEDPI_STATUS_PID_FIELD "%lu" GOODBYEDPI_STATUS_LINE_END,
-             (unsigned long)service->dwProcessId);
-    return service->dwProcessId && strstr(text, expected);
-}
-
-static void read_status(struct control_status *view) {
-    *view = (struct control_status){0};
-    view->error = query_service_status(GOODBYEDPI_SERVICE_NAME, &view->service);
-    if (view->error)
-        return;
-    if (deployment_read(&view->configured)) {
-        read_managed_status(view);
-        return;
-    }
-
-    DWORD size = sizeof(view->legacy);
-    LSTATUS result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_STATUS_VALUE,
-        RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, view->legacy, &size);
-    if (result != ERROR_SUCCESS || !legacy_matches_service(view->legacy, &view->service))
-        return;
-
-    view->has_legacy = true;
-    size = sizeof(view->record);
-    result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_STATUS_RECORD_VALUE,
-        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &view->record, &size);
-    if (result != ERROR_SUCCESS || size != sizeof(view->record) || !status_record_valid(&view->record))
-        return;
-
-    // A legacy engine or a partial write can leave V1 and V2 from different snapshots.
-    char expected[GOODBYEDPI_STATUS_TEXT_CAPACITY];
-    int length = status_format_text(expected, sizeof(expected), &view->record);
-    if (length < 0 || (size_t)length >= sizeof(expected) || strcmp(view->legacy, expected))
-        return;
-    view->has_record = true;
-    size = sizeof(view->tls);
-    result = RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_TLS_RECORD_VALUE,
-        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &view->tls, &size);
-    view->has_tls = result == ERROR_SUCCESS && size == sizeof(view->tls) &&
-        tls_status_matches(&view->tls, &view->record);
-}
-
-static void format_status(const struct control_status *view, char *text, size_t capacity) {
-    if (view->error) {
-        if (view->error == ERROR_SERVICE_DOES_NOT_EXIST)
-            snprintf(text, capacity, "Service: not installed\r\n");
-        else
-            snprintf(text, capacity, "Cannot query service (Windows error %lu).\r\n", (unsigned long)view->error);
-        return;
-    }
-    const SERVICE_STATUS_PROCESS *service = &view->service;
-    if (view->configured.generation) {
-        int length = snprintf(text, capacity, "Service: %s\r\nPolicy generation: %llu\r\nEngine: %s\r\n"
-            "Last error stage: %s\r\nLast Windows error: %lu\r\nPackets received: %llu\r\nPackets sent: %llu\r\n",
-            service_state(service->dwCurrentState), (unsigned long long)view->configured.generation,
-            view->has_record && (view->managed_identity_verified || service->dwCurrentState == SERVICE_STOPPED)
-                ? status_phase_name(view->record.phase) : "unconfirmed",
-            status_error_stage_name(view->record.error_stage), (unsigned long)view->record.last_error,
-            (unsigned long long)view->record.received, (unsigned long long)view->record.sent);
-        const char *activation = activation_result_name(view->activation);
-        if (activation && length >= 0 && (size_t)length < capacity)
-            length += snprintf(text + length, capacity - (size_t)length,
-                               "Policy activation: %s\r\n", activation);
-        if (view->has_tls && length >= 0 && (size_t)length < capacity)
-            status_format_tls(text + length, capacity - (size_t)length, &view->tls.counts);
-        return;
-    }
-    const char *scope = view->has_legacy && service->dwCurrentState == SERVICE_STOPPED ? "Last run\r\n" : "";
-    int length = snprintf(text, capacity, "Service: %s\r\nService Windows exit code: %lu\r\n"
-             "Application exit code: %lu\r\n\r\n%s%s", service_state(service->dwCurrentState),
-             (unsigned long)service->dwWin32ExitCode, (unsigned long)service->dwServiceSpecificExitCode,
-             scope, view->has_legacy ? view->legacy : "No engine diagnostics for this service state.\r\n");
-    if (view->has_tls && length >= 0 && (size_t)length < capacity)
-        status_format_tls(text + length, capacity - (size_t)length, &view->tls.counts);
-}
-
-static void write_tls_json(const struct tls_observation *counts) {
-    printf("{\"named\":%llu,\"missing\":%llu,\"incomplete\":%llu,\"invalid\":%llu,"
-           "\"ech\":%llu,\"reassembled\":%llu,\"expired\":%llu,\"limited\":%llu,\"capacity\":%llu,"
-           "\"excluded\":%llu,\"not_included\":%llu,\"unresolved\":%llu}",
-           (unsigned long long)counts->named, (unsigned long long)counts->missing,
-           (unsigned long long)counts->incomplete, (unsigned long long)counts->invalid,
-           (unsigned long long)counts->ech, (unsigned long long)counts->reassembled,
-           (unsigned long long)counts->expired, (unsigned long long)counts->limited,
-           (unsigned long long)counts->capacity, (unsigned long long)counts->excluded,
-           (unsigned long long)counts->not_included, (unsigned long long)counts->unresolved);
-}
-
-static void write_activation_metrics(const struct activation_metrics *metrics) {
-    printf(",\"metrics\":{\"processing_us\":%llu,\"prepare_us\":%llu,"
-           "\"lock_wait_us\":%llu,\"lock_held_us\":%llu,\"slots_in_use\":%u,\"slot_capacity\":%u,"
-           "\"tracker_capacity\":%u,\"tracker_scan_entries\":%u,\"tracker_store_failures\":%llu}",
-           (unsigned long long)metrics->processing_us, (unsigned long long)metrics->prepare_us,
-           (unsigned long long)metrics->lock_wait_us, (unsigned long long)metrics->lock_held_us,
-           metrics->slots_in_use, metrics->slot_capacity, metrics->tracker_capacity, metrics->tracker_scan_entries,
-           (unsigned long long)metrics->tracker_store_failures);
-}
-
-static void write_status_json(const struct control_status *view) {
-    const SERVICE_STATUS_PROCESS *service = &view->service;
-    const char *state = queried_state(view->error, service->dwCurrentState);
-    bool managed = view->configured.generation != 0;
-    printf("{\"schema_version\":%u,\"service_state\":\"%s\",\"query_error\":%lu,"
-           "\"service_pid\":%lu,\"service_windows_exit_code\":%lu,\"service_application_exit_code\":%lu,"
-           "\"diagnostics_scope\":\"%s\",\"diagnostics_source\":\"%s\",\"engine\":",
-           managed ? 2u : 1u, state, (unsigned long)view->error, (unsigned long)service->dwProcessId,
-           (unsigned long)service->dwWin32ExitCode, (unsigned long)service->dwServiceSpecificExitCode,
-           !view->has_record && !view->has_legacy ? "none" : service->dwCurrentState == SERVICE_STOPPED ? "last_run" : "current",
-           view->has_record ? (managed ? "managed_v2" : "v2") : view->has_legacy ? "v1" : "none");
-    if (view->has_record) {
-        const struct status_record *record = &view->record;
-        printf("{\"run_id\":\"%lu-%016llx\",\"pid\":%lu,\"phase\":\"%s\",\"version\":",
-               (unsigned long)record->pid, (unsigned long long)record->started_at,
-               (unsigned long)record->pid, status_phase_name(record->phase));
-        json_write_string(record->app_version);
-        if (managed) {
-            printf(",\"policy_generation\":\"%llu\",\"policy_rule_count\":%u,\"process_identity_verified\":%s",
-                   (unsigned long long)view->managed.deployment.generation, view->managed.rule_count,
-                   json_bool(view->managed_identity_verified));
-        } else {
-            fputs(",\"profile\":", stdout);
-            json_write_string(record->profile);
-        }
-        printf(",\"exit_code\":%lu,\"last_windows_error\":%lu,\"last_error_stage\":\"%s\","
-               "\"packets_received\":%llu,\"packets_sent\":%llu,\"packets_consumed\":%llu,\"send_failures\":%llu",
-               (unsigned long)record->result, (unsigned long)record->last_error,
-               status_error_stage_name(record->error_stage), (unsigned long long)record->received,
-               (unsigned long long)record->sent, (unsigned long long)record->consumed,
-               (unsigned long long)record->send_failures);
-        if (view->has_tls) {
-            fputs(",\"tls_observation\":", stdout);
-            write_tls_json(&view->tls.counts);
-        }
-        putchar('}');
-    } else {
-        fputs("null", stdout);
-    }
-    if (managed) {
-        printf(",\"configured_deployment\":{\"generation\":\"%llu\",\"build_id\":",
-               (unsigned long long)view->configured.generation);
-        json_write_string(view->configured.build);
-        fputs(",\"policy_id\":", stdout);
-        json_write_string(view->configured.policy);
-        putchar('}');
-        const char *activation = activation_result_name(view->activation);
-        if (activation) {
-            printf(",\"policy_activation\":{\"generation\":\"%llu\",\"result\":",
-                   (unsigned long long)view->configured.generation);
-            json_write_string(activation);
-            if (view->has_activation_metrics)
-                write_activation_metrics(&view->activation_metrics);
-            putchar('}');
-        }
-    }
-    fputs(",\"legacy_text\":", stdout);
-    json_write_string(view->has_legacy && !view->has_record ? view->legacy : NULL);
-    putchar('}');
-}
-
-static bool current_engine_ready(const struct control_status *view) {
-    if (!view->has_record || view->service.dwCurrentState != SERVICE_RUNNING ||
-        view->record.phase != STATUS_READY || view->record.pid != view->service.dwProcessId)
-        return false;
-    return process_started_at(view->record.pid, view->record.started_at) == PROCESS_VERIFIED;
-}
-
 static void read_probe_context(struct probe_context *context) {
     struct control_status view;
-    read_status(&view);
+    control_status_read(&view);
     *context = (struct probe_context){
-        .service_state = queried_state(view.error, view.service.dwCurrentState),
+        .service_state = control_service_state_name(view.error, view.service.dwCurrentState),
         .service_pid = view.service.dwProcessId,
         .configured_generation = view.configured.generation,
         .activation = activation_result_name(view.activation) ? view.activation : 0,
@@ -328,7 +45,7 @@ static void read_probe_context(struct probe_context *context) {
             (!view.error && (view.service.dwCurrentState == SERVICE_STOPPED ||
              (view.has_record && view.record.phase != STATUS_READY))) ? PROBE_DRIVER_NOT_READY : PROBE_DRIVER_UNKNOWN
     };
-    if (current_engine_ready(&view)) {
+    if (control_status_engine_ready(&view)) {
         context->driver = PROBE_DRIVER_READY;
         context->run_id = view.record.started_at;
         context->profile_source = "running";
@@ -351,8 +68,8 @@ static int print_compatibility_report(const wchar_t *url) {
     }
 
     struct control_status view;
-    read_status(&view);
-    bool ready = current_engine_ready(&view);
+    control_status_read(&view);
+    bool ready = control_status_engine_ready(&view);
     struct compatibility_record configuration;
     DWORD size = sizeof(configuration);
     bool managed = view.configured.generation != 0;
@@ -406,7 +123,7 @@ static int print_compatibility_report(const wchar_t *url) {
                    (unsigned long long)view.managed.deployment.generation, view.managed.rule_count);
         fputs(",\"tls_observation_before\":", stdout);
         if (view.has_tls)
-            write_tls_json(&view.tls.counts);
+            control_status_write_tls_json(&view.tls.counts);
         else
             fputs("null", stdout);
         putchar('}');
@@ -425,15 +142,15 @@ static void write_file_check(const struct file_check *file) {
 
 static void write_service_check(const struct service_check *service) {
     printf("{\"state\":\"%s\",\"windows_error\":%lu}",
-           queried_state(service->error, service->status.dwCurrentState), (unsigned long)service->error);
+           control_service_state_name(service->error, service->status.dwCurrentState), (unsigned long)service->error);
 }
 
 static void print_diagnostics(bool json) {
     struct control_status view;
     struct local_diagnostics report;
-    read_status(&view);
+    control_status_read(&view);
     read_local_diagnostics(&report);
-    bool ready = current_engine_ready(&view);
+    bool ready = control_status_engine_ready(&view);
     if (json) {
         printf("{\"schema_version\":1,\"version\":\"%s\",\"native_architecture\":\"%s\","
                "\"elevated\":%s,\"elevation_error\":%lu,\"bundle\":{\"engine\":",
@@ -452,7 +169,7 @@ static void print_diagnostics(bool json) {
         write_service_check(&report.windivert);
         printf(",\"filter_readiness\":\"%s\",\"managed_service\":",
                ready ? "managed_engine_reported_ready" : "unconfirmed");
-        write_status_json(&view);
+        control_status_write_json(&view);
         puts("}");
         return;
     }
@@ -462,11 +179,11 @@ static void print_diagnostics(bool json) {
            "WinDivert service: %s (Windows error %lu)\nFilter readiness: %s\n\n",
            GOODBYEDPI_VERSION, report.architecture, report.elevation_error ? "unknown" : report.elevated ? "yes" : "no",
            report.engine.state, report.dll.state, report.driver_name ? report.driver_name : "Native driver",
-           report.driver.state, queried_state(report.bfe.error, report.bfe.status.dwCurrentState),
-           (unsigned long)report.bfe.error, queried_state(report.windivert.error, report.windivert.status.dwCurrentState),
+           report.driver.state, control_service_state_name(report.bfe.error, report.bfe.status.dwCurrentState),
+           (unsigned long)report.bfe.error, control_service_state_name(report.windivert.error, report.windivert.status.dwCurrentState),
            (unsigned long)report.windivert.error, ready ? "current managed engine reports ready" : "unconfirmed");
     char status[960];
-    format_status(&view, status, sizeof(status));
+    control_status_format(&view, status, sizeof(status));
     fputs(status, stdout);
 }
 
@@ -531,8 +248,8 @@ static bool set_icon(HWND window, bool show) {
 static void show_status(HWND window) {
     char text[960];
     struct control_status view;
-    read_status(&view);
-    format_status(&view, text, sizeof(text));
+    control_status_read(&view);
+    control_status_format(&view, text, sizeof(text));
     if (view.has_record && view.record.error_stage != STATUS_ERROR_NONE) {
         size_t length = strlen(text);
         snprintf(text + length, sizeof(text) - length, "Last error stage: %s\r\n",
@@ -550,7 +267,7 @@ static void profile_error(HWND window, DWORD error) {
 
 static void switch_from_tray(HWND window, const struct managed_profiles *profiles, size_t index) {
     struct control_status status;
-    read_status(&status);
+    control_status_read(&status);
     if (status.error) {
         profile_error(window, status.error);
         return;
@@ -790,27 +507,23 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "--status") && !strcmp(argv[2], "--json-v1")) {
         struct control_status view;
-        read_status(&view);
-        if (view.configured.generation) {
-            if (!view.has_record || !view.record.profile[0] || view.managed.rule_count != 1) {
-                fputs("This deployment has no single-profile status projection. Use --status --json.\n", stderr);
-                return ERROR_NOT_SUPPORTED;
-            }
-            view.configured.generation = 0;
+        control_status_read(&view);
+        if (!control_status_write_legacy_json(&view)) {
+            fputs("This deployment has no single-profile status projection. Use --status --json.\n", stderr);
+            return ERROR_NOT_SUPPORTED;
         }
-        write_status_json(&view);
         putchar('\n');
         return (int)view.error;
     }
     if ((argc == 2 || json) && !strcmp(argv[1], "--status")) {
         struct control_status view;
-        read_status(&view);
+        control_status_read(&view);
         if (json) {
-            write_status_json(&view);
+            control_status_write_json(&view);
             putchar('\n');
         } else {
             char text[960];
-            format_status(&view, text, sizeof(text));
+            control_status_format(&view, text, sizeof(text));
             fputs(text, stdout);
         }
         return (int)view.error;
