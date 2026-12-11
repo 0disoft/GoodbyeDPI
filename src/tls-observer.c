@@ -89,6 +89,17 @@ static bool byte_present(const struct tls_flow *flow, size_t index) {
 static bool store_segment(struct tls_flow *flow, size_t offset, const uint8_t *bytes, size_t length) {
     if (length > TLS_OBSERVER_BYTES - offset)
         length = TLS_OBSERVER_BYTES - offset;
+    if (!offset && !flow->has_data) {
+        size_t whole = length / 8;
+        unsigned int remainder = (unsigned int)(length % 8);
+        memcpy(flow->bytes, bytes, length);
+        memset(flow->present, 0xff, whole);
+        if (remainder)
+            flow->present[whole] = (uint8_t)((1u << remainder) - 1);
+        flow->has_data = true;
+        flow->prefix = length;
+        return true;
+    }
     bool wrote = false;
     for (size_t i = 0; i < length; ++i) {
         size_t index = offset + i;

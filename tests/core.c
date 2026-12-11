@@ -303,6 +303,27 @@ static void test_tls_observer(void) {
     tls_observer_release(&observer);
 }
 
+static void test_tls_observer_initial_prefix(void) {
+    struct tls_observer observer;
+    assert(tls_observer_init(&observer));
+    struct tls_flow_key key = {.interface_index = 1};
+    uint8_t bytes[128];
+    size_t length = make_client_hello(bytes);
+    struct tls_hello result;
+
+    assert(!tls_observer_segment(&observer, &key, 100, bytes, 19, 1, &result));
+    assert(tls_observer_segment(&observer, &key, 118, bytes + 18, length - 18, 2, &result));
+    assert_tls_name(result);
+    assert(observer.counts.reassembled == 1);
+
+    key.interface_index = 2;
+    assert(!tls_observer_segment(&observer, &key, 100, bytes, 19, 3, &result));
+    uint8_t conflict = bytes[18] ^ 1;
+    assert(tls_observer_segment(&observer, &key, 118, &conflict, 1, 4, &result));
+    assert(result.state == TLS_HELLO_INVALID);
+    tls_observer_release(&observer);
+}
+
 static void test_auto_ttl(void) {
     assert(tcp_get_auto_ttl(61, 1, 4, 3, 10) == 2);
     assert(tcp_get_auto_ttl(125, 1, 4, 3, 10) == 2);
@@ -324,6 +345,7 @@ int main(void) {
     test_http();
     test_tls();
     test_tls_observer();
+    test_tls_observer_initial_prefix();
     puts("Tracker, IPv4/IPv6 DNS and TCP, HTTP and TLS tests passed.");
     return 0;
 }
