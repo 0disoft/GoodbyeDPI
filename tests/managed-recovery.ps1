@@ -8,7 +8,8 @@ if ($errors) { throw ($errors | Out-String) }
 $functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-ManagedService','Start-ManagedService',
     'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Throw-ManagementError',
     'Restore-FailedChange','Switch-Revision','Test-LivePolicyChange','Convert-Activation','Get-DeploymentImage',
-    'Get-Deployment','Resolve-DeploymentChange','Invoke-DeploymentAction'
+    'Get-Deployment','Resolve-DeploymentChange','Invoke-DeploymentAction','Invoke-ProfileCommand',
+    'Get-DeploymentStatus','Wait-DeploymentReady'
 foreach ($name in $functions) {
     $definition = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -45,6 +46,7 @@ if (Test-LivePolicyChange $policyService $activePolicy $policyBuild $different) 
 $fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-recovery-' + [Guid]::NewGuid().ToString('N')))
 $journal = Join-Path $fixture.FullName 'service-change.json'
 $marker = Join-Path $fixture.FullName 'file'
+$statusFixture = Join-Path $fixture.FullName 'goodbyedpi-control.exe'
 [IO.File]::WriteAllText($marker, 'fixture')
 $serviceName = 'GoodbyeDPI'
 $oldId = '11111111111111111111111111111111'
@@ -242,9 +244,39 @@ try {
         $script:activation -or $script:removals -ne 1) {
         throw 'Uninstall recovery must clear the activation without repeating service removal.'
     }
+
+    $processFixture = @{ Directory = $fixture.FullName; Engine = Join-Path $PSHOME 'powershell.exe' }
+    try {
+        Invoke-ProfileCommand $processFixture '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 2"' `
+            'controlled child' 200 | Out-Null
+        throw 'Child process ignored the caller-supplied timeout.'
+    } catch [TimeoutException] {
+        if ($_.Exception.Message -cne 'controlled child timed out.') { throw }
+    }
+
+    [IO.File]::WriteAllText($statusFixture, 'fixture')
+    $script:statusBudgets = @()
+    function Invoke-ProfileCommand($Paths, [string] $Arguments, [string] $Context, [int] $TimeoutMs) {
+        if ($Paths.Engine -cne $statusFixture -or $Arguments -cne '--status --json' -or
+            $TimeoutMs -le 0 -or $TimeoutMs -gt 10000) { throw 'Invalid readiness probe or timeout.' }
+        $script:statusBudgets += $TimeoutMs
+        if ($script:statusBudgets.Count -eq 1) { return '{}' }
+        throw [TimeoutException]::new('The controlled readiness probe timed out.')
+    }
+    try {
+        Wait-DeploymentReady $deployment
+        throw 'Expected readiness to time out.'
+    } catch {
+        if ($_.Exception.Data['GoodbyeDPICode'] -cne 'activation_timeout' -or
+            $_.Exception.Message -cne 'The controlled readiness probe timed out.') { throw }
+    }
+    if ($script:statusBudgets.Count -ne 2 -or $script:statusBudgets[1] -ge $script:statusBudgets[0]) {
+        throw 'Repeated readiness probes must share one shrinking timeout budget.'
+    }
     Write-Output 'Managed service recovery checks passed.'
 } finally {
     [IO.File]::Delete($journal)
     [IO.File]::Delete($marker)
+    [IO.File]::Delete($statusFixture)
     [IO.Directory]::Delete($fixture.FullName)
 }

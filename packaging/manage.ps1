@@ -250,7 +250,7 @@ function Supports-ManagedProfiles($Paths) {
     return [version]::new($info.FileMajorPart, $info.FileMinorPart) -ge [version]'0.8'
 }
 
-function Invoke-ProfileCommand($Paths, [string] $Arguments, [string] $Context) {
+function Invoke-ProfileCommand($Paths, [string] $Arguments, [string] $Context, [int] $TimeoutMs = 45000) {
     $launch = New-Object Diagnostics.ProcessStartInfo
     $launch.FileName = $Paths.Engine
     $launch.Arguments = $Arguments
@@ -265,9 +265,9 @@ function Invoke-ProfileCommand($Paths, [string] $Arguments, [string] $Context) {
         if (!$process.Start()) { throw "Could not run $Context." }
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit(45000)) {
+        if (!$process.WaitForExit($TimeoutMs)) {
             $process.Kill()
-            throw "$Context timed out."
+            throw [TimeoutException]::new("$Context timed out.")
         }
         $result = $output.GetAwaiter().GetResult()
         $detail = $errors.GetAwaiter().GetResult().Trim()
@@ -902,21 +902,24 @@ function Assert-Deployment($Deployment) {
     else { Test-Profile $paths $Deployment.Profile }
 }
 
-function Get-DeploymentStatus($Deployment) {
+function Get-DeploymentStatus($Deployment, [int] $TimeoutMs = 10000) {
     $paths = Get-Paths $Deployment.BuildId
     $control = $paths.Clone()
     $control.Engine = Join-Path $paths.Directory 'goodbyedpi-control.exe'
     Assert-Directory $control.Directory
     Assert-RegularFile (Get-Item -LiteralPath $control.Engine -Force)
-    Invoke-ProfileCommand $control '--status --json' 'policy readiness check' | ConvertFrom-Json
+    Invoke-ProfileCommand $control '--status --json' 'policy readiness check' $TimeoutMs | ConvertFrom-Json
 }
 
 function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
     if ($Deployment.Format -ne 2) { return }
     $expected = [Convert]::ToUInt64($Deployment.Generation, 16).ToString()
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
-    do {
-        $status = Get-DeploymentStatus $Deployment
+    $timeoutMs = 10000
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (($remaining = $timeoutMs - $timer.ElapsedMilliseconds) -gt 0) {
+        try { $status = Get-DeploymentStatus $Deployment $remaining }
+        catch [TimeoutException] { Throw-ManagementError 'activation_timeout' $_.Exception.Message }
+        if ($timer.ElapsedMilliseconds -ge $timeoutMs) { break }
         if ($SameProcess -and $status.service_pid -ne $SameProcess) {
             Throw-ManagementError 'service_changed' 'The service process changed during live policy activation.'
         }
@@ -936,8 +939,9 @@ function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
             $status.engine.policy_generation -ceq $expected -and $status.configured_deployment.policy_id -ceq $Deployment.PolicyId) {
             return
         }
-        Start-Sleep -Milliseconds 100
-    } while ([DateTime]::UtcNow -lt $deadline)
+        $remaining = $timeoutMs - $timer.ElapsedMilliseconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(100, [int]$remaining)) }
+    }
     Throw-ManagementError 'activation_timeout' 'The service did not acknowledge the expected policy generation.'
 }
 
