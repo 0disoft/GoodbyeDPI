@@ -64,7 +64,14 @@ int runtime_open(struct runtime *runtime, const struct app_config *config) {
         !open_filter(runtime, "QUIC", capture_quic_drop_filter, WINDIVERT_FLAG_DROP))
         return ERROR_DRIVER_OPEN;
 
-    HANDLE receive = open_filter(runtime, "packet", config->filters.packet, 0);
+#ifdef GOODBYEDPI_LOAD_FIXTURE
+    // The disposable VM workload uses two local TCP listeners on the same reserved test port.
+    const char *packet_filter = "outbound and loopback and !impostor and tcp and "
+        "(tcp.SrcPort == 17616 or tcp.DstPort == 17616)";
+#else
+    const char *packet_filter = config->filters.packet;
+#endif
+    HANDLE receive = open_filter(runtime, "packet", packet_filter, 0);
     if (!receive)
         return ERROR_DRIVER_OPEN;
     AcquireSRWLockExclusive(&runtime->lock);

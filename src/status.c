@@ -129,16 +129,22 @@ void status_publish_compatibility(struct runtime *runtime, const struct app_conf
     report_storage_error(runtime, "compatibility snapshot", error, writing);
 }
 
-void status_publish_activation(uint64_t started_at, const struct deployment *request, enum activation_result result) {
-    struct activation_status record = {
-        .request = *request, .started_at = started_at, .pid = GetCurrentProcessId(), .result = result
+void status_publish_activation(uint64_t started_at, const struct deployment *request,
+                               enum activation_result result, const struct activation_metrics *metrics) {
+    struct activation_report report = {
+        .status = {.request = *request, .started_at = started_at, .pid = GetCurrentProcessId(), .result = result},
+        .metrics = *metrics
     };
     HKEY key;
     LSTATUS error = RegCreateKeyExA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, 0, NULL, 0,
                                    KEY_SET_VALUE | KEY_WOW64_64KEY, NULL, &key, NULL);
     if (error == ERROR_SUCCESS) {
+        LSTATUS measured = RegSetValueExA(key, GOODBYEDPI_ACTIVATION_REPORT_VALUE, 0, REG_BINARY,
+                                         (const BYTE *)&report, sizeof(report));
+        if (measured != ERROR_SUCCESS)
+            fprintf(stderr, "Cannot store policy activation metrics (Windows error %lu).\n", (unsigned long)measured);
         error = RegSetValueExA(key, GOODBYEDPI_ACTIVATION_STATUS_VALUE, 0, REG_BINARY,
-                              (const BYTE *)&record, sizeof(record));
+                              (const BYTE *)&report.status, sizeof(report.status));
         RegCloseKey(key);
     }
     if (error != ERROR_SUCCESS)

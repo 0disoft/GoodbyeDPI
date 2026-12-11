@@ -61,6 +61,8 @@ struct control_status {
     struct deployment configured;
     struct status_snapshot managed;
     const char *activation_result;
+    bool has_activation_metrics;
+    struct activation_metrics activation_metrics;
     char legacy[GOODBYEDPI_STATUS_TEXT_CAPACITY];
 };
 
@@ -78,6 +80,30 @@ static enum process_identity process_started_at(DWORD pid, uint64_t started_at) 
         return PROCESS_QUERY_DENIED;
     return read && started_at == (((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime)
         ? PROCESS_VERIFIED : PROCESS_DIFFERENT;
+}
+
+static bool activation_matches(const struct control_status *view, const struct activation_status *activation) {
+    return activation->pid == view->record.pid && activation->started_at == view->record.started_at &&
+        deployment_matches(&activation->request, &view->configured);
+}
+
+static void read_activation(struct control_status *view) {
+    struct activation_report report;
+    DWORD size = sizeof(report);
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_REPORT_VALUE,
+        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &report, &size) == ERROR_SUCCESS &&
+        size == sizeof(report) && activation_matches(view, &report.status)) {
+        view->activation_result = activation_result_name(report.status.result);
+        view->activation_metrics = report.metrics;
+        view->has_activation_metrics = true;
+        return;
+    }
+    struct activation_status activation;
+    size = sizeof(activation);
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_STATUS_VALUE,
+        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &activation, &size) == ERROR_SUCCESS &&
+        size == sizeof(activation) && activation_matches(view, &activation))
+        view->activation_result = activation_result_name(activation.result);
 }
 
 static void read_managed_status(struct control_status *view) {
@@ -112,16 +138,8 @@ static void read_managed_status(struct control_status *view) {
     view->has_tls = tls_status_matches(&snapshot->tls, &snapshot->status);
     if (view->has_tls)
         view->tls = snapshot->tls;
-    if (view->service.dwCurrentState == SERVICE_RUNNING && snapshot->status.phase == STATUS_READY) {
-        struct activation_status activation;
-        size = sizeof(activation);
-        if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_STATUS_VALUE,
-                        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &activation, &size) == ERROR_SUCCESS &&
-            size == sizeof(activation) && activation.pid == snapshot->status.pid &&
-            activation.started_at == snapshot->status.started_at &&
-            deployment_matches(&activation.request, &view->configured))
-            view->activation_result = activation_result_name(activation.result);
-    }
+    if (view->service.dwCurrentState == SERVICE_RUNNING && snapshot->status.phase == STATUS_READY)
+        read_activation(view);
 }
 
 static bool legacy_matches_service(const char *text, const SERVICE_STATUS_PROCESS *service) {
@@ -219,6 +237,16 @@ static void write_tls_json(const struct tls_observation *counts) {
            (unsigned long long)counts->not_included, (unsigned long long)counts->unresolved);
 }
 
+static void write_activation_metrics(const struct activation_metrics *metrics) {
+    printf(",\"metrics\":{\"processing_us\":%llu,\"prepare_us\":%llu,"
+           "\"lock_wait_us\":%llu,\"lock_held_us\":%llu,\"slots_in_use\":%u,\"slot_capacity\":%u,"
+           "\"tracker_capacity\":%u,\"tracker_scan_entries\":%u,\"tracker_store_failures\":%llu}",
+           (unsigned long long)metrics->processing_us, (unsigned long long)metrics->prepare_us,
+           (unsigned long long)metrics->lock_wait_us, (unsigned long long)metrics->lock_held_us,
+           metrics->slots_in_use, metrics->slot_capacity, metrics->tracker_capacity, metrics->tracker_scan_entries,
+           (unsigned long long)metrics->tracker_store_failures);
+}
+
 static void write_status_json(const struct control_status *view) {
     const SERVICE_STATUS_PROCESS *service = &view->service;
     const char *state = queried_state(view->error, service->dwCurrentState);
@@ -269,6 +297,8 @@ static void write_status_json(const struct control_status *view) {
             printf(",\"policy_activation\":{\"generation\":\"%llu\",\"result\":",
                    (unsigned long long)view->configured.generation);
             json_write_string(view->activation_result);
+            if (view->has_activation_metrics)
+                write_activation_metrics(&view->activation_metrics);
             putchar('}');
         }
     }

@@ -16,6 +16,7 @@
 #define GOODBYEDPI_COMPATIBILITY_VALUE "ServiceCompatibilityV1"
 #define GOODBYEDPI_MANAGED_STATUS_VALUE "ManagedStatusV2"
 #define GOODBYEDPI_ACTIVATION_STATUS_VALUE "PolicyActivationResultV1"
+#define GOODBYEDPI_ACTIVATION_REPORT_VALUE "PolicyActivationReportV1"
 
 enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
 
@@ -93,6 +94,20 @@ struct activation_status {
 _Static_assert(offsetof(struct activation_status, started_at) == 80 &&
                sizeof(struct activation_status) == 96, "Stable activation result registry layout");
 
+struct activation_metrics {
+    uint64_t processing_us, prepare_us, lock_wait_us, lock_held_us;
+    uint64_t tracker_store_failures;
+    uint32_t slots_in_use, slot_capacity, tracker_capacity, tracker_scan_entries;
+};
+
+struct activation_report {
+    struct activation_status status;
+    struct activation_metrics metrics;
+};
+
+_Static_assert(offsetof(struct activation_report, metrics) == 96 &&
+               sizeof(struct activation_report) == 152, "Stable activation report layout");
+
 const char *activation_result_name(uint32_t result);
 
 struct compatibility_record {
@@ -115,7 +130,8 @@ int status_format_tls(char *text, size_t capacity, const struct tls_observation 
 struct runtime;
 void status_publish(struct runtime *runtime, enum status_phase phase, int result);
 void status_publish_compatibility(struct runtime *runtime, const struct app_config *config);
-void status_publish_activation(uint64_t started_at, const struct deployment *request, enum activation_result result);
+void status_publish_activation(uint64_t started_at, const struct deployment *request,
+                               enum activation_result result, const struct activation_metrics *metrics);
 bool status_writer_start(struct runtime *runtime);
 void status_writer_offer(struct runtime *runtime);
 void status_writer_stop(struct runtime *runtime);

@@ -475,7 +475,7 @@ static int verify_policy_flows(void) {
         }
         bool applied = policy_flows_activate(&flows, candidate, ids[i], 20 + i, &release);
         if (i < 4) {
-            pass = applied && !release;
+            pass = applied && !release && !flows.last_scan_entries;
             client.port = htons((uint16_t)(55000 + i));
             retained[i] = policy_flows_select(&flows, &client, &server, false, true, false, false, 100, 20 + i, NULL);
             pass = pass && retained[i] == candidate;
@@ -485,7 +485,8 @@ static int verify_policy_flows(void) {
                                                    20 + i, NULL) == candidate;
             }
         } else {
-            pass = !applied && release == candidate;
+            pass = !applied && release == candidate && flows.last_scan_entries &&
+                flows.last_scan_entries <= flows.bindings.capacity;
         }
         free(release);
     }
@@ -507,7 +508,7 @@ static int verify_policy_flows(void) {
             client.port = htons(55102);
             pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, true, 0, 49, NULL) == retained[2];
             applied = policy_flows_activate(&flows, early, ids[5], 50, &release);
-            pass = pass && applied && release == retained[2];
+            pass = pass && applied && release == retained[2] && flows.last_scan_entries == flows.bindings.capacity;
         }
         free(release);
         client.port = htons(55003);
@@ -523,6 +524,20 @@ static int verify_policy_flows(void) {
         free(release);
         pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, after_idle, NULL) == &startup;
         pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 101, after_idle, NULL) == candidate;
+        bool rejected = false;
+        for (size_t i = 0; pass && i <= flows.bindings.capacity; ++i) {
+            client.port = htons((uint16_t)(1000 + i));
+            uint64_t failures = flows.store_failures;
+            const struct policy_set *selected = policy_flows_select(&flows, &client, &server, false, true, false,
+                                                                   false, 102, after_idle, NULL);
+            if (selected == &startup) {
+                pass = flows.store_failures == failures + 1;
+                rejected = true;
+                break;
+            }
+            pass = selected == candidate && flows.store_failures == failures;
+        }
+        pass = pass && rejected;
     } else {
         pass = false;
         free(candidate);

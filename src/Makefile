@@ -35,13 +35,14 @@ else
 	LDFLAGS += -Wl,--pic-executable,-e,_mainCRTStartup -m32
 endif
 
-.PHONY: default all test-exe core-test packet-benchmark clean
+.PHONY: default all test-exe core-test packet-benchmark service-load-test clean
 
 default: $(TARGET) $(CONTROL)
 all: default
 
 test-exe: goodbyedpi-test.exe
 packet-benchmark: goodbyedpi-benchmark.exe
+service-load-test: goodbyedpi-load-test.exe
 
 HOST_CC ?= cc
 HOST_CFLAGS ?= -O2 -std=c17 -Wall -Wextra -Werror
@@ -58,6 +59,12 @@ OBJECTS = $(patsubst %.c, %.o, $(filter-out $(CONTROL_SOURCES),$(wildcard *.c ut
 HEADERS = $(wildcard *.h utils/*.h)
 TEST_OBJECTS = $(filter-out goodbyedpi.o goodbyedpi-rc.o service.o status.o,$(OBJECTS)) \
                goodbyedpi-test.o service-test.o status-test.o windows-stubs.o
+
+runtime-load-test.o: runtime.c $(HEADERS)
+	$(CC) $(CFLAGS) -DGOODBYEDPI_LOAD_FIXTURE -c $< -o $@
+
+goodbyedpi-load-test.exe: $(filter-out runtime.o,$(OBJECTS)) runtime-load-test.o Makefile
+	$(CC) $(filter %.o,$^) $(LDFLAGS) $(LIBS) -s -o $@
 
 goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
@@ -103,4 +110,4 @@ $(TARGET): $(OBJECTS)
 
 clean:
 	-rm -f *.o utils/*.o
-	-rm -f $(TARGET) $(CONTROL) goodbyedpi-test.exe goodbyedpi-core-test goodbyedpi-benchmark.exe
+	-rm -f $(TARGET) $(CONTROL) goodbyedpi-test.exe goodbyedpi-core-test goodbyedpi-benchmark.exe goodbyedpi-load-test.exe

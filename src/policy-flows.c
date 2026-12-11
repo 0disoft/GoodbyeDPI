@@ -31,13 +31,19 @@ void policy_flows_release(struct policy_flows *flows) {
     }
 }
 
-static size_t find_unbound_generation(const struct policy_flows *flows, uint64_t now) {
+static size_t find_unbound_generation(struct policy_flows *flows, uint64_t now) {
     unsigned eligible = ((1u << POLICY_GENERATION_SLOTS) - 1u) & ~(1u | (1u << flows->current));
     // Scan only during a full-slot activation. The packet path keeps its fixed bucket access.
     size_t next = 0;
     struct binding binding;
-    while (eligible && tracker_next_active(&flows->bindings, &next, now, &binding))
+    while (eligible) {
+        if (!tracker_next_active(&flows->bindings, &next, now, &binding)) {
+            next = flows->bindings.capacity;
+            break;
+        }
         eligible &= ~(1u << binding.generation);
+    }
+    flows->last_scan_entries = next;
     for (size_t i = 1; i < POLICY_GENERATION_SLOTS; ++i)
         if (eligible & (1u << i))
             return i;
@@ -49,6 +55,7 @@ bool policy_flows_activate(struct policy_flows *flows, struct policy_set *candid
     // The startup policy is the fallback for traffic whose handshake was not seen.
     // Keep the current generation as well so an interrupted activation can be restored.
     size_t vacant = POLICY_GENERATION_SLOTS;
+    flows->last_scan_entries = 0;
     for (size_t i = 0; i < POLICY_GENERATION_SLOTS; ++i) {
         struct policy_generation *generation = &flows->generations[i];
         if (generation->policy && !strcmp(generation->id, id)) {
@@ -110,8 +117,10 @@ const struct policy_set *policy_flows_select(struct policy_flows *flows, const s
     } else if (!slot.found) {
         return flows->generations[0].policy;
     }
-    if (!tracker_store_slot(&flows->bindings, slot, key, sizeof(key), now, POLICY_FLOW_IDLE_MS, &binding))
+    if (!tracker_store_slot(&flows->bindings, slot, key, sizeof(key), now, POLICY_FLOW_IDLE_MS, &binding)) {
+        ++flows->store_failures;
         return flows->generations[0].policy;
+    }
     if (flows->decisions) {
         struct policy_decision *cached = &flows->decisions[slot.index];
         if (fresh)

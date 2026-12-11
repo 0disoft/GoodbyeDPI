@@ -27,17 +27,26 @@ static enum activation_result prepare_policy(const struct deployment *request, c
     return ACTIVATION_APPLIED;
 }
 
+static uint64_t elapsed_us(LARGE_INTEGER start, LARGE_INTEGER end, LARGE_INTEGER frequency) {
+    return frequency.QuadPart > 0 && end.QuadPart >= start.QuadPart
+        ? (uint64_t)((double)(end.QuadPart - start.QuadPart) * 1000000.0 / (double)frequency.QuadPart) : 0;
+}
+
 static unsigned __stdcall monitor_deployment(void *context) {
     struct policy_reload *reload = context;
     struct runtime *runtime = reload->runtime;
     const struct policy_set *startup = reload->flows.generations[0].policy;
     uint64_t observed = runtime->deployment.generation;
+    LARGE_INTEGER frequency = {0};
+    QueryPerformanceFrequency(&frequency);
     while (WaitForSingleObject(reload->stop, 250) == WAIT_TIMEOUT) {
         struct deployment proposed;
         if (!deployment_read(&proposed) || proposed.generation <= observed ||
             strcmp(proposed.build, runtime->deployment.build))
             continue;
         observed = proposed.generation;
+        LARGE_INTEGER detected = {0}, prepared = {0}, locked = {0}, finished = {0};
+        QueryPerformanceCounter(&detected);
         struct policy_set *candidate = NULL;
         enum activation_result result = prepare_policy(&proposed, startup, reload->domains, &candidate);
         struct compatibility_settings settings = {0};
@@ -48,21 +57,38 @@ static unsigned __stdcall monitor_deployment(void *context) {
         }
         struct deployment latest;
         struct policy_set *release = candidate;
+        struct activation_metrics metrics = {.slot_capacity = POLICY_GENERATION_SLOTS};
+        QueryPerformanceCounter(&prepared);
         AcquireSRWLockExclusive(&reload->lock);
+        QueryPerformanceCounter(&locked);
         bool current = !runtime_stopping(runtime) && deployment_read(&latest) && deployment_matches(&proposed, &latest);
-        if (current && result == ACTIVATION_APPLIED) {
-            if (policy_flows_activate(&reload->flows, candidate, proposed.policy, GetTickCount64(), &release)) {
-                runtime->deployment = proposed;
-                runtime->policy_settings = settings;
-                runtime->policy_rules = rule_count;
-                status_writer_offer(runtime);
-            } else {
-                result = ACTIVATION_SLOTS_FULL;
+        if (current) {
+            struct policy_flows *flows = &reload->flows;
+            metrics.tracker_capacity = (uint32_t)flows->bindings.capacity;
+            metrics.tracker_store_failures = flows->store_failures;
+            for (size_t slot = 0; slot < POLICY_GENERATION_SLOTS; ++slot)
+                metrics.slots_in_use += flows->generations[slot].policy != NULL;
+            if (result == ACTIVATION_APPLIED) {
+                if (policy_flows_activate(flows, candidate, proposed.policy, GetTickCount64(), &release)) {
+                    runtime->deployment = proposed;
+                    runtime->policy_settings = settings;
+                    runtime->policy_rules = rule_count;
+                    status_writer_offer(runtime);
+                } else {
+                    result = ACTIVATION_SLOTS_FULL;
+                }
+                metrics.tracker_scan_entries = (uint32_t)flows->last_scan_entries;
             }
         }
+        QueryPerformanceCounter(&finished);
         ReleaseSRWLockExclusive(&reload->lock);
-        if (current)
-            status_publish_activation(runtime->status_started_at, &proposed, result);
+        if (current) {
+            metrics.processing_us = elapsed_us(detected, finished, frequency);
+            metrics.prepare_us = elapsed_us(detected, prepared, frequency);
+            metrics.lock_wait_us = elapsed_us(prepared, locked, frequency);
+            metrics.lock_held_us = elapsed_us(locked, finished, frequency);
+            status_publish_activation(runtime->status_started_at, &proposed, result, &metrics);
+        }
         release_policy(release);
     }
     return 0;

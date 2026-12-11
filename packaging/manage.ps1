@@ -347,6 +347,7 @@ function Clear-Diagnostics {
                 $key.DeleteValue('ServiceCompatibilityV1', $false)
                 $key.DeleteValue('ManagedStatusV2', $false)
                 $key.DeleteValue('PolicyActivationResultV1', $false)
+                $key.DeleteValue('PolicyActivationReportV1', $false)
             } finally {
                 $key.Dispose()
             }

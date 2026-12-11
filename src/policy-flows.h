@@ -21,6 +21,8 @@ struct policy_flows {
     struct policy_decision *decisions;
     struct policy_generation generations[POLICY_GENERATION_SLOTS];
     size_t current;
+    size_t last_scan_entries;
+    uint64_t store_failures;
 };
 
 bool policy_flows_init(struct policy_flows *flows, const struct policy_set *startup, const char *id);

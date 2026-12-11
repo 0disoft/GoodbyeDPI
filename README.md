@@ -247,6 +247,14 @@ reports `none`, `restored`, `committed` or `failed`. A rejected activation can
 report a different applied generation after recovery. Failures retain a
 nonzero process exit code and a human-readable error on stderr.
 
+Since v1.6.0, `goodbyedpi-control.exe --status --json` includes
+`policy_activation.metrics` when the running engine reports a live activation.
+Timings are in microseconds. `processing_us` starts when the worker sees the
+request, then covers preparation, lock wait, and work under the lock.
+`slots_in_use` counts loaded policy generations before the attempt.
+`tracker_scan_entries` counts entries examined during slot reclamation, and
+`tracker_store_failures` counts binding insertions that failed since startup.
+
 ### Manual service registration
 
 From an elevated Command Prompt (validate flags with `--check-config` first):
@@ -285,6 +293,12 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
 - **Windows stubbed regression suite**: build `default test-exe`, place matching `WinDivert.dll` beside the binaries, and run `python tests/smoke.py src/goodbyedpi-test.exe --control src/goodbyedpi-control.exe`.
 - **Disposable VM release & live policy gates**: `.\tests\verify-release.ps1 -PreviousPackage ... -CurrentPackage ... -Architecture x64 -SourceCommit ...`, `tests/live-service.ps1`, `tests/live-policy.ps1`, and `tests/live-reload.ps1`.
 - **Benchmarks**: build `packet-benchmark` and use `tests/compare-packet-benchmark.py` or `tests/compare-driver-tcp.ps1`.
+- **Policy reload under load**: build `service-load-test` and run
+  `tests/measure-live-reload.ps1 -PackageDirectory PATH -LoadTestEngine PATH\goodbyedpi-load-test.exe`
+  in an elevated disposable VM with an extracted unsigned build for the same architecture.
+  The fixture captures TCP on loopback port 17616 and keeps IPv4 and IPv6 streams active
+  across three changes and a fourth request that runs out of policy slots.
+  The report includes verified exchanges, worker timings and end-to-end management time.
 - **Signed releases**: trigger **Sign and verify a GoodbyeDPI release** from the tag matching `src/version.h`, or verify signed downloads via:
   ```sh
   gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
