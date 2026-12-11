@@ -128,9 +128,13 @@ jobs:
             }
             if (!$rejected) { throw "The signing gate accepted the unsigned $arch build." }
           }
-      - name: Test the managed publisher policy
+      - name: Test Windows service management
         shell: powershell
-        run: ./tests/managed-publisher.ps1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./tests/managed-publisher.ps1
+          ./tests/managed-access.ps1
+          ./tests/managed-recovery.ps1
       - name: Run the Windows regression suite
         run: |
           python tests/smoke.py smoke/smoke-x64/goodbyedpi-test.exe --control smoke/smoke-x64/goodbyedpi-control.exe
