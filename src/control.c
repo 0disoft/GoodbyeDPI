@@ -744,7 +744,7 @@ static int profile_command(const char *target) {
 
 int main(int argc, char **argv) {
     SetDllDirectoryA("");
-    if (argc > 1 && (!strcmp(argv[1], POLICY_CHECK_OPTION) || !strcmp(argv[1], POLICY_PREVIEW_OPTION))) {
+    if (argc > 1 && policy_is_command(argv[1])) {
         if (!divert_load())
             return ERROR_DRIVER_OPEN;
         return policy_check_command(argc, argv);

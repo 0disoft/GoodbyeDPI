@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "compatibility.h"
+#include "goodbyedpi.h"
 #include "json.h"
 #include "policy.h"
 #include "version.h"
@@ -278,27 +279,47 @@ bool policy_reload_compatible(const struct policy_set *previous, const struct po
     return true;
 }
 
-enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host) {
-    if (host.length) {
-        for (size_t i = 0; i < policy->count; ++i) {
-            const struct policy_rule *rule = &policy->rules[i];
-            if ((rule->protocol & protocol) && domain_policy_http_matches(&rule->domains, host))
-                return rule->mode;
-        }
+enum policy_host_status { POLICY_HOST_MISSING, POLICY_HOST_INVALID, POLICY_HOST_VALID };
+
+struct policy_match {
+    const struct policy_rule *rule;
+    enum policy_host_status host_status;
+};
+
+static struct policy_match match_policy(const struct policy_set *policy, enum policy_protocol protocol,
+                                        struct text_span host) {
+    if (!host.length)
+        return (struct policy_match){.host_status = POLICY_HOST_MISSING};
+    char name[HOST_MAXLEN + 1];
+    if (!domain_normalize_host(host, protocol == POLICY_HTTP, name))
+        return (struct policy_match){.host_status = POLICY_HOST_INVALID};
+    for (size_t i = 0; i < policy->count; ++i) {
+        const struct policy_rule *rule = &policy->rules[i];
+        if ((rule->protocol & protocol) && domain_policy_match_normalized(&rule->domains, name) == DOMAIN_ALLOWED)
+            return (struct policy_match){.rule = rule, .host_status = POLICY_HOST_VALID};
     }
-    return policy->unmatched;
+    return (struct policy_match){.host_status = POLICY_HOST_VALID};
+}
+
+enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host) {
+    if (!policy->count)
+        return policy->unmatched;
+    const struct policy_rule *rule = match_policy(policy, protocol, host).rule;
+    return rule ? rule->mode : policy->unmatched;
 }
 
 enum policy_mode policy_decide(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host,
                                struct policy_decision *cached) {
-    bool eligible = cached && policy->count && host.length && host.length <= sizeof(cached->host);
+    if (!policy->count)
+        return policy->unmatched;
+    bool eligible = cached && host.data && host.length && host.length <= sizeof(cached->host);
     if (eligible && cached->protocol == protocol && cached->length == host.length &&
         !memcmp(cached->host, host.data, host.length))
         return cached->mode;
 
-    enum policy_mode mode = policy_select(policy, protocol, host);
-    // The packet parser supplies a TLS name only after successful SNI validation.
-    if (eligible && (protocol == POLICY_TLS || domain_http_hostname_valid(host))) {
+    struct policy_match match = match_policy(policy, protocol, host);
+    enum policy_mode mode = match.rule ? match.rule->mode : policy->unmatched;
+    if (eligible && match.host_status == POLICY_HOST_VALID) {
         cached->protocol = protocol;
         cached->mode = mode;
         cached->length = (unsigned char)host.length;
@@ -342,8 +363,49 @@ void policy_write_preview(const struct policy_set *policy) {
     puts("]}");
 }
 
+static void policy_write_explanation(const struct policy_set *policy, enum policy_protocol protocol,
+                                     struct text_span host) {
+    const struct policy_match match = match_policy(policy, protocol, host);
+    const struct policy_rule *rule = match.rule;
+    bool imported = policy->imported_profile[0] != '\0';
+    printf("{\"schema_version\":1,\"protocol\":\"%s\",\"host_status\":\"%s\","
+           "\"source\":\"%s\",\"mode\":\"%s\",\"rule\":",
+           protocol == POLICY_HTTP ? "http" : "tls",
+           match.host_status == POLICY_HOST_VALID ? "valid" :
+           match.host_status == POLICY_HOST_MISSING ? "missing" : "invalid",
+           rule ? "rule" : imported ? "imported-profile" : "unmatched",
+           mode_name(rule ? rule->mode : policy->unmatched));
+    if (rule) {
+        fputs("{\"id\":", stdout);
+        json_write_string(rule->id);
+        printf(",\"priority\":%u}", rule->priority);
+    } else {
+        fputs("null", stdout);
+    }
+    fputs(",\"imported_profile\":", stdout);
+    json_write_string(imported ? policy->imported_profile : NULL);
+    puts("}");
+}
+
+bool policy_is_command(const char *option) {
+    return !strcmp(option, POLICY_CHECK_OPTION) || !strcmp(option, POLICY_PREVIEW_OPTION) ||
+        !strcmp(option, POLICY_EXPLAIN_OPTION);
+}
+
 int policy_check_command(int argc, char **argv) {
-    if (argc != 3) {
+    bool explain = !strcmp(argv[1], POLICY_EXPLAIN_OPTION);
+    enum policy_protocol protocol = POLICY_HTTP;
+    struct text_span host = {0};
+    if (explain) {
+        if ((argc != 4 && argc != 5) || (strcmp(argv[3], "http") && strcmp(argv[3], "tls"))) {
+            fputs("Usage: --explain-policy-json FILE http|tls [HOST]\n", stderr);
+            return ERROR_CONFIG;
+        }
+        if (!strcmp(argv[3], "tls"))
+            protocol = POLICY_TLS;
+        if (argc == 5)
+            host = (struct text_span){argv[4], strlen(argv[4])};
+    } else if (argc != 3) {
         fputs("Usage: --check-policy FILE or --preview-policy-json FILE\n", stderr);
         return ERROR_CONFIG;
     }
@@ -352,7 +414,9 @@ int policy_check_command(int argc, char **argv) {
         return ERROR_CONFIG;
     int result = policy_load(policy, argv[2]);
     if (!result) {
-        if (!strcmp(argv[1], POLICY_PREVIEW_OPTION))
+        if (explain)
+            policy_write_explanation(policy, protocol, host);
+        else if (!strcmp(argv[1], POLICY_PREVIEW_OPTION))
             policy_write_preview(policy);
         else
             puts("Policy is valid.");

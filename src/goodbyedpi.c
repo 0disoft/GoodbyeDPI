@@ -210,7 +210,7 @@ static int run_application(int argc, char *argv[]) {
         fputs("Cannot load a compatible WinDivert.dll beside goodbyedpi.exe.\n", stderr);
         return ERROR_DRIVER_OPEN;
     }
-    if (argc > 1 && (!strcmp(argv[1], POLICY_CHECK_OPTION) || !strcmp(argv[1], POLICY_PREVIEW_OPTION)))
+    if (argc > 1 && policy_is_command(argv[1]))
         return policy_check_command(argc, argv);
 
     // A staged update must validate while the installed service is still running.

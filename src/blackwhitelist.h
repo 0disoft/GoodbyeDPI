@@ -31,10 +31,12 @@ void domain_policy_sort(struct domain_policy *policy);
 void domain_policy_share(struct domain_policy *policy, struct domain_pool *pool);
 void domain_policy_clear(struct domain_policy *policy);
 bool domain_policy_active(const struct domain_policy *policy);
+// Writes a NUL-terminated name to a buffer of HOST_MAXLEN + 1 bytes.
+bool domain_normalize_host(struct text_span host, bool http_authority, char *name);
+enum domain_match domain_policy_match_normalized(const struct domain_policy *policy, const char *name);
 bool domain_policy_http_matches(const struct domain_policy *policy, struct text_span host);
 enum domain_match domain_policy_tls_match(const struct domain_policy *policy, struct tls_hello hello,
                                          bool allow_missing);
 bool domain_hostname_valid(struct text_span host);
-bool domain_http_hostname_valid(struct text_span host);
 
 #endif

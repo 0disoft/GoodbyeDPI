@@ -19,7 +19,7 @@ static bool space(char ch) {
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
 }
 
-static bool normalize(struct text_span host, bool authority, char name[HOST_MAXLEN + 1]) {
+bool domain_normalize_host(struct text_span host, bool http_authority, char *name) {
     if (!host.data || !host.length)
         return false;
     while (host.length && space(host.data[0])) {
@@ -28,7 +28,7 @@ static bool normalize(struct text_span host, bool authority, char name[HOST_MAXL
     }
     while (host.length && space(host.data[host.length - 1]))
         --host.length;
-    if (authority && host.length) {
+    if (http_authority && host.length) {
         const char *colon = memchr(host.data, ':', host.length);
         if (colon) {
             const char *end = host.data + host.length;
@@ -76,12 +76,7 @@ static bool normalize(struct text_span host, bool authority, char name[HOST_MAXL
 
 bool domain_hostname_valid(struct text_span host) {
     char name[HOST_MAXLEN + 1];
-    return normalize(host, false, name);
-}
-
-bool domain_http_hostname_valid(struct text_span host) {
-    char name[HOST_MAXLEN + 1];
-    return normalize(host, true, name);
+    return domain_normalize_host(host, false, name);
 }
 
 static bool add_name(struct domain_list *list, const char *name) {
@@ -134,7 +129,7 @@ bool domain_list_load(struct domain_list *list, const char *filename) {
             ++start;
         if (start < length && line[start] != '#') {
             char name[HOST_MAXLEN + 1];
-            if (!normalize((struct text_span){line + start, length - start}, false, name) ||
+            if (!domain_normalize_host((struct text_span){line + start, length - start}, false, name) ||
                 !add_name(list, name)) {
                 fprintf(stderr, "Invalid domain or list limit reached at %s:%zu.\n", filename, row);
                 ok = false;
@@ -268,17 +263,21 @@ static bool list_matches(const struct domain_list *list, const char *name) {
     }
 }
 
-static enum domain_match match_host(const struct domain_policy *policy, struct text_span host,
-                                     bool http_authority) {
-    if (!domain_policy_active(policy))
-        return DOMAIN_ALLOWED;
-    char name[HOST_MAXLEN + 1];
-    if (!normalize(host, http_authority, name))
-        return DOMAIN_UNRESOLVED;
+enum domain_match domain_policy_match_normalized(const struct domain_policy *policy, const char *name) {
     if (list_matches(&policy->exclude, name))
         return DOMAIN_EXCLUDED;
     return !policy->include.count || list_matches(&policy->include, name)
         ? DOMAIN_ALLOWED : DOMAIN_NOT_INCLUDED;
+}
+
+static enum domain_match match_host(const struct domain_policy *policy, struct text_span host,
+                                   bool http_authority) {
+    if (!domain_policy_active(policy))
+        return DOMAIN_ALLOWED;
+    char name[HOST_MAXLEN + 1];
+    if (!domain_normalize_host(host, http_authority, name))
+        return DOMAIN_UNRESOLVED;
+    return domain_policy_match_normalized(policy, name);
 }
 
 bool domain_policy_http_matches(const struct domain_policy *policy, struct text_span host) {

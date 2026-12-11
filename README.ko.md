@@ -235,6 +235,12 @@ v1.4.0부터 네이티브 정책 미리보기에 `reload_contract.comparison_key
 관리 스크립트와 엔진은 프리셋, TLS 관찰 설정, 캡처 필터를 같은 기준으로 비교합니다.
 실행 중인 구형 엔진이 비교 키를 제공하지 않으면 서비스를 재시작해 정책을 적용합니다.
 
+`goodbyedpi-control.exe --explain-policy-json PATH\policy.ini http "Example.test.:443"`를
+실행하면 선택된 규칙과 우선순위, 또는 일치하는 규칙이 없을 때의 동작을 확인할 수 있습니다.
+TLS 서버 이름을 확인하려면 `tls`를 사용하고, 호스트 이름을 알 수 없는 경우를 확인하려면
+마지막 인수를 생략하세요. 가져온 프로필의 `inherit`는 해당 프로필의 기존 설정을 따릅니다.
+번들된 WinDivert DLL로 설정을 검증하며 드라이버는 로드하지 않습니다.
+
 `Install`, `Update`, `ActivatePolicy`, `Rollback`, `Recover`에 `-Json`을 추가하면
 작업 결과를 받을 수 있습니다. `RequestedGeneration`, `ConfiguredGeneration`,
 `AppliedGeneration`은 확인 가능한 경우 10진 문자열로 기록됩니다. 서비스가 중지됐거나

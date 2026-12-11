@@ -662,6 +662,7 @@ void config_print_help(void) {
     " --check-config             validate and print settings without opening the driver\n"
     " --preview-config           put first to validate settings and explain their sources\n"
     " --preview-config-json      put first to validate and print effective settings as JSON\n"
+    " --explain-policy-json FILE http|tls [HOST]  evaluate a local policy for one host\n"
     " --config FILE             read named profiles from a local file\n"
     " --profile NAME            select a profile (default: default)\n"
     " --print-builtin-profiles  print the built-in profiles in profiles.ini format\n"

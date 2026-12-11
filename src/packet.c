@@ -371,7 +371,7 @@ enum packet_decision packet_process(struct packet_engine *engine, const struct p
         } else if (looks_like_tls(view.data, view.data_length)) {
             struct tls_hello hello = tls_classify_hello(view.data, view.data_length);
             protocol = POLICY_TLS;
-            if (!hello.ech && hello.state == TLS_HELLO_NAME && domain_hostname_valid(hello.name))
+            if (!hello.ech && hello.state == TLS_HELLO_NAME)
                 name = hello.name;
         }
         enum policy_mode mode = policy_decide(policy, protocol, name, cached);

@@ -13,6 +13,15 @@ def run(executable, *arguments, expected=0):
     return result.stdout
 
 
+def check_explanation(control, path, protocol, host, status, source, mode, rule=None):
+    arguments = () if host is None else (host,)
+    report = json.loads(run(control, "--explain-policy-json", path, protocol, *arguments))
+    assert report["schema_version"] == 1 and report["protocol"] == protocol, report
+    assert report["host_status"] == status and report["source"] == source, report
+    assert report["mode"] == mode and report["rule"] == rule, report
+    return report
+
+
 def main():
     control, benchmark = (Path(path).resolve() for path in sys.argv[1:])
     run(benchmark, "verify-policy-flows")
@@ -22,6 +31,15 @@ def main():
     )
     assert reference["signature"] == optimized["signature"], (reference, optimized)
     run(benchmark, "policy-generations", "transition")
+    lookups = []
+    for evaluator in ("reference", "current"):
+        rows = [dict(field.split("=", 1) for field in line.split())
+                for line in run(benchmark, "policy-lookup", evaluator).splitlines()]
+        assert {(int(row["rules"]), row["case"]) for row in rows} == {
+            (count, case) for count in (1, 8, 32) for case in ("first", "last", "miss")
+        }, rows
+        lookups.append([(row["rules"], row["case"], row["checks"], row["signature"]) for row in rows])
+    assert lookups[0] == lookups[1], lookups
     with TemporaryDirectory(prefix="gdpi-policy-") as temporary:
         directory = Path(temporary)
         (directory / "include.txt").write_text("example.test\n", encoding="ascii")
@@ -56,6 +74,40 @@ include = pass.txt
         key = contract["comparison_key"]
         assert len(key) == 4 and key[:2] == ["keep-http3", "true"] and all(isinstance(field, str) for field in key), key
         run(benchmark, "verify-managed-policy", path)
+        run(benchmark, "verify-policy-evaluator", path)
+
+        change = {"id": "change", "priority": 20}
+        bypass = {"id": "bypass", "priority": 10}
+        check_explanation(control, path, "http", " Child.EXAMPLE.test.:443 ", "valid", "rule", "http-host-case", change)
+        check_explanation(control, path, "http", "pass.example.test", "valid", "rule", "pass", bypass)
+        check_explanation(control, path, "http", "child.excluded.example.test", "valid", "unmatched", "pass")
+        check_explanation(control, path, "http", "example.test.evil", "valid", "unmatched", "pass")
+        check_explanation(control, path, "http", "example.test:65536", "invalid", "unmatched", "pass")
+        check_explanation(control, path, "tls", "pass.example.test", "valid", "rule", "pass", bypass)
+        check_explanation(control, path, "tls", "child.example.test", "valid", "unmatched", "pass")
+        check_explanation(control, path, "tls", "pass.example.test:443", "invalid", "unmatched", "pass")
+        check_explanation(control, path, "tls", None, "missing", "unmatched", "pass")
+        check_explanation(control, path, "http", "", "missing", "unmatched", "pass")
+        assert not run(control, "--explain-policy-json", path, "udp", "example.test", expected=11)
+        assert not run(control, "--explain-policy-json", path, expected=11)
+        assert not run(control, "--explain-policy-json", path, "tls", "example.test", "extra", expected=11)
+
+        path.write_text(native + "exclude = pass.txt\n", encoding="ascii")
+        check_explanation(control, path, "http", "pass.example.test", "valid", "rule", "http-host-case", change)
+        run(benchmark, "verify-policy-evaluator", path)
+
+        sections = [
+            f"[policy rule-{index}]\npriority = {index}\nprotocol = http\nmode = http-host-case\n"
+            f"include = {'include.txt' if index == 32 else 'pass.txt'}\n"
+            for index in range(1, 34)
+        ]
+        header = "version = 2\npreset = default\nunmatched = pass\n"
+        path.write_text(header + "".join(reversed(sections[:32])), encoding="ascii")
+        check_explanation(control, path, "http", "example.test", "valid", "rule", "http-host-case",
+                          {"id": "rule-32", "priority": 32})
+        run(benchmark, "verify-policy-evaluator", path)
+        path.write_text(header + "".join(sections), encoding="ascii")
+        assert not run(control, "--explain-policy-json", path, "http", "example.test", expected=11)
 
         (directory / "equivalent.txt").write_bytes(b"# alternate source\r\nEXAMPLE.test.\r\nexample.test\r\n")
         first = directory / "first.ini"
@@ -86,6 +138,9 @@ include = pass.txt
         assert report["imported_profile"] == "original" and report["base_settings"]["include_count"] == 1, report
         assert report["reload_contract"] is None, report
         run(benchmark, "verify-managed-policy", path)
+        run(benchmark, "verify-policy-evaluator", path)
+        report = check_explanation(control, path, "http", "example.test", "valid", "imported-profile", "inherit")
+        assert report["imported_profile"] == "original", report
     print("Policy schema, ordered rules, packet scope and legacy packet replay passed.")
 
 

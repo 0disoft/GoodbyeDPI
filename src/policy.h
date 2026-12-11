@@ -6,6 +6,7 @@
 enum { POLICY_LIMIT = 32 };
 #define POLICY_CHECK_OPTION "--check-policy"
 #define POLICY_PREVIEW_OPTION "--preview-policy-json"
+#define POLICY_EXPLAIN_OPTION "--explain-policy-json"
 #define MANAGED_SERVICE_OPTION "--managed-service-v2"
 
 enum policy_mode { POLICY_INHERIT, POLICY_PASS, POLICY_HTTP_HOST_CASE };
@@ -43,6 +44,7 @@ enum policy_mode policy_select(const struct policy_set *policy, enum policy_prot
 enum policy_mode policy_decide(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host,
                                struct policy_decision *cached);
 void policy_write_preview(const struct policy_set *policy);
+bool policy_is_command(const char *option);
 int policy_check_command(int argc, char **argv);
 
 #endif

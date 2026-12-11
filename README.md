@@ -236,6 +236,14 @@ The manager and running engine compare the same preset, TLS observer setting
 and compiled capture filters. A running engine whose preview omits the
 comparison key applies policy changes through a service restart.
 
+To see which rule a host matches, run
+`goodbyedpi-control.exe --explain-policy-json PATH\policy.ini http "Example.test.:443"`.
+Use `tls` with a server name, or omit the host to check the default for an
+unavailable hostname. The JSON reports the selected rule and priority, or
+the unmatched policy mode. For an imported profile, `inherit` delegates to
+the profile's existing settings. The command uses the bundled WinDivert DLL
+for validation and runs offline without loading the driver.
+
 Use `-Json` with `Install`, `Update`, `ActivatePolicy`, `Rollback` or `Recover`
 for a versioned operation result. `RequestedGeneration`, `ConfiguredGeneration`
 and `AppliedGeneration` are decimal strings when known. For a stopped or
@@ -293,6 +301,9 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
 - **Windows stubbed regression suite**: build `default test-exe`, place matching `WinDivert.dll` beside the binaries, and run `python tests/smoke.py src/goodbyedpi-test.exe --control src/goodbyedpi-control.exe`.
 - **Disposable VM release & live policy gates**: `.\tests\verify-release.ps1 -PreviousPackage ... -CurrentPackage ... -Architecture x64 -SourceCommit ...`, `tests/live-service.ps1`, `tests/live-policy.ps1`, and `tests/live-reload.ps1`.
 - **Benchmarks**: build `packet-benchmark` and use `tests/compare-packet-benchmark.py` or `tests/compare-driver-tcp.ps1`.
+- **Policy matching**: run `goodbyedpi-benchmark.exe policy-lookup reference` and
+  `goodbyedpi-benchmark.exe policy-lookup current` to compare first match, last
+  match and miss with 1, 8 and 32 rules on a cache miss.
 - **Policy reload under load**: build `service-load-test` and run
   `tests/measure-live-reload.ps1 -PackageDirectory PATH -LoadTestEngine PATH\goodbyedpi-load-test.exe`
   in an elevated disposable VM with an extracted unsigned build for the same architecture.
