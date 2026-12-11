@@ -121,7 +121,7 @@ static void observe_tls(struct packet_engine *engine, const struct packet_view *
 
 static char *find_http_method_end(char *packet, size_t length, unsigned int fragment) {
     static const char *const methods[] = {
-        "GET ", "HEAD ", "POST ", "PUT ", "DELETE ", "CONNECT ", "OPTIONS "
+        "GET ", "HEAD ", "POST ", "PUT ", "DELETE ", "CONNECT ", "OPTIONS ", "PATCH ", "TRACE "
     };
     for (size_t i = 0; i < sizeof(methods) / sizeof(*methods); ++i) {
         size_t size = strlen(methods[i]);

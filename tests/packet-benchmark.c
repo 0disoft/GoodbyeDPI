@@ -421,10 +421,23 @@ static int verify_managed_policy(const char *path) {
         return 1;
     }
     engine.policy = &policy;
-    const char *hosts[] = {"example.test", "pass.example.test", "excluded.example.test", "unmatched.test"};
-    for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); ++i) {
+    const struct {
+        const char *method;
+        const char *host;
+        bool changes_host;
+    } requests[] = {
+        {"GET", "example.test", true},
+        {"GET", "pass.example.test", false},
+        {"GET", "excluded.example.test", false},
+        {"GET", "unmatched.test", false},
+        {"PATCH", "example.test", true},
+        {"TRACE", "example.test", true},
+        {"PATCH", "pass.example.test", false}
+    };
+    for (size_t i = 0; i < _countof(requests); ++i) {
         char payload[100];
-        int length = snprintf(payload, sizeof(payload), "GET / HTTP/1.1\r\nHost: %s\r\n\r\n", hosts[i]);
+        int length = snprintf(payload, sizeof(payload), "%s / HTTP/1.1\r\nHost: %s\r\n\r\n",
+                              requests[i].method, requests[i].host);
         struct fixture fixture = {0};
         bool ipv6 = (i & 1) != 0;
         make_stream(&fixture, ipv6, 80, payload, (unsigned)length, false);
@@ -433,13 +446,13 @@ static int verify_managed_policy(const char *path) {
         enum packet_decision expected = PACKET_FORWARD;
         if (policy.imported_profile[0]) {
             expected = packet_process(&legacy, &unused, fixture.expected, fixture.length, &fixture.direction, 0);
-        } else if (i == 0) {
-            size_t header = (ipv6 ? 60u : 40u) + sizeof("GET / HTTP/1.1\r\n") - 1;
+        } else if (requests[i].changes_host) {
+            size_t header = (ipv6 ? 60u : 40u) + strlen(requests[i].method) + sizeof(" / HTTP/1.1\r\n") - 1;
             memcpy(fixture.expected + header, "hoSt", 4);
             expected = PACKET_FORWARD_UPDATED;
         }
         if (observed != expected || memcmp(fixture.input, fixture.expected, fixture.length)) {
-            fprintf(stderr, "Policy packet fixture %zu failed.\n", i);
+            fprintf(stderr, "Policy packet fixture %s %s failed.\n", requests[i].method, requests[i].host);
             result = 1;
         }
     }
