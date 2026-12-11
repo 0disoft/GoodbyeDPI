@@ -152,15 +152,23 @@ static int compare_names(const void *left, const void *right) {
 }
 
 static void sort_list(struct domain_list *list) {
-    if (list->shared || list->count < 2)
+    if (list->shared || !list->count)
         return;
-    qsort(list->names, list->count, sizeof(*list->names), compare_names);
+    if (list->count > 1)
+        qsort(list->names, list->count, sizeof(*list->names), compare_names);
+    list->shortest = list->longest = strlen(list->names[0]);
     size_t unique = 1;
     for (size_t i = 1; i < list->count; ++i) {
-        if (!strcmp(list->names[unique - 1], list->names[i]))
+        if (!strcmp(list->names[unique - 1], list->names[i])) {
             free(list->names[i]);
-        else
-            list->names[unique++] = list->names[i];
+            continue;
+        }
+        size_t length = strlen(list->names[i]);
+        if (length < list->shortest)
+            list->shortest = length;
+        if (length > list->longest)
+            list->longest = length;
+        list->names[unique++] = list->names[i];
     }
     list->count = unique;
 }
@@ -253,14 +261,18 @@ static bool list_matches(const struct domain_list *list, const char *name) {
     if (!list->count)
         return false;
     const char *suffix = name;
-    for (;;) {
-        if (bsearch(&suffix, list->names, list->count, sizeof(*list->names), compare_names))
+    size_t length = strlen(name);
+    size_t longest = list->longest ? list->longest : SIZE_MAX;
+    while (length >= list->shortest) {
+        if (length <= longest && bsearch(&suffix, list->names, list->count, sizeof(*list->names), compare_names))
             return true;
         const char *dot = strchr(suffix, '.');
         if (!dot)
-            return false;
+            break;
+        length -= (size_t)(dot + 1 - suffix);
         suffix = dot + 1;
     }
+    return false;
 }
 
 enum domain_match domain_policy_match_normalized(const struct domain_policy *policy, const char *name) {

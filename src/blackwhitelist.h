@@ -15,6 +15,7 @@ struct domain_list {
     char **names;
     size_t count;
     size_t capacity;
+    size_t shortest, longest;
     struct shared_domain_list *shared;
 };
 

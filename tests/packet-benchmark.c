@@ -913,6 +913,7 @@ static bool prepare_lookup_rules(struct policy_set *policy, unsigned count) {
                 return false;
             list->names[list->count++] = entry;
         }
+        domain_policy_sort(&rule->domains);
     }
     return true;
 }
