@@ -1260,9 +1260,13 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
     }
     switch ($Mode) {
         'Uninstall' {
-            Stop-ManagedService
-            Remove-ManagedService
-            Set-ActivationValue 'ActiveDeploymentV2' $null
+            # Undoing an initial deployment has the same recovery steps as uninstalling it.
+            $change = [pscustomobject]@{
+                Schema = 2; Previous = $null; Candidate = $active; WasRunning = $true
+                Hot = $false; Restore = $null; Phase = 'prepared'
+            }
+            Write-ChangeJournal $change 'prepared'
+            Resolve-DeploymentChange $change | Out-Null
             return
         }
         { $_ -in 'PreviewRollback','Rollback' } {

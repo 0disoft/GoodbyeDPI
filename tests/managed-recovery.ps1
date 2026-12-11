@@ -7,7 +7,8 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($manager, [ref] $token
 if ($errors) { throw ($errors | Out-String) }
 $functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-ManagedService','Start-ManagedService',
     'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Throw-ManagementError',
-    'Restore-FailedChange','Switch-Revision','Test-LivePolicyChange'
+    'Restore-FailedChange','Switch-Revision','Test-LivePolicyChange','Convert-Activation','Get-DeploymentImage',
+    'Get-Deployment','Resolve-DeploymentChange','Invoke-DeploymentAction'
 foreach ($name in $functions) {
     $definition = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -126,6 +127,16 @@ function New-Service([string] $Name, [string] $BinaryPathName, [string] $Startup
 function Remove-ManagedService {
     if ($script:state -ne 'Stopped') { throw 'Removed a service before it stopped.' }
     $script:image = $null
+    ++$script:removals
+}
+function Get-ActivationValue { $script:activation }
+function Set-ActivationValue([string] $Name, [string] $Value) {
+    if ($Name -cne 'ActiveDeploymentV2' -or $Value) { throw 'Unexpected activation write.' }
+    if ($script:fault -eq 'activation-clear') {
+        $script:fault = $null
+        throw 'activation clearance failed'
+    }
+    $script:activation = $null
 }
 
 function Check-Recovery([string] $Fault, [string] $Before, [int] $Starts, [int] $Stops) {
@@ -209,6 +220,27 @@ try {
         throw 'Expected an invalid journal to be refused.'
     } catch {
         if ($_.Exception.Message -notmatch 'journal is invalid' -or !(Test-Path -LiteralPath $journal)) { throw }
+    }
+    [IO.File]::Delete($journal)
+
+    $deployment = [pscustomobject]@{ Format = 2; BuildId = $oldId; PolicyId = $newId; Generation = '0000000000000001' }
+    $script:image = Get-DeploymentImage $deployment
+    $script:activation = Convert-Activation $deployment
+    $script:state = 'Running'
+    $script:removals = 0
+    $script:fault = 'activation-clear'
+    try {
+        Invoke-DeploymentAction (Get-ManagedService) 'Uninstall'
+        throw 'Expected the activation clearance to fail.'
+    } catch {
+        if ($_.Exception.Message -cne 'activation clearance failed') { throw }
+    }
+    if ($script:image -or $script:removals -ne 1 -or !$script:activation -or !(Test-Path -LiteralPath $journal)) {
+        throw 'Partial uninstall must retain enough state to finish after losing the SCM registration.'
+    }
+    if ((Resolve-ServiceChange) -ne 'restored' -or (Resolve-ServiceChange) -ne 'none' -or
+        $script:activation -or $script:removals -ne 1) {
+        throw 'Uninstall recovery must clear the activation without repeating service removal.'
     }
     Write-Output 'Managed service recovery checks passed.'
 } finally {
