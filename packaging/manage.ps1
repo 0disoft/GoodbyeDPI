@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'Recover', 'Rollback', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'Recover', 'PreviewRollback', 'Rollback', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory,
     [string] $SettingsDirectory,
@@ -1042,7 +1042,8 @@ function Switch-Deployment($Service, $Candidate, [switch] $Live) {
     }
     $current = Get-ManagedService
     if ([bool]$Service -ne [bool]$current -or
-        ($Service -and ($Service.PathName -cne $current.PathName -or $Service.State -cne $current.State))) {
+        ($Service -and ($Service.PathName -cne $current.PathName -or $Service.State -cne $current.State -or
+                       $Service.ProcessId -ne $current.ProcessId))) {
         Throw-ManagementError 'service_changed' 'The service changed during validation. Review the change again.'
     }
     if ($Service -and $Service.State -cnotin 'Running','Stopped') { throw 'Wait for the service transition to finish.' }
@@ -1094,12 +1095,13 @@ function Switch-Deployment($Service, $Candidate, [switch] $Live) {
     else { Write-Output "Restored legacy build: $($Candidate.BuildId)  Profile: $($Candidate.Profile)" }
 }
 
-function Test-LivePolicyChange($Service, $Active, $Build, $CandidatePolicy) {
+function Test-LivePolicyChange($Service, $Active, $Build, $CandidatePolicy, $CurrentPolicy) {
     if ($Restart -or !$Service -or $Service.State -cne 'Running' -or !$Active -or $Active.Format -ne 2 -or
         $Active.BuildId -cne $Build.Id -or !$CandidatePolicy.reload_contract) {
         return $false
     }
-    $before = (Read-PolicyPreview $Build $Active.PolicyId).reload_contract
+    if (!$CurrentPolicy) { $CurrentPolicy = Read-PolicyPreview $Build $Active.PolicyId }
+    $before = $CurrentPolicy.reload_contract
     $after = $CandidatePolicy.reload_contract
     $left = $before.comparison_key
     $right = $after.comparison_key
@@ -1114,7 +1116,28 @@ function Test-LivePolicyChange($Service, $Active, $Build, $CandidatePolicy) {
     return $true
 }
 
-function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId) {
+function Get-PolicyHashes([string] $PolicyId) {
+    $settings = [ordered]@{}
+    foreach ($file in Assert-PolicyDirectory (Get-PolicyDirectory $PolicyId) | Sort-Object -Property Name -CaseSensitive) {
+        $settings[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+    $settings
+}
+
+function Get-PolicyFields($Policy) {
+    $fields = [ordered]@{
+        'Preset' = $Policy.reload_contract.preset
+        'Imported profile' = $Policy.imported_profile
+        'Unmatched traffic' = $Policy.unmatched
+    }
+    Add-EffectiveFields $Policy.base_settings 'settings' $fields
+    foreach ($rule in $Policy.rules) {
+        $fields["Rule $($rule.id)"] = $rule
+    }
+    $fields
+}
+
+function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId, [switch] $IncludeChanges) {
     $view = Read-PolicyPreview $Build $PolicyId
     if ($Active -and $Active.Format -eq 1 -and !$SettingsDirectory -and !$Profile -and
         $view.imported_profile -ceq $Active.Profile) {
@@ -1141,67 +1164,124 @@ function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId) {
         $path = Join-Path $Build.Directory $file
         if (Test-Path -LiteralPath $path) { $buildHashes[$file] = (Get-FileHash -LiteralPath $path).Hash }
     }
-    $settings = [ordered]@{}
-    foreach ($file in Assert-PolicyDirectory (Get-PolicyDirectory $PolicyId) | Sort-Object -Property Name -CaseSensitive) {
-        $settings[$file.Name] = (Get-FileHash -LiteralPath $file.FullName).Hash
+    $settings = Get-PolicyHashes $PolicyId
+    $current = $null
+    $currentFiles = [ordered]@{}
+    if ($IncludeChanges -and $Active.Format -eq 2) {
+        try {
+            $current = Read-PolicyPreview (Get-Paths $Active.BuildId) $Active.PolicyId
+            $currentFiles = Get-PolicyHashes $Active.PolicyId
+        } catch {
+            $current = $null
+            Write-Verbose "Current policy comparison is unavailable: $_"
+        }
     }
     $generation = if ($Active.Format -eq 2) { [Convert]::ToUInt64($Active.Generation, 16).ToString() }
-    $live = Test-LivePolicyChange $Service $Active $Build $view
-    $token = Get-ReviewDigest ([ordered]@{
+    $live = (!$IncludeChanges -or $current) -and (Test-LivePolicyChange $Service $Active $Build $view $current)
+    $reviewInput = [ordered]@{
         Schema = 2; Active = $Active; State = $Service.State; Live = $live; Build = $buildHashes; Policy = $settings
-    })
-    [pscustomobject]@{
-        SchemaVersion = 2; ReviewToken = $token; ActiveGeneration = $generation; CurrentBuild = $Active.BuildId
+    }
+    if ($IncludeChanges) {
+        $reviewInput.ProcessId = $Service.ProcessId
+        $reviewInput.CurrentFiles = $currentFiles
+    }
+    $review = [pscustomobject]@{
+        SchemaVersion = 2; ReviewToken = (Get-ReviewDigest $reviewInput); ActiveGeneration = $generation; CurrentBuild = $Active.BuildId
         ServiceState = $Service.State; RestartRequired = $Service.State -ceq 'Running' -and !$live
         LiveActivation = $live; Policy = $view
         CandidateFiles = $buildHashes; PolicyFiles = $settings
     }
+    if ($IncludeChanges) {
+        $changes = @(Get-ReviewDifferences (Get-PolicyFields $current) (Get-PolicyFields $view))
+        $review | Add-Member -NotePropertyMembers @{
+            PolicyChangesAvailable = [bool]$current
+            PolicyChanges = $changes
+            SettingsFileChanges = @(Get-ReviewDifferences $currentFiles $settings | ForEach-Object Name)
+        }
+    }
+    $review
 }
 
-function Invoke-DeploymentAction($Service) {
+function Get-RollbackTarget($Active) {
+    $path = Join-Path $history ($Active.Generation + '.json')
+    if (!(Test-Path -LiteralPath $path)) {
+        Throw-ManagementError 'no_rollback' 'There is no previous deployment to restore.'
+    }
+    Assert-RegularFile (Get-Item -LiteralPath $path -Force)
+    $entry = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($entry.Schema -ne 2 -or !(Convert-Activation $entry.Candidate) -or
+        (Convert-Activation $entry.Candidate) -cne (Convert-Activation $Active) -or !$entry.Previous) {
+        Throw-ManagementError 'no_rollback' 'There is no valid previous deployment to restore.'
+    }
+    Assert-Deployment $entry.Previous
+    $entry.Previous
+}
+
+function Get-RollbackReview($Service, $Active, $Candidate) {
+    $build = Get-Paths $Candidate.BuildId
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($build.Engine)
+    $target = [pscustomobject]@{
+        Build = $Candidate.BuildId; Version = $version.ProductVersion
+        Policy = $Candidate.PolicyId; Profile = $Candidate.Profile
+    }
+    if ($Candidate.Format -eq 2) {
+        $review = Get-PolicyReview $Service $Active $build $Candidate.PolicyId -IncludeChanges
+        $fingerprint = $review.ReviewToken
+    } else {
+        $fingerprint = Get-ReviewDigest (Get-ReviewHashes $build)
+        $review = [pscustomobject]@{
+            SchemaVersion = 2; ReviewToken = $null; ActiveGeneration = [Convert]::ToUInt64($Active.Generation, 16).ToString()
+            CurrentBuild = $Active.BuildId; ServiceState = $Service.State
+            RestartRequired = $Service.State -ceq 'Running'; LiveActivation = $false
+        }
+    }
+    $review | Add-Member -NotePropertyMembers @{ Action = 'Rollback'; Target = $target }
+    $review.ReviewToken = Get-ReviewDigest ([ordered]@{
+        Schema = 2; Action = 'Rollback'; Active = $Active; Target = $Candidate
+        State = $Service.State; ProcessId = $Service.ProcessId; Fingerprint = $fingerprint
+    })
+    $review
+}
+
+function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
     $active = Get-Deployment $Service
-    if ($Action -eq 'Install' -and $Service) { throw 'GoodbyeDPI already has a service. Use Update.' }
-    if ($Action -ne 'Install' -and !$Service) { throw 'The managed GoodbyeDPI service is not installed.' }
+    if ($Mode -eq 'Install' -and $Service) { throw 'GoodbyeDPI already has a service. Use Update.' }
+    if ($Mode -ne 'Install' -and !$Service) { throw 'The managed GoodbyeDPI service is not installed.' }
     if ($ExpectedRevision -and ($active.Format -ne 1 -or $ExpectedRevision -cne $active.BuildId)) {
         Throw-ManagementError 'stale_revision' 'The legacy revision changed. Review the change again.'
     }
     if ($ExpectedGeneration -and ($active.Format -ne 2 -or $ExpectedGeneration -cne [Convert]::ToUInt64($active.Generation, 16).ToString())) {
         Throw-ManagementError 'stale_generation' 'The policy generation changed. Review the change again.'
     }
-    switch ($Action) {
+    if ($Mode -in 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback' -and
+        $Service.State -cnotin 'Running','Stopped') {
+        Throw-ManagementError 'service_changed' 'Wait for the service transition to finish, then review the change again.'
+    }
+    switch ($Mode) {
         'Uninstall' {
             Stop-ManagedService
             Remove-ManagedService
             Set-ActivationValue 'ActiveDeploymentV2' $null
             return
         }
-        'Rollback' {
-            $path = Join-Path $history ($active.Generation + '.json')
-            if (!(Test-Path -LiteralPath $path)) { throw 'There is no previous deployment to restore.' }
-            Assert-RegularFile (Get-Item -LiteralPath $path -Force)
-            $entry = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($entry.Schema -ne 2 -or !(Convert-Activation $entry.Candidate) -or
-                (Convert-Activation $entry.Candidate) -cne (Convert-Activation $active) -or !$entry.Previous) {
-                throw 'There is no valid previous deployment to restore.'
+        { $_ -in 'PreviewRollback','Rollback' } {
+            if ($active.Format -ne 2) { throw 'Rollback review requires a v2 deployment.' }
+            $candidate = Get-RollbackTarget $active
+            $review = Get-RollbackReview $Service $active $candidate
+            if ($Mode -eq 'PreviewRollback') { $review; return }
+            if ($ExpectedReview -and $ExpectedReview -cne $review.ReviewToken) {
+                Throw-ManagementError 'stale_review' 'The reviewed rollback no longer matches. Review the change again.'
             }
-            $candidate = $entry.Previous
             if ($candidate.Format -eq 2) { $candidate.Generation = New-PolicyGeneration }
-            Assert-Deployment $candidate
-            $live = $false
-            if ($candidate.Format -eq 2 -and $candidate.BuildId -ceq $active.BuildId) {
-                $build = Get-Paths $candidate.BuildId
-                $candidatePolicy = Read-PolicyPreview $build $candidate.PolicyId
-                $live = Test-LivePolicyChange $Service $active $build $candidatePolicy
-            }
-            Switch-Deployment $Service $candidate -Live:$live
+            Switch-Deployment $Service $candidate -Live:$review.LiveActivation
             return
         }
         { $_ -in 'Install','PreviewUpdate','Update','PreviewPolicy','ActivatePolicy' } {
-            $policyOnly = $Action -in 'PreviewPolicy','ActivatePolicy'
+            $policyOnly = $Mode -in 'PreviewPolicy','ActivatePolicy'
             if ($policyOnly -and ($active.Format -ne 2 -or !$SettingsDirectory -or $Profile)) {
                 throw 'Policy changes require a v2 deployment and -SettingsDirectory.'
             }
-            if ($Action -ne 'Install' -and !$SettingsDirectory -and $active.Format -eq 2 -and $Profile) {
+            if ($Mode -ne 'Install' -and !$SettingsDirectory -and $active.Format -eq 2 -and $Profile) {
                 throw 'Use a policy file to change the managed configuration.'
             }
             $build = $null
@@ -1218,8 +1298,8 @@ function Invoke-DeploymentAction($Service) {
                     $newPolicy = New-PolicyRevision $active $Profile $SettingsDirectory
                     $policyId = $newPolicy
                 }
-                $review = Get-PolicyReview $Service $active $build $policyId
-                if ($Action -in 'PreviewUpdate','PreviewPolicy') { Write-ManagementResult $review; return }
+                $review = Get-PolicyReview $Service $active $build $policyId -IncludeChanges:$policyOnly
+                if ($Mode -in 'PreviewUpdate','PreviewPolicy') { $review; return }
                 if ($ExpectedReview -and $ExpectedReview -cne $review.ReviewToken) {
                     Throw-ManagementError 'stale_review' 'The reviewed change no longer matches the service or candidate files. Review the change again.'
                 }
@@ -1243,7 +1323,55 @@ function Write-ManagementResult($Result) {
     else { $Result }
 }
 
-function Write-OperationResult([string] $Result, [string] $Code) {
+function Confirm-PolicyChange($Review) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $effect = if ($Review.LiveActivation) { 'Apply without restarting the service.' }
+              elseif ($Review.RestartRequired) { 'The service will restart to apply this change.' }
+              else { 'The service will remain stopped.' }
+    $lines = @("Current generation: $($Review.ActiveGeneration)", "Current build: $($Review.CurrentBuild)", $effect)
+    $title = 'Review GoodbyeDPI policy'
+    if ($Review.Target) {
+        $title = 'Review GoodbyeDPI rollback'
+        $lines += @('', "Target build: $($Review.Target.Build)", "Version: $($Review.Target.Version)")
+        if ($Review.Target.Policy) { $lines += "Target policy: $($Review.Target.Policy)" }
+        else { $lines += "Target profile: $($Review.Target.Profile)" }
+    }
+    if ($Review.PolicyChangesAvailable) {
+        $lines += @('', "Policy changes: $($Review.PolicyChanges.Count)")
+        foreach ($change in $Review.PolicyChanges | Select-Object -First 8) {
+            $before = if ($null -eq $change.Current) { '(none)' } else { $change.Current }
+            $after = if ($null -eq $change.Candidate) { '(none)' } else { $change.Candidate }
+            if ($change.Current -is [pscustomobject]) { $before = "$($before.protocol) / $($before.mode) (priority $($before.priority), $($before.include_count) included, $($before.exclude_count) excluded)" }
+            if ($change.Candidate -is [pscustomobject]) { $after = "$($after.protocol) / $($after.mode) (priority $($after.priority), $($after.include_count) included, $($after.exclude_count) excluded)" }
+            $lines += "$($change.Name): $before -> $after"
+        }
+        if ($Review.PolicyChanges.Count -gt 8) { $lines += 'See the preview command for the remaining changes.' }
+    } else {
+        $lines += @('', 'Effective policy comparison is unavailable.')
+    }
+    if ($Review.SettingsFileChanges.Count) {
+        $files = $Review.SettingsFileChanges | Select-Object -First 5
+        $lines += @('', "Changed settings files ($($Review.SettingsFileChanges.Count)): $($files -join ', ')")
+    }
+    [Windows.Forms.MessageBox]::Show(($lines -join [Environment]::NewLine), $title,
+        'OKCancel', 'Question', 'Button2') -eq 'OK'
+}
+
+function Show-PolicyResult($Receipt, [string] $Message) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $lines = @("Result: $($Receipt.Result) ($($Receipt.Code))")
+    if ($Message) { $lines += $Message }
+    foreach ($field in 'RequestedGeneration','ConfiguredGeneration','AppliedGeneration') {
+        $value = if ($Receipt.$field) { $Receipt.$field } else { 'Unavailable' }
+        $lines += "$($field -creplace 'Generation$', ' generation'): $value"
+    }
+    if ($Receipt.Recovery -ne 'none') { $lines += "Recovery: $($Receipt.Recovery)" }
+    $icon = if ($Receipt.Result -eq 'failed') { 'Error' } else { 'Information' }
+    [Windows.Forms.MessageBox]::Show(($lines -join [Environment]::NewLine), 'GoodbyeDPI policy result',
+        'OK', $icon) | Out-Null
+}
+
+function Write-OperationResult([string] $Result, [string] $Code, [string] $Message) {
     $configured = $null
     $applied = $null
     if ($lock) {
@@ -1268,28 +1396,31 @@ function Write-OperationResult([string] $Result, [string] $Code) {
             # An unavailable status query must not replace the operation's outcome.
         }
     }
-    Write-ManagementResult ([pscustomobject]@{
+    $receipt = [pscustomobject]@{
         SchemaVersion = 1; Action = $Action; Result = $Result; Code = $Code
         RequestedGeneration = $operation.RequestedGeneration
         ConfiguredGeneration = $configured; AppliedGeneration = $applied
         LiveActivation = $operation.LiveActivation; Recovery = $operation.Recovery
-    })
+    }
+    if ($policyDialog) { Show-PolicyResult $receipt $Message }
+    else { Write-ManagementResult $receipt }
 }
 
 $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
-$operation = if ($Json -and $Action -in 'ActivatePolicy','Install','Update','Rollback','Recover') {
+$policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback'
+$operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','Install','Update','Rollback','Recover') {
     [pscustomobject]@{ Result = $null; RequestedGeneration = $null; LiveActivation = $null; Recovery = 'none' }
 }
 try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
-    if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy') -or
-        ($ReviewInDialog -and ($Action -ne 'SwitchProfile' -or $ExpectedReview)) -or
-        ($Json -and !$operation -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy') -or
-        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy')) -or
-        ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','Rollback')) {
+    if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback') -or
+        ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
+        ($Json -and !$operation -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
+        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback')) -or
+        ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback')) {
         Throw-ManagementError 'invalid_options' 'Invalid review options for this action.'
     }
     if (($AllowUnsigned -and $ExpectedPublisher) -or
@@ -1323,11 +1454,11 @@ try {
     if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
     Assert-Directory $revisions
     $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    $preview = $Action -in 'PreviewUpdate','PreviewProfile','PreviewPolicy'
-    if ($preview -and (Test-Path -LiteralPath $journal)) {
+    $preview = $Action -in 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback'
+    if (($preview -or $policyDialog) -and (Test-Path -LiteralPath $journal)) {
         throw 'A service change is pending recovery. Run Recover before reviewing another change.'
     }
-    if (!$preview) {
+    if (!$preview -and !$policyDialog) {
         try {
             $recovery = Resolve-ServiceChange
         } catch {
@@ -1351,7 +1482,8 @@ try {
     }
     $service = Get-ManagedService
     $deploymentAction = ($service -and $service.PathName -clike '* --managed-service-v2') -or
-        $Action -in 'PreviewPolicy','ActivatePolicy'
+        $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback' -or $policyDialog -or
+        ($Action -eq 'Rollback' -and ($ExpectedGeneration -or $ExpectedReview))
     if (!$deploymentAction -and $Action -in 'Install','PreviewUpdate','Update') {
         $file = Join-Path $PackageDirectory 'goodbyedpi.exe'
         if (Test-Path -LiteralPath $file -PathType Leaf) {
@@ -1363,7 +1495,24 @@ try {
             if (!(Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
             Assert-Directory $directory
         }
-        Invoke-DeploymentAction $service
+        if ($policyDialog) {
+            $previewAction = if ($Action -eq 'Rollback') { 'PreviewRollback' } else { 'PreviewPolicy' }
+            $review = Invoke-DeploymentAction $service $previewAction
+            $lock.Dispose()
+            $lock = $null
+            if (!(Confirm-PolicyChange $review)) { return }
+            Assert-Directory $root
+            Assert-ProtectedRoot $root
+            $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+            if (Test-Path -LiteralPath $journal) {
+                Throw-ManagementError 'stale_review' 'A service change is pending recovery. Recover it and review the change again.'
+            }
+            $ExpectedGeneration = $review.ActiveGeneration
+            $ExpectedReview = $review.ReviewToken
+            $service = Get-ManagedService
+        }
+        if ($preview) { Write-ManagementResult (Invoke-DeploymentAction $service) }
+        else { Invoke-DeploymentAction $service }
         if ($operation) { Write-OperationResult $operation.Result 'ok' }
         return
     }
@@ -1449,7 +1598,8 @@ try {
     if ($operation) {
         $code = $_.Exception.Data['GoodbyeDPICode']
         if (!$code) { $code = 'operation_failed' }
-        Write-OperationResult 'failed' $code
+        Write-OperationResult 'failed' $code $_.Exception.Message
+        if ($policyDialog) { exit 2 }
     }
     throw
 } finally {

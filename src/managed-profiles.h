@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "deployment.h"
 #include "profile.h"
 
 struct managed_profiles {
@@ -17,5 +18,13 @@ struct managed_profiles {
 
 DWORD managed_profiles_read(struct managed_profiles *profiles);
 DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process);
+
+struct managed_policy {
+    wchar_t manager[MAX_PATH];
+    struct deployment deployment;
+};
+
+DWORD managed_policy_read(struct managed_policy *policy);
+DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, bool rollback, HANDLE *process);
 
 #endif

@@ -5,6 +5,8 @@
 #include <string.h>
 #include <wchar.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <aclapi.h>
 #include "status.h"
 #include <strsafe.h>
 
@@ -14,7 +16,7 @@ static bool ordinary_path(const wchar_t *path, bool directory) {
         !!(attributes & FILE_ATTRIBUTE_DIRECTORY) == directory;
 }
 
-static bool supports_review_dialog(const wchar_t *directory) {
+static bool has_manager_version(const wchar_t *directory, WORD major, WORD minor) {
     wchar_t engine[MAX_PATH];
     if (FAILED(StringCchPrintfW(engine, MAX_PATH, L"%ls\\goodbyedpi.exe", directory)) ||
         !ordinary_path(engine, false))
@@ -33,19 +35,27 @@ static bool supports_review_dialog(const wchar_t *directory) {
         VerQueryValueW(data, L"\\", &value, &length) && length >= sizeof(VS_FIXEDFILEINFO)) {
         const VS_FIXEDFILEINFO *version = value;
         supported = version->dwSignature == VS_FFI_SIGNATURE &&
-            (HIWORD(version->dwFileVersionMS) > 0 || LOWORD(version->dwFileVersionMS) >= 11);
+            (HIWORD(version->dwFileVersionMS) > major ||
+             (HIWORD(version->dwFileVersionMS) == major && LOWORD(version->dwFileVersionMS) >= minor));
     }
     free(data);
     return supported;
 }
 
-static bool managed_image(const wchar_t *image, wchar_t *directory, struct managed_profiles *profiles) {
-    wchar_t program_files[MAX_PATH], root[MAX_PATH], revisions[MAX_PATH];
+static bool revision_root(wchar_t root[MAX_PATH], wchar_t revisions[MAX_PATH]) {
+    wchar_t program_files[MAX_PATH];
     DWORD size = sizeof(program_files);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir",
                      RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, program_files, &size) != ERROR_SUCCESS ||
         FAILED(StringCchPrintfW(root, MAX_PATH, L"%ls\\GoodbyeDPI", program_files)) ||
         FAILED(StringCchPrintfW(revisions, MAX_PATH, L"%ls\\revisions", root)))
+        return false;
+    return ordinary_path(root, true) && ordinary_path(revisions, true);
+}
+
+static bool managed_image(const wchar_t *image, wchar_t *directory, struct managed_profiles *profiles) {
+    wchar_t root[MAX_PATH], revisions[MAX_PATH];
+    if (!revision_root(root, revisions))
         return false;
 
     wchar_t prefix[MAX_PATH];
@@ -75,7 +85,7 @@ static bool managed_image(const wchar_t *image, wchar_t *directory, struct manag
     for (size_t i = 0; i < name_length; ++i)
         profiles->active[i] = (char)name[i];
 
-    return ordinary_path(root, true) && ordinary_path(revisions, true) && ordinary_path(directory, true) &&
+    return ordinary_path(directory, true) &&
         SUCCEEDED(StringCchPrintfW(profiles->manager, MAX_PATH, L"%ls\\manage.ps1", directory)) &&
         ordinary_path(profiles->manager, false);
 }
@@ -122,8 +132,8 @@ done:
     return result;
 }
 
-DWORD managed_profiles_read(struct managed_profiles *profiles) {
-    *profiles = (struct managed_profiles){0};
+static DWORD read_service_config(QUERY_SERVICE_CONFIGW **output) {
+    *output = NULL;
     SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     if (!manager)
         return GetLastError();
@@ -143,35 +153,41 @@ DWORD managed_profiles_read(struct managed_profiles *profiles) {
     QUERY_SERVICE_CONFIGW *config = malloc(size);
     result = !config ? ERROR_OUTOFMEMORY : !QueryServiceConfigW(service, config, size, &size) ? GetLastError() : 0;
     CloseServiceHandle(service);
+    if (result)
+        free(config);
+    else
+        *output = config;
+    return result;
+}
+
+DWORD managed_profiles_read(struct managed_profiles *profiles) {
+    *profiles = (struct managed_profiles){0};
+    QUERY_SERVICE_CONFIGW *config;
+    DWORD result = read_service_config(&config);
     if (!result) {
         wchar_t directory[MAX_PATH];
         result = managed_image(config->lpBinaryPathName, directory, profiles)
             ? read_catalog(directory, profiles) : ERROR_NOT_SUPPORTED;
         if (!result)
-            profiles->review_dialog = supports_review_dialog(directory);
+            profiles->review_dialog = has_manager_version(directory, 0, 11);
     }
     free(config);
     return result;
 }
 
-DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process) {
-    wchar_t system[MAX_PATH], powershell[MAX_PATH], arguments[MAX_PATH + 256];
+static DWORD launch_manager(HWND window, const wchar_t *arguments, int show, HANDLE *process) {
+    wchar_t system[MAX_PATH], powershell[MAX_PATH];
     UINT length = GetSystemDirectoryW(system, MAX_PATH);
     if (!length)
         return GetLastError();
     if (length >= MAX_PATH || FAILED(StringCchPrintfW(powershell, MAX_PATH,
-        L"%ls\\WindowsPowerShell\\v1.0\\powershell.exe", system)) ||
-        FAILED(StringCchPrintfW(arguments, _countof(arguments),
-            L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%ls\" "
-            L"-Action SwitchProfile -Profile %hs -ExpectedRevision %ls%ls",
-            profiles->manager, profiles->names[index], profiles->revision,
-            window && profiles->review_dialog ? L" -ReviewInDialog" : L"")))
+        L"%ls\\WindowsPowerShell\\v1.0\\powershell.exe", system)))
         return ERROR_BUFFER_OVERFLOW;
 
     SHELLEXECUTEINFOW request = {
         .cbSize = sizeof(request), .fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
         .hwnd = window, .lpVerb = L"runas", .lpFile = powershell, .lpParameters = arguments,
-        .lpDirectory = system, .nShow = SW_SHOWNORMAL
+        .lpDirectory = system, .nShow = show
     };
     if (!ShellExecuteExW(&request))
         return GetLastError();
@@ -179,4 +195,115 @@ DWORD managed_profile_launch(HWND window, const struct managed_profiles *profile
         return ERROR_INVALID_HANDLE;
     *process = request.hProcess;
     return 0;
+}
+
+DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process) {
+    wchar_t arguments[MAX_PATH + 256];
+    if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
+            L"-NoProfile -ExecutionPolicy RemoteSigned -File \"%ls\" "
+            L"-Action SwitchProfile -Profile %hs -ExpectedRevision %ls%ls",
+            profiles->manager, profiles->names[index], profiles->revision,
+            window && profiles->review_dialog ? L" -ReviewInDialog" : L"")))
+        return ERROR_BUFFER_OVERFLOW;
+    return launch_manager(window, arguments, SW_SHOWNORMAL, process);
+}
+
+static bool trusted_sid(PSID sid) {
+    return IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
+}
+
+// The tray launches this script elevated. Verify the installation chain before offering that action.
+static bool protected_path(wchar_t *path, bool directory) {
+    if (!ordinary_path(path, directory))
+        return false;
+    PSID owner = NULL;
+    PACL acl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    if (GetNamedSecurityInfoW(path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                             &owner, NULL, &acl, NULL, &descriptor) != ERROR_SUCCESS)
+        return false;
+    bool safe = owner && acl && trusted_sid(owner);
+    const DWORD read_only = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
+    for (DWORD i = 0; safe && i < acl->AceCount; ++i) {
+        void *entry;
+        if (!GetAce(acl, i, &entry)) {
+            safe = false;
+            break;
+        }
+        const ACE_HEADER *header = entry;
+        if (header->AceType == ACCESS_ALLOWED_ACE_TYPE) {
+            ACCESS_ALLOWED_ACE *allow = entry;
+            safe = !(allow->Mask & ~read_only) || trusted_sid(&allow->SidStart);
+        } else {
+            safe = header->AceType == ACCESS_DENIED_ACE_TYPE;
+        }
+    }
+    LocalFree(descriptor);
+    return safe;
+}
+
+DWORD managed_policy_read(struct managed_policy *policy) {
+    *policy = (struct managed_policy){0};
+    if (!deployment_read(&policy->deployment))
+        return ERROR_NOT_SUPPORTED;
+    wchar_t root[MAX_PATH], revisions[MAX_PATH], directory[MAX_PATH], expected[MAX_PATH + 32];
+    if (!revision_root(root, revisions) ||
+        FAILED(StringCchPrintfW(directory, MAX_PATH, L"%ls\\%hs", revisions, policy->deployment.build)) ||
+        FAILED(StringCchPrintfW(expected, _countof(expected), L"\"%ls\\goodbyedpi.exe\" --managed-service-v2", directory)) ||
+        FAILED(StringCchPrintfW(policy->manager, MAX_PATH, L"%ls\\manage.ps1", directory)))
+        return ERROR_NOT_SUPPORTED;
+
+    QUERY_SERVICE_CONFIGW *config;
+    DWORD result = read_service_config(&config);
+    if (!result && wcscmp(config->lpBinaryPathName, expected))
+        result = ERROR_NOT_SUPPORTED;
+    free(config);
+    if (result)
+        return result;
+    if (!protected_path(root, true) || !protected_path(revisions, true) ||
+        !protected_path(directory, true) || !protected_path(policy->manager, false))
+        return ERROR_ACCESS_DENIED;
+    return has_manager_version(directory, 1, 5) ? 0 : ERROR_REVISION_MISMATCH;
+}
+
+static DWORD choose_settings_folder(HWND window, wchar_t path[MAX_PATH]) {
+    if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)))
+        return ERROR_NOT_SUPPORTED;
+    BROWSEINFOW dialog = {
+        .hwndOwner = window, .lpszTitle = L"Select the folder containing policy.ini and its domain lists.",
+        .ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON
+    };
+    PIDLIST_ABSOLUTE selection = SHBrowseForFolderW(&dialog);
+    DWORD result = !selection ? ERROR_CANCELLED : SHGetPathFromIDListW(selection, path) ? 0 : ERROR_PATH_NOT_FOUND;
+    CoTaskMemFree(selection);
+    CoUninitialize();
+    return result;
+}
+
+DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, bool rollback, HANDLE *process) {
+    wchar_t settings[MAX_PATH] = L"", arguments[2 * MAX_PATH + 256];
+    if (!rollback) {
+        DWORD result = choose_settings_folder(window, settings);
+        if (result)
+            return result;
+    }
+    // A drive or share root can end with a backslash, which would escape the closing quote.
+    size_t length = wcslen(settings);
+    const wchar_t *suffix = length && settings[length - 1] == L'\\' ? L"." : L"";
+    if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
+            L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" "
+            L"-Action %ls -ReviewInDialog -ExpectedGeneration %llu",
+            policy->manager, rollback ? L"Rollback" : L"ActivatePolicy",
+            (unsigned long long)policy->deployment.generation)) ||
+        (!rollback && FAILED(StringCchPrintfW(arguments + wcslen(arguments),
+             _countof(arguments) - wcslen(arguments), L" -SettingsDirectory \"%ls%ls\"", settings, suffix))))
+        return ERROR_BUFFER_OVERFLOW;
+
+    struct managed_policy current;
+    DWORD result = managed_policy_read(&current);
+    if (result)
+        return result;
+    if (!deployment_matches(&policy->deployment, &current.deployment) || wcscmp(policy->manager, current.manager))
+        return ERROR_RETRY;
+    return launch_manager(window, arguments, SW_HIDE, process);
 }

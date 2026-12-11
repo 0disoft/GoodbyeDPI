@@ -179,12 +179,17 @@ Run from an elevated Windows PowerShell 5.1 session inside the extracted, checks
 - **Migration from 0.x**: Run `.\manage.ps1 -Action PreviewUpdate -Json` (add `-AllowUnsigned` if unsigned) to copy legacy INI profiles into a managed `imported-profile` revision.
 - **Recovery, rollback & removal**:
   - `.\manage.ps1 -Action Recover -Json` — checks and resolves any interrupted service change (`none`, `restored`, `committed`).
+  - `.\manage.ps1 -Action PreviewRollback -Json` — shows the previous build and policy and whether restoring them restarts a managed v2 service.
   - `.\manage.ps1 -Action Rollback` — restores the previous build and policy.
   - `.\manage.ps1 -Action Uninstall` — removes the Windows service registration (files remain in `Program Files\GoodbyeDPI`).
 
 ### Controller diagnostics & connection checks
 
-Run `goodbyedpi-control.exe` to open the tray, or query status and connectivity from the command line:
+Run `goodbyedpi-control.exe` to open the tray. For an installed v1.5.0 or newer service, choose **Review and apply policy…** and select the folder containing `policy.ini` and its domain lists. Choose **Review rollback…** to inspect the previous build and policy. After administrator approval, the review shows the changes and whether the service will restart. The manager rechecks the reviewed files and active generation after confirmation. The result dialog shows the generation the engine acknowledged and any recovery outcome.
+
+For automation, pass `-ExpectedGeneration` and `-ExpectedReview` from `PreviewPolicy -Json` to `ActivatePolicy`, or from `PreviewRollback -Json` to `Rollback`. Review again if the service or reviewed files changed.
+
+The controller also provides command-line status and connectivity checks.
 
 | Command | Purpose |
 | --- | --- |

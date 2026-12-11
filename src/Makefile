@@ -94,7 +94,7 @@ control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h probe-dialog.h ico
 	$(CCWINDRES) -D APP_CONTROL goodbyedpi-rc.rc control-rc.o
 
 $(CONTROL): $(CONTROL_OBJECTS) Makefile
-	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -lcomctl32 -lwinhttp $(LIBS) -s -o $@
+	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -lcomctl32 -lwinhttp -lole32 $(LIBS) -s -o $@
 
 .PRECIOUS: $(TARGET) $(OBJECTS)
 

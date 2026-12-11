@@ -212,22 +212,26 @@ void setup_show(HWND parent) {
     const TASKDIALOG_BUTTON actions[] = {
         {SETUP_PROFILE, L"Choose profile\nSwitch between TCP compatibility and keeping HTTP/3."},
         {SETUP_PREVIEW, L"Check settings\nValidate the selected profile without elevation."},
-        {SETUP_RUN, L"Run once\nStart the portable engine in a console."},
-        {SETUP_INSTALL, L"Install service\nVerify the publisher and start the service with the selected profile."}
+        {SETUP_RUN, L"Run once\nOpen the portable engine in a console. Close it to stop. No service is installed."},
+        {SETUP_INSTALL, L"Install service\nVerify the package and publisher, then install a service you can manage from the tray."}
     };
     enum builtin_profile_id selected = BUILTIN_DEFAULT;
     for (;;) {
         const struct setup_options options = get_setup_options();
         const struct local_diagnostics *files = &options.diagnostics;
-        wchar_t detail[520];
+        wchar_t detail[850];
         const wchar_t *service = options.service_error == ERROR_SERVICE_DOES_NOT_EXIST ? L"No service is installed."
             : options.service_error ? L"The service state could not be checked."
             : options.service.dwCurrentState == SERVICE_STOPPED ? L"The installed service is stopped."
             : L"The service already exists. Use the tray to manage it.";
+        const wchar_t *portable = options.run ? L"Run once requires administrator approval to open WinDivert."
+            : L"Run once needs the engine, driver and library, and any installed service must be stopped.";
+        const wchar_t *managed = options.install ? L"Service installation requires administrator approval and a trusted publisher."
+            : L"Service installation needs a complete release package and no existing GoodbyeDPI service.";
         StringCchPrintfW(detail, _countof(detail), L"%ls\r\nProfile: %hs\r\n\r\nWindows: %hs\r\nEngine: %hs\r\n"
-            L"WinDivert library: %hs\r\nNative driver: %hs\r\nInstaller: %hs\r\n",
+            L"WinDivert library: %hs\r\nNative driver: %hs\r\nInstaller: %hs\r\n\r\n%ls\r\n%ls",
             service, builtin_profiles[selected].label, files->architecture, files->engine.state, files->dll.state, files->driver.state,
-            files->manager.error ? files->manager.state : files->manifest.state);
+            files->manager.error ? files->manager.state : files->manifest.state, portable, managed);
         TASKDIALOGCONFIG dialog = {
             .cbSize = sizeof(dialog), .hwndParent = parent, .dwFlags = TDF_USE_COMMAND_LINKS,
             .dwCommonButtons = TDCBF_CLOSE_BUTTON, .pszWindowTitle = L"GoodbyeDPI setup",
@@ -258,7 +262,7 @@ void setup_show(HWND parent) {
                 L"Check the extracted files and use the status command to see the service state.", (unsigned long)result);
             MessageBoxW(parent, detail, L"GoodbyeDPI setup", MB_OK | MB_ICONERROR);
         } else if (button == SETUP_INSTALL) {
-            MessageBoxW(parent, L"The service is installed and running. Use the tray for status and profile changes.",
+            MessageBoxW(parent, L"The service is installed and running. Use the tray to view status or review policy changes.",
                         L"GoodbyeDPI setup", MB_OK | MB_ICONINFORMATION);
         }
         return;

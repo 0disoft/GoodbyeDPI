@@ -21,6 +21,8 @@ enum {
     MENU_PROBE,
     MENU_START,
     MENU_STOP,
+    MENU_POLICY,
+    MENU_ROLLBACK,
     MENU_EXIT,
     MENU_PROFILE_FIRST,
     PROFILE_SWITCH_TIMER = 1
@@ -28,6 +30,7 @@ enum {
 
 static UINT taskbar_created;
 static HANDLE profile_switch;
+static bool policy_operation;
 
 static const char *service_state(DWORD state) {
     switch (state) {
@@ -551,6 +554,30 @@ static DWORD profile_switch_result(HANDLE process, DWORD timeout) {
     return result;
 }
 
+static void policy_error(HWND window, DWORD error) {
+    wchar_t text[180];
+    _snwprintf(text, _countof(text) - 1,
+        L"Could not open policy management (Windows error %lu). Check the service status and try again.",
+        (unsigned long)error);
+    text[_countof(text) - 1] = L'\0';
+    MessageBoxW(window, text, L"GoodbyeDPI", MB_OK | MB_ICONERROR);
+}
+
+static void policy_from_tray(HWND window, const struct managed_policy *policy, bool rollback) {
+    if (!SetTimer(window, PROFILE_SWITCH_TIMER, 250, NULL)) {
+        policy_error(window, ERROR_NO_SYSTEM_RESOURCES);
+        return;
+    }
+    DWORD result = managed_policy_launch(window, policy, rollback, &profile_switch);
+    if (result) {
+        KillTimer(window, PROFILE_SWITCH_TIMER);
+        if (result != ERROR_CANCELLED)
+            policy_error(window, result);
+        return;
+    }
+    policy_operation = true;
+}
+
 static void tray_menu(HWND window) {
     HMENU menu = CreatePopupMenu();
     if (!menu)
@@ -560,8 +587,11 @@ static void tray_menu(HWND window) {
     AppendMenuA(menu, MF_STRING, MENU_PROBE, "Check connection...");
     AppendMenuA(menu, MF_STRING, MENU_START, "Start service");
     AppendMenuA(menu, MF_STRING, MENU_STOP, "Stop service");
+    struct managed_policy policy;
+    DWORD policy_status = profile_switch ? ERROR_BUSY : managed_policy_read(&policy);
     struct managed_profiles profiles;
-    DWORD profile_status = profile_switch ? ERROR_BUSY : managed_profiles_read(&profiles);
+    DWORD profile_status = !policy_status ? ERROR_NOT_SUPPORTED :
+        profile_switch ? ERROR_BUSY : managed_profiles_read(&profiles);
     HMENU choices = profile_status ? NULL : CreatePopupMenu();
     if (choices) {
         for (size_t i = 0; i < profiles.count; ++i) {
@@ -570,8 +600,13 @@ static void tray_menu(HWND window) {
         }
         if (!AppendMenuA(menu, MF_POPUP, (UINT_PTR)choices, "Profiles"))
             DestroyMenu(choices);
-    } else {
-        AppendMenuA(menu, MF_STRING | MF_GRAYED, 0, profile_switch ? "Switching profile..." : "Profiles unavailable");
+    } else if (!policy_status) {
+        AppendMenuA(menu, MF_STRING, MENU_POLICY, "Review and apply policy...");
+        AppendMenuA(menu, MF_STRING, MENU_ROLLBACK, "Review rollback...");
+    } else if (profile_switch) {
+        AppendMenuA(menu, MF_STRING | MF_GRAYED, 0, "Management in progress...");
+    } else if (policy_status == ERROR_REVISION_MISMATCH) {
+        AppendMenuA(menu, MF_STRING | MF_GRAYED, 0, "Update the installed service to manage policy here");
     }
     AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(menu, MF_STRING, MENU_EXIT, "Exit tray");
@@ -587,6 +622,11 @@ static void tray_menu(HWND window) {
         case MENU_PROBE: probe_show(window, read_probe_context); break;
         case MENU_START: control_from_tray(window, true, true); break;
         case MENU_STOP: control_from_tray(window, false, true); break;
+        case MENU_POLICY:
+        case MENU_ROLLBACK:
+            if (!policy_status && !profile_switch)
+                policy_from_tray(window, &policy, command == MENU_ROLLBACK);
+            break;
         case MENU_EXIT: DestroyWindow(window); break;
         default:
             if (!profile_status && command >= MENU_PROFILE_FIRST && command - MENU_PROFILE_FIRST < profiles.count)
@@ -618,8 +658,14 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
                 CloseHandle(profile_switch);
                 profile_switch = NULL;
                 KillTimer(window, PROFILE_SWITCH_TIMER);
-                if (result)
+                if (policy_operation) {
+                    policy_operation = false;
+                    // Exit 2 means the manager displayed its own structured failure result.
+                    if (result && result != 2)
+                        policy_error(window, result);
+                } else if (result) {
                     profile_error(window, result);
+                }
             }
             return 0;
         case WM_DESTROY:

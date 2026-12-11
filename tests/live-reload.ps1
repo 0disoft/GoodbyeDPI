@@ -9,6 +9,7 @@ $manager = Join-Path $CurrentPackage 'manage.ps1'
 $control = Join-Path $CurrentPackage 'goodbyedpi-control.exe'
 $version = [version](Get-Item -LiteralPath $control).VersionInfo.ProductVersion
 $structured = $version -ge [version]'1.4'
+$reviewedRollback = $version -ge [version]'1.5'
 $fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ('gdpi-live-reload-' + [Guid]::NewGuid().ToString('N')))
 $before = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'before')
 $after = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'after')
@@ -44,8 +45,9 @@ function Read-Status {
     } finally { $process.Dispose() }
 }
 
-function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $ExpectedExit = 0) {
-    $command = '-NoProfile -ExecutionPolicy RemoteSigned -File "{0}" {1} -Json' -f $Script,$Arguments
+function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $ExpectedExit = 0, [switch] $Dialog) {
+    $outputMode = if ($Dialog) { '-ReviewInDialog' } else { '-Json' }
+    $command = '-NoProfile -ExecutionPolicy RemoteSigned -File "{0}" {1} {2}' -f $Script,$Arguments,$outputMode
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'), $command)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -59,6 +61,52 @@ function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $Expect
         if ($process.ExitCode -ne $ExpectedExit) { throw "Unexpected manager exit ($($process.ExitCode)): $errorText" }
         [pscustomobject]@{ Result = ($text.GetAwaiter().GetResult() | ConvertFrom-Json); Stderr = $errorText }
     } finally { $process.Dispose() }
+}
+
+function Test-PolicyConfirmation($Before) {
+    # Drive the same CLI entry point as the tray, substituting just the two modal dialogs.
+    $source = Get-Content -LiteralPath $manager -Raw
+    $tokens = $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
+    if ($errors) { throw ($errors | Out-String) }
+    $show = 'function Show-PolicyResult($Receipt, [string] $Message) { $Receipt | ConvertTo-Json -Depth 12 }'
+    $confirm = @'
+function Confirm-PolicyChange($Review) {
+    $unlocked = [IO.File]::Open((Join-Path $root 'manage.lock'), 'Open', 'Read', 'None')
+    $unlocked.Dispose()
+    if (Test-Path -LiteralPath (Join-Path $SettingsDirectory 'confirm.txt')) {
+        'changed.test' | Set-Content -LiteralPath (Join-Path $SettingsDirectory 'hosts.txt') -Encoding ASCII
+        return $true
+    }
+    return $false
+}
+'@
+    foreach ($name in 'Show-PolicyResult','Confirm-PolicyChange') {
+        $definition = $ast.Find({ param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+        }, $false)
+        $replacement = if ($name -eq 'Show-PolicyResult') { $show } else { $confirm }
+        $source = $source.Remove($definition.Extent.StartOffset,$definition.Extent.Text.Length).Insert($definition.Extent.StartOffset,$replacement)
+    }
+    $script = Join-Path $fixture.FullName 'manager-dialog-fixture.ps1'
+    [IO.File]::WriteAllText($script,$source)
+    $arguments = '-Action ActivatePolicy -SettingsDirectory "{0}" -ExpectedGeneration {1}' -f $after.FullName,$Before.engine.policy_generation
+    $cancelled = Invoke-JsonManager $script $arguments -Dialog
+    if ($cancelled.Result -or (Read-Status).engine.policy_generation -cne $Before.engine.policy_generation) {
+        throw 'Dismissing the review mutated the active policy or showed an operation result.'
+    }
+    $marker = Join-Path $after.FullName 'confirm.txt'
+    try {
+        [IO.File]::WriteAllText($marker,'confirm')
+        $rejected = Invoke-JsonManager $script $arguments -ExpectedExit 2 -Dialog
+        if ($rejected.Result.Code -cne 'stale_review' -or
+            $rejected.Result.AppliedGeneration -cne $Before.engine.policy_generation) {
+            throw 'Editing a same-size domain list during confirmation did not invalidate the review.'
+        }
+    } finally {
+        [IO.File]::Delete($marker)
+        'example.test' | Set-Content -LiteralPath (Join-Path $after.FullName 'hosts.txt') -Encoding ASCII
+    }
 }
 
 function Assert-SameProcess($Previous, $Current) {
@@ -168,11 +216,18 @@ try {
         $installed.AppliedGeneration -cne $baseline.engine.policy_generation)) {
         throw 'Install did not return a receipt for the running generation.'
     }
+    if ($reviewedRollback) { Test-PolicyConfirmation $baseline }
     $review = & $manager PreviewPolicy -SettingsDirectory $after.FullName -Json | ConvertFrom-Json
     $restart = & $manager PreviewPolicy -SettingsDirectory $after.FullName -Restart -Json | ConvertFrom-Json
     if (!$review.LiveActivation -or $review.RestartRequired -or $review.ReviewToken -ceq $restart.ReviewToken -or
         !$restart.RestartRequired -or $restart.LiveActivation) {
         throw 'The policy preview did not distinguish live and restart activation.'
+    }
+    if ($reviewedRollback -and (!$review.PolicyChangesAvailable -or
+        @($review.PolicyChanges | Where-Object { $_.Name -ceq 'Rule fixture' -and
+            $_.Current.mode -ceq 'http-host-case' -and $_.Candidate.mode -ceq 'pass' }).Count -ne 1 -or
+        'policy.ini' -cnotin $review.SettingsFileChanges)) {
+        throw 'Policy preview did not report the effective rule and file changes.'
     }
 
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -232,7 +287,24 @@ try {
             $wrongReview.Result.AppliedGeneration -cne $applied.engine.policy_generation) {
             throw 'A stale request produced the wrong result or changed the applied policy.'
         }
-        $rollback = (Invoke-JsonManager $manager '-Action Rollback').Result
+        $rollbackArguments = '-Action Rollback'
+        if ($reviewedRollback) {
+            $generation = $applied.engine.policy_generation
+            $restore = & $manager PreviewRollback -ExpectedGeneration $generation -Json | ConvertFrom-Json
+            if ($restore.Action -cne 'Rollback' -or $restore.ActiveGeneration -cne $generation -or
+                !$restore.LiveActivation -or $restore.RestartRequired -or
+                $restore.Target.Build -cne $baseline.configured_deployment.build_id -or
+                $restore.Target.Policy -cne $baseline.configured_deployment.policy_id -or
+                (Read-Status).engine.policy_generation -cne $generation) {
+                throw 'Rollback preview did not show the unchanged service and its intended target.'
+            }
+            $invalid = Invoke-JsonManager $manager "-Action Rollback -ExpectedGeneration $generation -ExpectedReview $('0' * 64)" 1
+            if ($invalid.Result.Code -cne 'stale_review' -or $invalid.Result.AppliedGeneration -cne $generation) {
+                throw 'A stale rollback review altered the live generation.'
+            }
+            $rollbackArguments += " -ExpectedGeneration $generation -ExpectedReview $($restore.ReviewToken)"
+        }
+        $rollback = (Invoke-JsonManager $manager $rollbackArguments).Result
     } else {
         & $manager Rollback
     }

@@ -179,12 +179,17 @@ goodbyedpi.exe --config profiles.ini --profile default
 - **0.x에서 마이그레이션**: `.\manage.ps1 -Action PreviewUpdate -Json`(미서명 시 `-AllowUnsigned` 추가)을 실행하면 기존 INI 프로필을 관리형 `imported-profile` 리비전으로 복사할 수 있습니다.
 - **복구, 롤백 및 제거**:
   - `.\manage.ps1 -Action Recover -Json` — 중단된 서비스 변경 사항을 확인하고 해결합니다(`none`, `restored`, `committed`).
+  - `.\manage.ps1 -Action PreviewRollback -Json` — 이전 빌드와 정책, 관리형 v2 서비스의 재시작 여부를 확인합니다.
   - `.\manage.ps1 -Action Rollback` — 이전 빌드와 정책을 복원합니다.
   - `.\manage.ps1 -Action Uninstall` — Windows 서비스 등록을 제거합니다(파일은 `Program Files\GoodbyeDPI`에 유지됩니다).
 
 ### 컨트롤러 진단 및 연결 확인
 
-`goodbyedpi-control.exe`를 실행해 트레이를 열거나, 명령줄에서 상태와 연결을 조회하세요.
+`goodbyedpi-control.exe`를 실행해 트레이를 열 수 있습니다. 설치된 서비스가 v1.5.0 이상이면 **Review and apply policy…**에서 `policy.ini`와 도메인 목록이 있는 폴더를 선택하세요. **Review rollback…**에서는 복원할 이전 빌드와 정책을 확인할 수 있습니다. 관리자 권한을 승인하면 변경 내용과 재시작 여부가 표시됩니다. 확인 버튼을 누른 뒤 관리 스크립트가 검토한 파일과 활성 세대를 다시 확인합니다. 결과 창에는 엔진이 확인한 적용 세대와 복구 결과가 표시됩니다.
+
+자동화할 때는 `PreviewPolicy -Json` 결과의 `ActiveGeneration`, `ReviewToken`을 `ActivatePolicy`의 `-ExpectedGeneration`, `-ExpectedReview`로 전달하세요. `PreviewRollback -Json`과 `Rollback`도 같은 방식으로 연결됩니다. 서비스나 검토한 파일이 바뀌면 다시 검토해야 합니다.
+
+명령줄에서도 상태와 연결을 조회할 수 있습니다.
 
 | 명령 | 용도 |
 | --- | --- |
