@@ -363,7 +363,7 @@ function Set-ImagePath([string] $ImagePath) {
 }
 
 function Remove-ManagedService {
-    & sc.exe delete $serviceName | Out-Null
+    & ([IO.Path]::Combine([Environment]::SystemDirectory, 'sc.exe')) delete $serviceName | Out-Null
     if ($LASTEXITCODE) { throw 'Could not remove the managed service.' }
     Clear-Diagnostics
 }

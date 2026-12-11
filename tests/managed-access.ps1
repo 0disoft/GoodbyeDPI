@@ -34,4 +34,20 @@ Check-Access 'O:BAG:BA' 'owned and protected'
 Check-Access ($safe + '(A;OICI;GW;;;BU)') 'unsafe access'
 Check-Access ($safe + '(A;OICIIO;FA;;;AU)') 'unsafe access'
 Check-Access ($safe + '(A;;DC;;;WD)') 'unsafe access'
-Write-Output 'Managed installation ACL checks passed.'
+
+# Resolve the invocation's target without executing it or touching the service.
+$removeService = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Remove-ManagedService'
+}, $false)
+$serviceCommand = $removeService.Body.Find({ param($node)
+    $node -is [Management.Automation.Language.CommandAst] -and $node.InvocationOperator -eq 'Ampersand'
+}, $true)
+if (!$serviceCommand -or $serviceCommand.CommandElements[0] -isnot [Management.Automation.Language.ParenExpressionAst]) {
+    throw 'Service removal must supply an absolute executable path instead of command lookup.'
+}
+$serviceTool = & ([scriptblock]::Create($serviceCommand.CommandElements[0].Extent.Text))
+if ($serviceTool -ne (Join-Path ([Environment]::SystemDirectory) 'sc.exe') -or
+    !(Test-Path -LiteralPath $serviceTool -PathType Leaf)) {
+    throw 'Service removal must target the system service controller.'
+}
+Write-Output 'Managed installation ACL and service command checks passed.'
