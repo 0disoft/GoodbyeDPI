@@ -1,9 +1,45 @@
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 #include "probe-report.h"
 #include "status.h"
+
+struct cancellation_probe {
+    wchar_t url[64];
+    HANDLE cancel;
+    struct probe_report report;
+};
+
+static void read_test_context(struct probe_context *context) {
+    *context = (struct probe_context){.service_state = "not_installed", .driver = PROBE_DRIVER_NOT_READY};
+}
+
+static DWORD WINAPI run_cancellation_probe(void *argument) {
+    struct cancellation_probe *probe = argument;
+    probe_run(probe->url, probe->cancel, read_test_context, &probe->report);
+    return 0;
+}
+
+static void check_cancellation(const char *port_text) {
+    char *end;
+    unsigned long port = strtoul(port_text, &end, 10);
+    assert(!*end && port > 0 && port <= 65535);
+    struct cancellation_probe probe = {0};
+    assert(swprintf(probe.url, _countof(probe.url), L"http://127.0.0.1:%lu/cancel", port) > 0);
+    probe.cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(probe.cancel);
+    HANDLE worker = CreateThread(NULL, 0, run_cancellation_probe, &probe, 0, NULL);
+    assert(worker);
+    assert(getchar() == 'c');
+    assert(SetEvent(probe.cancel));
+    assert(WaitForSingleObject(worker, PROBE_TIMEOUT_MS + 2000) == WAIT_OBJECT_0);
+    assert(probe.report.error == ERROR_CANCELLED && !probe.report.http_status);
+    assert(!probe_summarize(&probe.report).present);
+    CloseHandle(worker);
+    CloseHandle(probe.cancel);
+}
 
 static DWORD save_long_name(const struct probe_comparison *comparison, bool export_report) {
     enum { BASENAME_LENGTH = 230, PREFIX_LENGTH = 4 };
@@ -31,6 +67,10 @@ static DWORD save_long_name(const struct probe_comparison *comparison, bool expo
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "cancel")) {
+        check_cancellation(argv[2]);
+        return 0;
+    }
     const wchar_t comparison_path[] = L"local-\xacf5\xac1c.gdc";
     if (argc == 2 && !strcmp(argv[1], "open")) {
         struct probe_comparison comparison;

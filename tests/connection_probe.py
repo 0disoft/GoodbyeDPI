@@ -162,6 +162,39 @@ def check_saved_comparison(fixture):
         assert not list(root.glob("*.tmp"))
 
 
+def check_probe_cancellation(fixture):
+    request_arrived = Event()
+    release_request = Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/cancel", self.path
+            request_arrived.set()
+            release_request.wait(timeout=20)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            arguments = [str(fixture), "cancel", str(server.server_port)]
+            with subprocess.Popen(arguments, cwd=fixture.parent, text=True, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    assert request_arrived.wait(timeout=10), "The probe did not reach the loopback server."
+                    stdout, stderr = child.communicate("c", timeout=15)
+                    assert child.returncode == 0, (child.returncode, stdout, stderr)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        finally:
+            release_request.set()
+            server.shutdown()
+            worker.join(timeout=3)
+
+
 if __name__ == "__main__":
-    check_saved_comparison(Path(sys.argv[1]).resolve(strict=True))
+    fixture = Path(sys.argv[1]).resolve(strict=True)
+    check_saved_comparison(fixture)
     print("Saved comparison round trip, input validation, service stability and redacted support report passed.")
+    check_probe_cancellation(fixture)
+    print("An in-flight WinHTTP probe was cancelled without saving a sample.")
