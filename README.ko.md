@@ -198,6 +198,16 @@ goodbyedpi.exe --config profiles.ini --profile default
 | `goodbyedpi-control.exe --probe URL [--json]` | TCP 기반 직접 WinHTTP 검사로 DNS/TCP/TLS/HTTP 단계 표시(HTTP 응답 시 종료 코드 `0`, 실패 시 `1`, 잘못된 인수는 `87`) |
 | `goodbyedpi-control.exe --compat-report URL` | 익명화된 로컬 호환성 JSON 저장(URL, 주소, 경로, 프로필 이름 제외) |
 
+트레이에서 **Check connection…**을 열고 정책 변경 전후에 같은 URL을 검사하세요.
+각 검사 시작과 종료 시점의 서비스 WinDivert 준비 상태, 마지막 정책 적용 결과,
+설정된 세대와 실제 적용된 세대를 표시합니다. 검사 도중 서비스 프로세스나 세대가
+바뀌었거나 실행 중인 서비스를 확인할 수 없으면 비교할 수 없습니다.
+
+**Save comparison**은 같은 주소에서 검사를 이어갈 수 있도록 URL을 파일에 저장합니다.
+**Open comparison**으로 파일을 열 때는 네트워크 요청이 발생하지 않습니다.
+결과를 공유하려면 **Export report**를 사용하세요. 이 JSON은 전후 결과와 비교 가능 여부를
+담으며 URL, 주소, 경로, 프로필 이름, 프로세스 식별자를 제외합니다.
+
 ### 관리형 정책 (`policy.ini`)
 
 `-SettingsDirectory PATH`로 `policy.ini`와 상대 경로 `.txt` 목록이 들어 있는 정책 디렉터리를 지정하고, `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`로 오프라인 검증을 수행하세요.

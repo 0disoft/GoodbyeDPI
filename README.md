@@ -198,6 +198,18 @@ The controller also provides command-line status and connectivity checks.
 | `goodbyedpi-control.exe --probe URL [--json]` | Direct WinHTTP check over TCP showing DNS/TCP/TLS/HTTP stages (exit `0` on HTTP response, `1` on failure, `87` on invalid args) |
 | `goodbyedpi-control.exe --compat-report URL` | Saves an anonymized local compatibility JSON (omits URL, addresses, paths, and profile names) |
 
+In the tray, open **Check connection…** and check the same URL before and after
+changing the policy. The results show the service's WinDivert readiness, the last policy
+activation result, and the configured and applied generations at the start
+and end of each check. A check whose service process or generation changes,
+or whose running service identity cannot be confirmed, cannot be compared.
+
+**Save comparison** includes the URL so you can continue testing the same
+target after reopening the file. **Open comparison** makes no network
+request. Use **Export report** for a redacted JSON with both results and their
+comparison status. It omits the URL, addresses, paths, profile names, and
+process identifiers.
+
 ### Managed policies (`policy.ini`)
 
 Supply a policy directory containing `policy.ini` and relative `.txt` lists via `-SettingsDirectory PATH`, and validate it offline with `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`:

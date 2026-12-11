@@ -2,8 +2,11 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import socket
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 
@@ -109,3 +112,56 @@ def check_compatibility_report(control):
                 assert private not in result.stdout, result.stdout
             reports.append(report)
     return reports
+
+
+def check_saved_comparison(fixture):
+    with TemporaryDirectory(prefix="gdpi-private-report-") as directory:
+        root = Path(directory)
+        file = root / "local-\uacf5\uac1c.gdc"
+        subprocess.run([str(fixture)], cwd=root, check=True, timeout=15)
+        stable = (root / "stable.json").read_text(encoding="ascii")
+        reopened = (root / "reopened.json").read_text(encoding="ascii")
+        changed = (root / "changed.json").read_text(encoding="ascii")
+        baseline = (root / "baseline.json").read_text(encoding="ascii")
+        assert stable == reopened
+        for exported in (stable, changed, baseline):
+            for private in ("127.0.0.1", "9797", "private-test", "314159", "271828", "gdpi-private-report-"):
+                assert private not in exported, (private, exported)
+        baseline = json.loads(baseline)
+        assert baseline["comparable"] is False and baseline["latest"] is None, baseline
+
+        report = json.loads(stable)
+        assert report["schema_version"] == 1 and report["comparable"] is True, report
+        assert report["baseline"]["http_status"] == 204 and report["latest"]["http_status"] == 403, report
+        assert report["baseline"]["before"]["driver"] == "ready", report
+        assert report["baseline"]["before"]["policy_activation"] == "applied", report
+        assert report["latest"]["after"]["applied_generation"] == "18446744073709551615", report
+        assert report["latest"]["stages"] == {
+            "dns": "not_applicable", "tcp": "ok", "tls": "not_applicable", "http": "ok",
+        }, report
+        report = json.loads(changed)
+        assert report["comparable"] is False and report["latest"]["context_stable"] is False, report
+        assert report["latest"]["after"]["policy_activation"] == "policy_slots_full", report
+        assert report["latest"]["after"]["applied_generation"] == "18446744073709551614", report
+
+        valid = file.read_bytes()
+        assert b"127.0.0.1:9797/private-test-path?private-test-key=1" in valid
+        assert b"private-test-profile" not in valid
+        for corrupt in (
+            valid[:-2], valid + b"\x00", valid + b"\n", b"A" * 5000,
+            valid.replace(b"comparison 1", b"comparison 2"),
+            valid.replace(b"18446744073709551615", b"18446744073709551616"),
+            valid.replace(b"127.0.0.1:", b"user:password@127.0.0.1:"),
+            valid.replace(b" 3 2 1 ", b" 9 2 1 ", 1),
+        ):
+            assert corrupt != valid
+            file.write_bytes(corrupt)
+            rejected = subprocess.run([str(fixture), "open"], cwd=root, capture_output=True, timeout=15)
+            assert rejected.returncode == 13, (corrupt[:250], rejected)
+            assert (root / "reopened.json").read_text(encoding="ascii") == reopened
+        assert not list(root.glob("*.tmp"))
+
+
+if __name__ == "__main__":
+    check_saved_comparison(Path(sys.argv[1]).resolve(strict=True))
+    print("Saved comparison round trip, input validation, service stability and redacted support report passed.")

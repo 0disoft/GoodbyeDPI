@@ -69,10 +69,11 @@ jobs:
           if [[ "$ARCH" == x64 ]]; then
             build_options+=(BIT64=1)
           fi
-          make -C src -j4 default test-exe packet-benchmark "CPREFIX=$TARGET-w64-mingw32-" \
+          make -C src -j4 default test-exe packet-benchmark probe-report-test "CPREFIX=$TARGET-w64-mingw32-" \
             "WINDIVERTHEADERS=$PWD/$WINDIVERT/include" "${build_options[@]}"
           mkdir smoke
-          cp src/goodbyedpi-test.exe src/goodbyedpi-control.exe src/goodbyedpi-benchmark.exe "$WINDIVERT/$ARCH/WinDivert.dll" smoke/
+          cp src/goodbyedpi-test.exe src/goodbyedpi-control.exe src/goodbyedpi-benchmark.exe \
+            src/goodbyedpi-probe-report-test.exe "$WINDIVERT/$ARCH/WinDivert.dll" smoke/
           python3 tools/release.py package .windivert src/goodbyedpi.exe "$ARCH" dist
         env:
           TARGET: ${{ matrix.target }}
@@ -132,6 +133,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/smoke.py smoke/smoke-x86/goodbyedpi-test.exe --control smoke/smoke-x86/goodbyedpi-control.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($arch in 'x64','x86') {
+            python tests/connection_probe.py "smoke/smoke-$arch/goodbyedpi-probe-report-test.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Verify deterministic packet replay
         run: |
           foreach ($arch in 'x64','x86') {

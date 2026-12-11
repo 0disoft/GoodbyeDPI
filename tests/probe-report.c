@@ -1,0 +1,69 @@
+#include <assert.h>
+#include <string.h>
+#include <wchar.h>
+#include "probe-report.h"
+#include "status.h"
+
+int main(int argc, char **argv) {
+    const wchar_t comparison_path[] = L"local-\xacf5\xac1c.gdc";
+    if (argc == 2 && !strcmp(argv[1], "open")) {
+        struct probe_comparison comparison;
+        DWORD error = probe_comparison_open(comparison_path, &comparison);
+        return (int)(error ? error : probe_report_export(L"reopened.json", &comparison));
+    }
+    assert(argc == 1);
+    struct probe_context ready = {
+        .service_state = "running", .service_pid = 314159, .run_id = 271828,
+        .driver = PROBE_DRIVER_READY, .activation = ACTIVATION_APPLIED,
+        .applied_generation = UINT64_MAX - 1, .configured_generation = UINT64_MAX - 1,
+        .profile = "private-test-profile"
+    };
+    struct probe_report result = {
+        .before = ready, .after = ready, .http_status = 204, .elapsed_ms = 5,
+        .stages = {PROBE_NOT_APPLICABLE, PROBE_OK, PROBE_NOT_APPLICABLE, PROBE_OK}
+    };
+    struct probe_comparison comparison = {.url = L"http://127.0.0.1:9797/private-test-path?private-test-key=1"};
+    comparison.baseline = probe_summarize(&result);
+    assert(comparison.baseline.stable && !probe_comparable(&comparison));
+    assert(!probe_report_export(L"baseline.json", &comparison));
+
+    result.before.applied_generation = result.before.configured_generation = UINT64_MAX;
+    result.after = result.before;
+    result.http_status = 403;
+    comparison.latest = probe_summarize(&result);
+    assert(probe_comparable(&comparison));
+    assert(!probe_comparison_save(comparison_path, &comparison));
+    assert(!probe_report_export(L"stable.json", &comparison));
+
+    struct probe_comparison reopened;
+    assert(!probe_comparison_open(comparison_path, &reopened));
+    assert(!wcscmp(reopened.url, comparison.url));
+    assert(reopened.baseline.before.configured_generation == UINT64_MAX - 1);
+    assert(reopened.latest.after.applied_generation == UINT64_MAX);
+    assert(!probe_report_export(L"reopened.json", &reopened));
+
+    result.after.service_pid++;
+    result.after.run_id++;
+    result.after.applied_generation--;
+    result.after.activation = ACTIVATION_SLOTS_FULL;
+    comparison.latest = probe_summarize(&result);
+    assert(comparison.latest.present && !probe_comparable(&comparison));
+    assert(!probe_report_export(L"changed.json", &comparison));
+
+    result.after = result.before;
+    result.after.run_id++;
+    assert(!probe_summarize(&result).stable);
+    result.after = result.before;
+    result.after.configured_generation--;
+    assert(!probe_summarize(&result).stable);
+
+    result.before.run_id = result.after.run_id = 0;
+    result.before.driver = result.after.driver = PROBE_DRIVER_UNKNOWN;
+    result.after = result.before;
+    assert(!probe_summarize(&result).stable);
+    result.before = result.after = (struct probe_context){.service_state = "not_installed", .driver = PROBE_DRIVER_NOT_READY};
+    assert(probe_summarize(&result).stable);
+    result.error = ERROR_CANCELLED;
+    assert(!probe_summarize(&result).present);
+    return 0;
+}

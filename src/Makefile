@@ -35,7 +35,7 @@ else
 	LDFLAGS += -Wl,--pic-executable,-e,_mainCRTStartup -m32
 endif
 
-.PHONY: default all test-exe core-test packet-benchmark service-load-test clean
+.PHONY: default all test-exe core-test packet-benchmark service-load-test probe-report-test clean
 
 default: $(TARGET) $(CONTROL)
 all: default
@@ -43,6 +43,7 @@ all: default
 test-exe: goodbyedpi-test.exe
 packet-benchmark: goodbyedpi-benchmark.exe
 service-load-test: goodbyedpi-load-test.exe
+probe-report-test: goodbyedpi-probe-report-test.exe
 
 HOST_CC ?= cc
 HOST_CFLAGS ?= -O2 -std=c17 -Wall -Wextra -Werror
@@ -53,7 +54,7 @@ core-test: goodbyedpi-core-test
 
 CONFIG_OBJECTS = config.o config-preview.o capture-filters.o profile.o utils/repl_str.o \
                  divert.o windows-library.o fakepackets.o protocol.o blackwhitelist.o
-CONTROL_SOURCES = control.c setup.c diagnostics.c managed-profiles.c probe.c probe-dialog.c
+CONTROL_SOURCES = control.c setup.c diagnostics.c managed-profiles.c probe.c probe-dialog.c probe-report.c
 CONTROL_OBJECTS = $(CONTROL_SOURCES:.c=.o) compatibility.o deployment.o policy.o json.o status-record.o control-rc.o $(CONFIG_OBJECTS)
 OBJECTS = $(patsubst %.c, %.o, $(filter-out $(CONTROL_SOURCES),$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
@@ -68,6 +69,9 @@ goodbyedpi-load-test.exe: $(filter-out runtime.o,$(OBJECTS)) runtime-load-test.o
 
 goodbyedpi-core-test: $(CORE_TEST_SOURCES) $(HEADERS)
 	$(HOST_CC) $(HOST_CFLAGS) -I. $(CORE_TEST_SOURCES) -lm -o $@
+
+goodbyedpi-probe-report-test.exe: ../tests/probe-report.c probe-report.o probe.o status-record.o json.o $(HEADERS) Makefile
+	$(CC) $(CFLAGS) -I. $(filter %.c %.o,$^) $(LDFLAGS) -lwinhttp -lole32 $(LIBS) -o $@
 
 goodbyedpi-benchmark.exe: ../tests/packet-benchmark.c ../tests/driver-tcp-benchmark.c $(HEADERS) divert.o windows-library.o runtime.o \
                          packet.o fakepackets.o protocol.o tls-observer.o ttltrack.o dnsredir.o tracker.o blackwhitelist.o \
@@ -101,7 +105,7 @@ control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h probe-dialog.h ico
 	$(CCWINDRES) -D APP_CONTROL goodbyedpi-rc.rc control-rc.o
 
 $(CONTROL): $(CONTROL_OBJECTS) Makefile
-	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -lcomctl32 -lwinhttp -lole32 $(LIBS) -s -o $@
+	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -lcomctl32 -lcomdlg32 -lwinhttp -lole32 $(LIBS) -s -o $@
 
 .PRECIOUS: $(TARGET) $(OBJECTS)
 
@@ -110,4 +114,4 @@ $(TARGET): $(OBJECTS)
 
 clean:
 	-rm -f *.o utils/*.o
-	-rm -f $(TARGET) $(CONTROL) goodbyedpi-test.exe goodbyedpi-core-test goodbyedpi-benchmark.exe goodbyedpi-load-test.exe
+	-rm -f $(TARGET) $(CONTROL) goodbyedpi-test.exe goodbyedpi-core-test goodbyedpi-benchmark.exe goodbyedpi-load-test.exe goodbyedpi-probe-report-test.exe

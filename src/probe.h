@@ -8,6 +8,7 @@
 enum { PROBE_URL_CAPACITY = 2048, PROBE_TIMEOUT_MS = 10000 };
 enum probe_stage { PROBE_DNS, PROBE_TCP, PROBE_TLS, PROBE_HTTP, PROBE_STAGE_COUNT };
 enum probe_stage_result { PROBE_UNOBSERVED, PROBE_OK, PROBE_FAILED, PROBE_NOT_APPLICABLE, PROBE_UNCONFIRMED };
+enum probe_driver { PROBE_DRIVER_UNKNOWN, PROBE_DRIVER_NOT_READY, PROBE_DRIVER_READY };
 
 struct probe_context {
     const char *service_state;
@@ -15,6 +16,8 @@ struct probe_context {
     DWORD service_pid;
     uint64_t run_id;
     uint64_t configured_generation, applied_generation;
+    enum probe_driver driver;
+    uint32_t activation;
     char profile[64];
 };
 

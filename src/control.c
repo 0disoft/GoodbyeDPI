@@ -60,7 +60,7 @@ struct control_status {
     struct tls_status_record tls;
     struct deployment configured;
     struct status_snapshot managed;
-    const char *activation_result;
+    uint32_t activation;
     bool has_activation_metrics;
     struct activation_metrics activation_metrics;
     char legacy[GOODBYEDPI_STATUS_TEXT_CAPACITY];
@@ -93,7 +93,7 @@ static void read_activation(struct control_status *view) {
     if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_REPORT_VALUE,
         RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &report, &size) == ERROR_SUCCESS &&
         size == sizeof(report) && activation_matches(view, &report.status)) {
-        view->activation_result = activation_result_name(report.status.result);
+        view->activation = report.status.result;
         view->activation_metrics = report.metrics;
         view->has_activation_metrics = true;
         return;
@@ -103,7 +103,7 @@ static void read_activation(struct control_status *view) {
     if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_ACTIVATION_STATUS_VALUE,
         RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, &activation, &size) == ERROR_SUCCESS &&
         size == sizeof(activation) && activation_matches(view, &activation))
-        view->activation_result = activation_result_name(activation.result);
+        view->activation = activation.result;
 }
 
 static void read_managed_status(struct control_status *view) {
@@ -209,9 +209,10 @@ static void format_status(const struct control_status *view, char *text, size_t 
                 ? status_phase_name(view->record.phase) : "unconfirmed",
             status_error_stage_name(view->record.error_stage), (unsigned long)view->record.last_error,
             (unsigned long long)view->record.received, (unsigned long long)view->record.sent);
-        if (view->activation_result && length >= 0 && (size_t)length < capacity)
+        const char *activation = activation_result_name(view->activation);
+        if (activation && length >= 0 && (size_t)length < capacity)
             length += snprintf(text + length, capacity - (size_t)length,
-                               "Policy activation: %s\r\n", view->activation_result);
+                               "Policy activation: %s\r\n", activation);
         if (view->has_tls && length >= 0 && (size_t)length < capacity)
             status_format_tls(text + length, capacity - (size_t)length, &view->tls.counts);
         return;
@@ -293,10 +294,11 @@ static void write_status_json(const struct control_status *view) {
         fputs(",\"policy_id\":", stdout);
         json_write_string(view->configured.policy);
         putchar('}');
-        if (view->activation_result) {
+        const char *activation = activation_result_name(view->activation);
+        if (activation) {
             printf(",\"policy_activation\":{\"generation\":\"%llu\",\"result\":",
                    (unsigned long long)view->configured.generation);
-            json_write_string(view->activation_result);
+            json_write_string(activation);
             if (view->has_activation_metrics)
                 write_activation_metrics(&view->activation_metrics);
             putchar('}');
@@ -320,9 +322,14 @@ static void read_probe_context(struct probe_context *context) {
     *context = (struct probe_context){
         .service_state = queried_state(view.error, view.service.dwCurrentState),
         .service_pid = view.service.dwProcessId,
-        .configured_generation = view.configured.generation
+        .configured_generation = view.configured.generation,
+        .activation = activation_result_name(view.activation) ? view.activation : 0,
+        .driver = view.error == ERROR_SERVICE_DOES_NOT_EXIST ||
+            (!view.error && (view.service.dwCurrentState == SERVICE_STOPPED ||
+             (view.has_record && view.record.phase != STATUS_READY))) ? PROBE_DRIVER_NOT_READY : PROBE_DRIVER_UNKNOWN
     };
     if (current_engine_ready(&view)) {
+        context->driver = PROBE_DRIVER_READY;
         context->run_id = view.record.started_at;
         context->profile_source = "running";
         context->applied_generation = view.managed.deployment.generation;
