@@ -7,6 +7,12 @@ import unittest
 from tools import release
 
 
+REQUIRED_LIVE_CHECKS = (
+    "driver_open_close", "service_start_stop", "managed_upgrade_rollback", "standard_user_status",
+    "ipv4_loopback_http", "ipv6_loopback_http", "live_policy_reload",
+)
+
+
 class ReleaseEvidenceTests(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(TemporaryDirectory())
@@ -22,7 +28,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
             **self.identity,
             "previous": {"version": "v1.8.0", "archive": "goodbyedpi-v1.8.0-windows-x64.zip", "sha256": "b" * 64},
             "windows": {"version": "10.0.20348", "build": "20348", "revision": 1, "architecture": "x64"},
-            "checks": sorted(release.LIVE_RELEASE_CHECKS),
+            "checks": sorted(REQUIRED_LIVE_CHECKS),
         }
         self.archive.with_suffix(".zip.sha256").write_text(f"{digest}  {self.archive.name}\n", encoding="ascii")
         self.archive.with_suffix(".build.json").write_text(json.dumps(self.identity), encoding="ascii")
@@ -42,16 +48,23 @@ class ReleaseEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Live verification does not identify"):
             release.verify_evidence(*self.args)
 
-    def test_rejects_missing_or_mismatched_live_results(self):
+    def test_rejects_mismatched_live_results(self):
         for key, value, error in (
             ("source_commit", "c" * 40, "does not identify"),
             ("architecture", "x86", "does not identify"),
             ("previous", {**self.report["previous"], "version": "v1.7.0"}, "unexpected baseline"),
             ("windows", {**self.report["windows"], "architecture": "x86"}, "Windows environment"),
-            ("checks", sorted(release.LIVE_RELEASE_CHECKS - {"ipv6_loopback_http"}), "Required live checks"),
         ):
             with self.subTest(key=key):
                 changed = {**self.report, key: value}
                 self.evidence.write_text(json.dumps(changed), encoding="ascii")
                 with self.assertRaisesRegex(ValueError, error):
+                    release.verify_evidence(*self.args)
+
+    def test_rejects_each_missing_live_check(self):
+        for check in REQUIRED_LIVE_CHECKS:
+            with self.subTest(check=check):
+                changed = {**self.report, "checks": [name for name in self.report["checks"] if name != check]}
+                self.evidence.write_text(json.dumps(changed), encoding="ascii")
+                with self.assertRaisesRegex(ValueError, "Required live checks"):
                     release.verify_evidence(*self.args)
