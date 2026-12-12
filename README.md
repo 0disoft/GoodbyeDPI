@@ -406,7 +406,7 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
 
 ### Policy performance (v2.6)
 
-Native snapshots with four or more rules check the first rule directly, then use a suffix index to narrow the remaining candidates. Bucket storage is bounded to 1 MiB per snapshot. The original matcher verifies candidates in priority order, including exclusions. Small policies and allocation failures use linear lookup. Convergence covers policy evaluation. A packet evaluated before a switch may finish transmission afterwards.
+Native snapshots with four or more rules check the first rule directly, then use a suffix index to narrow the remaining candidates. Bucket storage is bounded to 256 KiB per snapshot. The original matcher verifies candidates in priority order, including exclusions. Small policies and allocation failures use linear lookup. Convergence covers policy evaluation. A packet evaluated before a switch may finish transmission afterwards.
 
 ```powershell
 python tests/compare-policy-benchmark.py .\candidate\goodbyedpi-benchmark.exe --baseline .\baseline\goodbyedpi-benchmark.exe --repeats 7 --require-targets

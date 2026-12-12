@@ -385,7 +385,7 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
 
 ### 정책 성능 측정 (v2.6)
 
-규칙이 4개 이상인 네이티브 정책은 첫 규칙을 바로 확인하고, 도메인 접미사 색인으로 나머지 후보를 좁힙니다. 색인 버킷에는 정책별로 최대 1MiB를 사용합니다. 기존 검사기가 우선순위와 제외 목록을 다시 확인합니다. 규칙이 적거나 메모리를 할당할 수 없으면 순차 검색을 사용합니다. 적용 완료는 정책 평가 기준입니다. 전환 전에 평가한 패킷은 전환 후에 송신이 끝날 수 있습니다.
+규칙이 4개 이상인 네이티브 정책은 첫 규칙을 바로 확인하고, 도메인 접미사 색인으로 나머지 후보를 좁힙니다. 색인 버킷에는 정책별로 최대 256KiB를 사용합니다. 기존 검사기가 우선순위와 제외 목록을 다시 확인합니다. 규칙이 적거나 메모리를 할당할 수 없으면 순차 검색을 사용합니다. 적용 완료는 정책 평가 기준입니다. 전환 전에 평가한 패킷은 전환 후에 송신이 끝날 수 있습니다.
 
 ```powershell
 python tests/compare-policy-benchmark.py .\candidate\goodbyedpi-benchmark.exe --baseline .\baseline\goodbyedpi-benchmark.exe --repeats 7 --require-targets
