@@ -225,6 +225,30 @@ Offline controller commands (no driver activation):
 .\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
 ```
 
+### Updates and installation repair (v2.8)
+
+Open **Control center → Update / repair** or run `.\manage.ps1 Maintenance` from an elevated PowerShell window. **Check for updates** reads the latest stable release from `0disoft/GoodbyeDPI`. Review the notes before downloading. The manager checks the ZIP checksum, GitHub asset digests when supplied, build identity, architecture, manifest and file hashes. A published verification report must match the ZIP. GitHub Latest, Authenticode publisher and reported service checks are separate signals. Unsigned packages require explicit permission before candidate validation runs code. A signed installation cannot switch to an unsigned package.
+
+Review policy compatibility and the restart requirement before confirming installation. A running service must report readiness or the manager attempts recovery. A stopped service stays stopped. Close and reopen the controller from the updated revision. Use `CheckUpdate -Json` for automated polling. It never downloads a package or starts an installation. There is no background timer by default.
+
+**Diagnose and repair** compares the installed files with the local manifest and checks the v3 service registration. If the dashboard is unavailable, use the trusted original extracted package as administrator.
+
+```powershell
+.\manage.ps1 CheckUpdate -Json
+$plan = .\manage.ps1 PreviewRepair -Json | ConvertFrom-Json
+$plan | ConvertTo-Json -Depth 6
+```
+
+After reviewing the plan, provide the exact original package. Close applications holding affected files and stop the service if necessary.
+
+```powershell
+.\manage.ps1 Repair -PackageDirectory .\original -ExpectedReview $plan.ReviewToken -Json
+```
+
+Repair restores only missing or changed manifest members and can recreate a missing service in the stopped, manual state. Each file replacement is atomic. If interrupted, preview again to finish the remaining files. Policy files, network bindings and history remain intact. A missing manifest, conflicting service command or inconsistent activation history requires manual investigation. Use `Recover` for an interrupted deployment.
+
+Starting with v2.8, `.verification.json` schema 2 records 15 checks, including trial extension, history restoration, network binding, settings transfer and repair. Earlier reports use schema 1. The build metadata schema stays at 1.
+
 ### Networks and portable settings (v2.7)
 
 Open **Control center → Networks** or run `./manage.ps1 WatchNetwork` as administrator. Bind the active native v3 policy to one Windows network profile after five stable seconds. Matching uses its local ID. The window proposes a switch on arrival. Check the automatic option **before binding** to allow live switches on this network. Changes requiring a restart still need approval. Monitoring pauses during trials and ambiguous connections. Close the window to stop monitoring. Bindings persist locally and protect their snapshots from pruning.

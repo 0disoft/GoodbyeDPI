@@ -1,7 +1,8 @@
 #Requires -RunAsAdministrator
 param(
     [Parameter(Mandatory)][string] $CurrentPackage,
-    [switch] $AllowUnsignedCandidate
+    [switch] $AllowUnsignedCandidate,
+    [Collections.Generic.List[string]] $CompletedChecks = [Collections.Generic.List[string]]::new()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -112,6 +113,7 @@ function Test-Comparison {
         if ((Read-Status).configured_deployment.policy_id -cne $initial.configured_deployment.policy_id) {
             throw 'Comparison trial did not preserve rollback.'
         }
+        $CompletedChecks.Add('policy_comparison')
         Write-Output 'Paired multi-target policy comparison, status expectations, redaction and rollback passed.'
     } finally {
         $listener.Stop()
@@ -187,6 +189,7 @@ function Test-History {
         }
         Write-Output 'History picker and reviewed restore passed.'
     }
+    $CompletedChecks.Add('history_restore_prune')
     Write-Output 'History, selected restore, retained snapshots and reviewed cleanup passed.'
 }
 
@@ -236,6 +239,7 @@ function Test-TemporaryPolicy {
             $stillActive.policy.expires_at_unix_ms -ne $extended.ExpiresAtUnixMs) {
             throw 'The original deadline overrode a successful extension.'
         }
+        $CompletedChecks.Add('trial_extension')
         Write-Output 'In-place extension, duplicate rejection and remaining time limit passed.'
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
@@ -267,6 +271,7 @@ function Test-TemporaryPolicy {
         $final.configured_deployment.policy_id -cne $initial.configured_deployment.policy_id) {
         throw 'A stale deadline replaced a newer generation.'
     }
+    $CompletedChecks.Add('temporary_policy')
     Write-Output 'Live expiry, restart, confirmation, stale generation and rollback convergence passed.'
 }
 
@@ -442,6 +447,7 @@ function Test-NetworkPolicy($Initial) {
             & $fake ApplyNetwork -NetworkId $binding.NetworkId -ExpectedReview $manual.Review.ReviewToken
             throw 'Accepted stale network review.'
         } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
+        $CompletedChecks.Add('network_binding')
         $preview = & $manager PreviewImport -BundlePath $bundle -Json | ConvertFrom-Json
         if (!$preview.LiveActivation -or !$preview.ReviewToken) { throw 'Import preview failed.' }
         $result = & $manager ImportBundle -BundlePath $bundle -ExpectedReview $preview.ReviewToken -ExpectedGeneration $preview.ActiveGeneration -Json |
@@ -450,6 +456,7 @@ function Test-NetworkPolicy($Initial) {
         Assert-SameProcess $Initial $imported
         if ($result.Result -ne 'applied' -or $result.AppliedGeneration -cne $imported.engine.policy_generation) { throw 'Import failed.' }
     } finally { $null = & $fake UnbindNetwork -NetworkId $binding.NetworkId }
+    $CompletedChecks.Add('settings_transfer')
     Write-Output 'Network binding, reviewed switch and settings bundle round trip passed.'
 }
 
@@ -679,6 +686,7 @@ try {
     if ($restarted.engine.policy_generation -cne $restarted.configured_deployment.generation) {
         throw 'The service did not load the committed policy after startup.'
     }
+    $CompletedChecks.Add('installation_repair')
     Write-Output 'Global restart path, stopped-service activation and startup replay passed.'
 } finally {
     if (Read-Service) { & $manager Uninstall }

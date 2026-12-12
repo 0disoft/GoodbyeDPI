@@ -223,6 +223,30 @@ goodbyedpi.exe --config profiles.ini --profile default
 .\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
 ```
 
+### 업데이트와 설치 복구 (v2.8)
+
+**Control center → Update / repair**를 열거나 관리자 PowerShell에서 `.\manage.ps1 Maintenance`를 실행하세요. **Check for updates**는 `0disoft/GoodbyeDPI`의 최신 정식 릴리스를 조회합니다. 변경 내용을 확인하고 다운로드를 승인하면 ZIP 체크섬, GitHub가 제공한 자산 해시, 빌드 정보, 아키텍처, 매니페스트와 파일 해시를 검사합니다. 공개된 검증 보고서가 있다면 해당 ZIP과 일치해야 합니다.
+
+GitHub Latest, Authenticode 서명, 실서비스 검사 기록은 별도로 표시합니다. 미서명 패키지는 후보 코드 실행을 수반하는 검증 전에 별도 동의가 필요합니다. 서명된 설치본에서 미서명 패키지로 바꿀 수 없습니다. 정책 호환성과 재시작 여부를 검토한 후 설치를 승인하세요. 실행 중인 서비스가 준비 상태에 도달하지 못하면 복구를 시도하며, 중지 상태였던 서비스는 중지 상태를 유지합니다. 업데이트 후 새 버전의 컨트롤러를 다시 여세요.
+
+자동 조회에는 `CheckUpdate -Json`을 사용하세요. 이 명령은 패키지를 내려받거나 설치하지 않으며, 기본적으로 백그라운드 예약 작업을 등록하지 않습니다. **Diagnose and repair**는 매니페스트의 파일 해시와 v3 서비스 등록 상태를 확인합니다. 관리 창을 열 수 없다면 신뢰할 수 있는 원본 패키지에서 아래 명령을 실행하세요.
+
+```powershell
+.\manage.ps1 CheckUpdate -Json
+$plan = .\manage.ps1 PreviewRepair -Json | ConvertFrom-Json
+$plan | ConvertTo-Json -Depth 6
+```
+
+복구 계획을 확인하고 설치 당시와 같은 패키지를 지정하세요. 파일이 사용 중이면 해당 앱을 닫고 필요에 따라 서비스를 중지하세요.
+
+```powershell
+.\manage.ps1 Repair -PackageDirectory .\original -ExpectedReview $plan.ReviewToken -Json
+```
+
+누락되거나 변경된 파일만 하나씩 원자적으로 복원합니다. 중단되면 남은 항목을 다시 미리 보고 복구하세요. 사라진 서비스는 수동 시작·중지 상태로 다시 등록합니다. 정책과 네트워크 연결 정보, 배포 이력은 유지됩니다. 매니페스트 누락, 다른 서비스 명령, 활성화 기록 불일치는 수동 확인이 필요합니다. 배포 도중 중단된 경우에는 `Recover`를 사용하세요.
+
+v2.8부터 `.verification.json` 스키마 2에 임시 정책 연장, 이력 복원, 네트워크 연결, 설정 이식, 설치 복구 등을 포함한 15개 검사 결과가 기록됩니다. 이전 보고서와 빌드 메타데이터는 스키마 1을 사용합니다.
+
 ### 네트워크별 정책과 설정 이동 (v2.7)
 
 **Control center → Networks**를 열거나 관리자 권한으로 `./manage.ps1 WatchNetwork`를 실행하세요. Windows 네트워크 프로필 하나가 5초 이상 유지되면 현재 네이티브 v3 정책을 연결할 수 있습니다. 프로필의 로컬 ID로 구분하며, 다시 접속하면 전환을 제안합니다. **연결을 저장하기 전에** 자동 적용을 선택하면 해당 환경에서 재시작 없이 적용할 수 있는 정책만 자동 전환합니다. 재시작이 필요하면 승인을 받습니다. 임시 정책 사용 중이거나 여러 네트워크가 연결되면 전환을 보류합니다. 창을 닫으면 감시가 끝나고 연결 정보와 해당 정책은 이력 정리 후에도 남습니다.

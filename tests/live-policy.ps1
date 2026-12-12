@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string] $PreviousPackage,
     [Parameter(Mandatory)][string] $CurrentPackage,
-    [switch] $AllowUnsignedCandidate
+    [switch] $AllowUnsignedCandidate,
+    [Collections.Generic.List[string]] $CompletedChecks = [Collections.Generic.List[string]]::new()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -251,6 +252,7 @@ try {
         $update.AppliedGeneration -cne $migrated.engine.policy_generation)) {
         throw 'Update did not return a receipt for the running generation.'
     }
+    if ($newVersion -ge [version]'2.8') { $CompletedChecks.Add('reviewed_update') }
     $first = Read-Report
     $v3Image = (Read-Service).PathName
     if ($migrated.schema_version -ne 3 -or $migrated.engine.phase -cne 'ready' -or !$migrated.engine.process_identity_verified -or

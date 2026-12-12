@@ -119,6 +119,7 @@ jobs:
             if ($packages.Count -ne 1) { throw "Expected one $arch package." }
             $build = & ./tests/verify-package.ps1 -Package $packages[0].FullName -Architecture $arch -SourceCommit $env:GITHUB_SHA
             Write-Host "Verified $($build.archive)"
+            ./tests/managed-updates.ps1 -Archive $packages[0].FullName
             $rejected = $false
             try {
               & ./tests/verify-package.ps1 -Package $packages[0].FullName -Architecture $arch -SourceCommit $env:GITHUB_SHA -SignerThumbprint ('1' * 40) | Out-Null

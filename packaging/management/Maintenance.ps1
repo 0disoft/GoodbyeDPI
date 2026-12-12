@@ -70,12 +70,38 @@ function Invoke-OfficialUpdate([string] $Manager, [switch] $CheckOnly) {
 
 function Show-Maintenance([string] $Manager) {
     Add-Type -AssemblyName System.Windows.Forms
+    $form = New-Object Windows.Forms.Form
     try {
-        $choice = [Windows.Forms.MessageBox]::Show("Yes - Check GitHub for updates.$([Environment]::NewLine)No - Diagnose and repair the local installation.",
-            'GoodbyeDPI maintenance','YesNoCancel')
-        if ($choice -eq 'Yes') { Invoke-OfficialUpdate $Manager }
-        if ($choice -eq 'No') { Show-RepairDialog $Manager }
-    } catch {
-        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Maintenance failed','OK','Error')
-    }
+        $form.Text = 'GoodbyeDPI maintenance'
+        $form.ClientSize = [Drawing.Size]::new(425,145)
+        $form.FormBorderStyle = 'FixedDialog'
+        $form.StartPosition = 'CenterScreen'
+        $form.MaximizeBox = $false
+        $status = New-Object Windows.Forms.Label
+        $status.SetBounds(16,15,394,52)
+        $status.Text = 'Check the latest stable GitHub release or inspect local files and service registration. Downloads and changes require approval.'
+        $update = New-Object Windows.Forms.Button
+        $update.SetBounds(15,80,190,40)
+        $update.Text = 'Check for updates...'
+        $repair = New-Object Windows.Forms.Button
+        $repair.SetBounds(220,80,190,40)
+        $repair.Text = 'Diagnose and repair...'
+        $form.Controls.AddRange(@($status,$update,$repair))
+        $perform = {
+            param($sender,$eventArgs)
+            $update.Enabled = $repair.Enabled = $false
+            $form.ControlBox = $false
+            $status.Text = 'Checking installation. Please wait for the next prompt...'
+            $form.Refresh()
+            try {
+                if ($sender -eq $update) { Invoke-OfficialUpdate $Manager }
+                else { Show-RepairDialog $Manager }
+            } catch {
+                [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Maintenance failed','OK','Error')
+            } finally { $form.Close() }
+        }
+        $update.add_Click($perform)
+        $repair.add_Click($perform)
+        [void]$form.ShowDialog()
+    } finally { $form.Dispose() }
 }

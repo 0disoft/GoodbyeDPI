@@ -35,20 +35,21 @@ $after = Join-Path $workspace.FullName 'current'
 [IO.Compression.ZipFile]::ExtractToDirectory($previous.FullName, $before)
 [IO.Compression.ZipFile]::ExtractToDirectory($current.FullName, $after)
 
+$completed = [Collections.Generic.List[string]]::new()
 $schema = 1
 $checks = @('driver_open_close', 'service_start_stop')
 & "$PSScriptRoot\live-service.ps1" -Executable (Join-Path $after 'goodbyedpi.exe')
 $allowUnsigned = !$SignerThumbprint -and [version]$build.version.Substring(1) -ge [version]'0.15'
 if ([version]$build.version.Substring(1) -ge [version]'1.0') {
-    & "$PSScriptRoot\live-policy.ps1" -PreviousPackage $before -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned
+    & "$PSScriptRoot\live-policy.ps1" -PreviousPackage $before -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned -CompletedChecks $completed
     $checks += @('managed_upgrade_rollback', 'standard_user_status', 'ipv4_loopback_http', 'ipv6_loopback_http')
     if ([version]$build.version.Substring(1) -ge [version]'1.1') {
-        & "$PSScriptRoot\live-reload.ps1" -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned
+        & "$PSScriptRoot\live-reload.ps1" -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned -CompletedChecks $completed
         $checks += 'live_policy_reload'
         if ([version]$build.version.Substring(1) -ge [version]'2.8') {
             $schema = 2
-            $checks += @('temporary_policy','trial_extension','history_restore_prune','policy_comparison',
-                         'network_binding','settings_transfer','reviewed_update','installation_repair')
+            if ($completed.Count -ne 8) { throw "Incomplete extended verification: $completed" }
+            $checks += $completed.ToArray()
         }
     }
 } else {
