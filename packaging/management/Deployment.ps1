@@ -143,6 +143,11 @@ function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0, [switch] $
     Throw-ManagementError 'activation_timeout' 'The service did not acknowledge the expected policy generation.'
 }
 
+function Set-TemporaryPolicy([string] $Activation, [DateTime] $Deadline, [string] $Restore) {
+    $record = '{0}|{1:x16}|{2}' -f $Activation,$Deadline.ToFileTimeUtc(),$Restore
+    Set-ActivationValue 'TemporaryPolicyV3' $record
+}
+
 function Get-TemporaryPolicy($Active) {
     if ($Active.Format -ne 3) { return }
     $record = Get-ActivationValue 'TemporaryPolicyV3'
@@ -188,8 +193,7 @@ function Switch-Deployment($Service, $Candidate, [switch] $Live) {
         Copy-DeploymentHistory $previous $change.Restore
         $deadline = [DateTime]::UtcNow.AddSeconds($TemporarySeconds)
         $change | Add-Member -NotePropertyName ExpiresUtc -NotePropertyValue $deadline.ToString('o')
-        $trial = '{0}|{1:x16}|{2}' -f $value,$deadline.ToFileTimeUtc(),(Convert-Activation $change.Restore)
-        Set-ActivationValue 'TemporaryPolicyV3' $trial
+        Set-TemporaryPolicy $value $deadline (Convert-Activation $change.Restore)
     }
     Write-ChangeJournal $change 'prepared'
     try {

@@ -3,22 +3,40 @@
 #include "deployment.h"
 #include "status.h"
 
+// ActiveDeploymentV3: 3|generation|build|policy
+// TemporaryPolicyV3: activation|deadline|restore
+enum {
+    HEX64_LENGTH = 2 * sizeof(uint64_t),
+    BUILD_LENGTH = sizeof(((struct deployment *)0)->build) - 1,
+    POLICY_LENGTH = sizeof(((struct deployment *)0)->policy) - 1,
+    GENERATION_OFFSET = sizeof("3|") - 1,
+    BUILD_OFFSET = GENERATION_OFFSET + HEX64_LENGTH + 1,
+    POLICY_OFFSET = BUILD_OFFSET + BUILD_LENGTH + 1,
+    ACTIVATION_SIZE = POLICY_OFFSET + POLICY_LENGTH + 1,
+    DEADLINE_OFFSET = ACTIVATION_SIZE,
+    RESTORE_OFFSET = DEADLINE_OFFSET + HEX64_LENGTH + 1,
+    TRIAL_SIZE = RESTORE_OFFSET + ACTIVATION_SIZE
+};
+
+_Static_assert(ACTIVATION_SIZE == 85 && TRIAL_SIZE == 187, "V3 registry record sizes include the terminator");
+
 static bool hex_field(const char *value, size_t length) {
     return strspn(value, "0123456789abcdef") == length;
 }
 
 static bool parse_deployment(const char *data, struct deployment *state) {
     *state = (struct deployment){0};
-    if (data[0] != '3' || data[1] != '|' || data[18] != '|' ||
-        data[51] != '|' || data[84] || !hex_field(data + 2, 16) ||
-        !hex_field(data + 19, 32) || !hex_field(data + 52, 32))
+    if (data[0] != '3' || data[GENERATION_OFFSET - 1] != '|' || data[BUILD_OFFSET - 1] != '|' ||
+        data[POLICY_OFFSET - 1] != '|' || data[ACTIVATION_SIZE - 1] ||
+        !hex_field(data + GENERATION_OFFSET, HEX64_LENGTH) ||
+        !hex_field(data + BUILD_OFFSET, BUILD_LENGTH) || !hex_field(data + POLICY_OFFSET, POLICY_LENGTH))
         return false;
     unsigned long long generation;
-    if (sscanf(data + 2, "%16llx", &generation) != 1 || !generation)
+    if (sscanf(data + GENERATION_OFFSET, "%16llx", &generation) != 1 || !generation)
         return false;
     state->generation = generation;
-    memcpy(state->build, data + 19, 32);
-    memcpy(state->policy, data + 52, 32);
+    memcpy(state->build, data + BUILD_OFFSET, BUILD_LENGTH);
+    memcpy(state->policy, data + POLICY_OFFSET, POLICY_LENGTH);
     return true;
 }
 
@@ -27,7 +45,7 @@ static bool parse_deployment(const char *data, struct deployment *state) {
 
 bool deployment_read(struct deployment *state) {
     *state = (struct deployment){0};
-    char data[85];
+    char data[ACTIVATION_SIZE];
     DWORD size = sizeof(data);
     return RegGetValueA(HKEY_LOCAL_MACHINE, DEPLOYMENT_KEY, GOODBYEDPI_DEPLOYMENT_VALUE,
         RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, data, &size) == ERROR_SUCCESS &&
@@ -35,27 +53,27 @@ bool deployment_read(struct deployment *state) {
 }
 
 // Two complete deployment records separated by a UTC FILETIME in hexadecimal.
-static uint64_t read_trial(const struct deployment *state, char restore[85]) {
-    char data[187];
+static uint64_t read_trial(const struct deployment *state, char restore[ACTIVATION_SIZE]) {
+    char data[TRIAL_SIZE];
     DWORD size = sizeof(data);
     if (RegGetValueA(HKEY_LOCAL_MACHINE, DEPLOYMENT_KEY, TRIAL_VALUE,
         RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, data, &size) != ERROR_SUCCESS ||
-        size != sizeof(data) || data[84] != '|' || data[101] != '|' || data[186])
+        size != sizeof(data) || data[DEADLINE_OFFSET - 1] != '|' || data[RESTORE_OFFSET - 1] != '|' || data[TRIAL_SIZE - 1])
         return 0;
-    data[84] = data[101] = '\0';
+    data[DEADLINE_OFFSET - 1] = data[RESTORE_OFFSET - 1] = '\0';
     struct deployment candidate, previous;
     unsigned long long deadline;
     if (!parse_deployment(data, &candidate) || !deployment_matches(state, &candidate) ||
-        !hex_field(data + 85, 16) || sscanf(data + 85, "%16llx", &deadline) != 1 ||
-        !parse_deployment(data + 102, &previous) || previous.generation <= state->generation ||
+        !hex_field(data + DEADLINE_OFFSET, HEX64_LENGTH) || sscanf(data + DEADLINE_OFFSET, "%16llx", &deadline) != 1 ||
+        !parse_deployment(data + RESTORE_OFFSET, &previous) || previous.generation <= state->generation ||
         strcmp(previous.build, state->build))
         return 0;
-    memcpy(restore, data + 102, 85);
+    memcpy(restore, data + RESTORE_OFFSET, ACTIVATION_SIZE);
     return deadline;
 }
 
 uint64_t deployment_trial_deadline(const struct deployment *state) {
-    char restore[85];
+    char restore[ACTIVATION_SIZE];
     return read_trial(state, restore);
 }
 
@@ -104,7 +122,7 @@ HKEY deployment_watch(HANDLE changed) {
 bool deployment_read_service(struct deployment *state, DWORD *next_check_ms) {
     if (!deployment_read(state))
         return false;
-    char restore[85];
+    char restore[ACTIVATION_SIZE];
     uint64_t deadline = read_trial(state, restore);
     if (!deadline)
         return true;

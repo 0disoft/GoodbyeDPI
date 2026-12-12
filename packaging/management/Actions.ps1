@@ -40,8 +40,7 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
                 if ($deadline -gt [DateTime]::UtcNow.AddDays(1)) {
                     Throw-ManagementError 'trial_limit' 'A trial cannot have more than 24 hours remaining.'
                 }
-                $record = '{0}|{1:x16}|{2}' -f (Convert-Activation $active),$deadline.ToFileTimeUtc(),$trial.Restore
-                Set-ActivationValue 'TemporaryPolicyV3' $record
+                Set-TemporaryPolicy (Convert-Activation $active) $deadline $trial.Restore
                 if ($operation) {
                     $operation.RequestedGeneration = $ExpectedGeneration
                     $operation.Result = 'extended'
