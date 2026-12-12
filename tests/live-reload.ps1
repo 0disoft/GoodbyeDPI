@@ -494,7 +494,8 @@ function Test-NetworkPolicy($Initial) {
         if ($version -ge [version]'2.13') {
             $set = Join-Path $fixture.FullName 'backup.json'
             $old = $Initial.engine.policy_generation
-            $now = (Read-Status).engine.policy_generation
+            $prior = Read-Status
+            $now = $prior.engine.policy_generation
             $saved = & $manager ExportBundle -BackupGeneration $old,$now -BundlePath $set -Json | ConvertFrom-Json
             $raw = Get-Content -LiteralPath $set -Raw
             $doc = $raw | ConvertFrom-Json
@@ -509,9 +510,47 @@ function Test-NetworkPolicy($Initial) {
                 throw 'Accepted a different generation with the same review.'
             } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
             if ((Read-Status).engine.policy_generation -cne $now) { throw 'Failed import changed active policy.' }
+            # Keep the same source generation and a valid file checksum, but change
+            # one domain without changing the count shown by the preview.
+            $changedSet = Join-Path $fixture.FullName 'changed-backup.json'
+            $selected = $doc.Policies | Where-Object Generation -CEQ $old
+            $entry = $selected.Files | Where-Object Name -CEQ 'rule-01-include.txt'
+            $bytes = [Text.Encoding]::ASCII.GetBytes("different.test`r`n")
+            $entry.Content = [Convert]::ToBase64String($bytes)
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try { $entry.SHA256 = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+            finally { $hash.Dispose() }
+            $doc | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $changedSet -Encoding UTF8
+            $changedPlan = & $manager PreviewImport -BundlePath $changedSet -Generation $old -Json | ConvertFrom-Json
+            if (!$changedPlan.ReviewToken -or $changedPlan.ReviewToken -ceq $plan.ReviewToken) {
+                throw 'Domain changes must invalidate the selected backup review.'
+            }
+            try {
+                & $manager ImportBundle -BundlePath $changedSet -Generation $old -ExpectedGeneration $now -ExpectedReview $plan.ReviewToken
+                throw 'Accepted changed content with the original review.'
+            } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
+            $unchanged = Read-Status
+            Assert-SameProcess $prior $unchanged
+            if ($unchanged.engine.policy_generation -cne $now -or
+                $unchanged.configured_deployment.generation -cne $now -or
+                $unchanged.configured_deployment.policy_id -cne $prior.configured_deployment.policy_id) {
+                throw 'A rejected backup changed the deployment.'
+            }
             $restoration = & $manager ImportBundle -BundlePath $set -Generation $old -ExpectedGeneration $now -ExpectedReview $plan.ReviewToken -Json | ConvertFrom-Json
             if ($restoration.Result -ne 'applied' -or (Read-Status).engine.policy_generation -cne $restoration.AppliedGeneration) {
                 throw 'Selected backup did not apply.'
+            }
+            $applied = Read-Status
+            Assert-SameProcess $prior $applied
+            if ($applied.configured_deployment.generation -cne $restoration.AppliedGeneration -or
+                [uint64]$restoration.AppliedGeneration -le [uint64]$now) { throw 'Restore did not create a new generation.' }
+            $roundTrip = Join-Path $fixture.FullName 'restored.json'
+            $null = & $manager ExportBundle -BundlePath $roundTrip -Json
+            $originalFiles = (Get-Content -LiteralPath $bundle -Raw | ConvertFrom-Json).Files
+            $restoredFiles = (Get-Content -LiteralPath $roundTrip -Raw | ConvertFrom-Json).Files
+            if ($restoredFiles.Count -ne $originalFiles.Count -or
+                (Compare-Object $originalFiles $restoredFiles -Property Name,Content,SHA256 -CaseSensitive)) {
+                throw 'Restored policy and domain list differ from the original independent export.'
             }
             $null = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json
             $CompletedChecks.Add('backup_restore')
