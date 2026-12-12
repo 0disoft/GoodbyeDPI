@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 foreach ($part in 'Policy','History','Recovery') {
     . "$PSScriptRoot\..\packaging\management\$part.ps1"
 }
+function Get-NetworkBindings { if ($script:binding) { $script:binding } }
 function Get-DriverBuilds { $script:driverBuild }
 function Get-HistoryRecords($Active) { $script:records }
 $previous = $null
@@ -29,6 +30,10 @@ if ($protected.Builds.Count -or '3' -in $protected.Generations -or $protected.Re
     throw 'Cleanup would remove the revision still hosting the WinDivert service.'
 }
 $script:driverBuild = $null
+$script:binding = @{ PolicyId = (4).ToString('x32') }
+$bound = Get-PrunePlan $active
+if ('4' -in $bound.Generations -or $binding.PolicyId -in $bound.Policies) { throw 'Bound policy was pruned.' }
+$script:binding = $null
 $ExpectedReview = $plan.ReviewToken
 $KeepLast = 5
 try { Invoke-HistoryPrune (Get-PrunePlan $active); throw 'Accepted a stale review.' }

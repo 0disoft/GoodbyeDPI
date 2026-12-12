@@ -274,6 +274,7 @@ DWORD managed_policy_read(struct managed_policy *policy) {
         return result;
     if (!protected_manager(root, revisions, directory, policy->manager))
         return ERROR_ACCESS_DENIED;
+    policy->supports_network = has_manager_version(directory, 2, 7);
     policy->supports_history = has_manager_version(directory, 2, 5);
     policy->supports_trial = has_manager_version(directory, 2, 1);
     policy->expiry_ms = policy->supports_trial ? deployment_expiry_ms(&policy->deployment) : 0;
@@ -297,6 +298,16 @@ static DWORD choose_settings_folder(HWND window, wchar_t path[MAX_PATH]) {
 
 DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, const wchar_t *draft, HANDLE *process) {
     wchar_t settings[MAX_PATH] = L"", arguments[2 * MAX_PATH + 256];
+    if (action == POLICY_NETWORK) {
+        struct managed_policy current;
+        DWORD error = managed_policy_read(&current);
+        if (error || !current.supports_network || wcscmp(current.manager, policy->manager))
+            return error ? error : ERROR_RETRY;
+        if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
+                L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" -Action WatchNetwork", current.manager)))
+            return ERROR_BUFFER_OVERFLOW;
+        return launch_manager(window, arguments, SW_HIDE, process);
+    }
     bool select_folder = action == POLICY_APPLY || action == POLICY_TRY;
     if (select_folder && draft) {
         if (FAILED(StringCchCopyW(settings, MAX_PATH, draft)))

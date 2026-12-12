@@ -34,6 +34,7 @@
 #define R_INCLUDE 331
 #define R_EXCLUDE 332
 #define R_ERROR 333
+#define D_NETWORK 334
 #ifndef RC_INVOKED
 void dashboard_show(HWND parent, probe_read_context read_context);
 void control_from_tray(HWND window, bool start, bool allow_elevation);

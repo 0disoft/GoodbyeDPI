@@ -15,7 +15,7 @@ struct workspace {
     struct policy_set draft;
     struct managed_policy installed;
     probe_read_context read_context;
-    HANDLE operation;
+    HANDLE operation, network;
     char folder[MAX_PATH];
     bool dirty, managed;
 };
@@ -350,7 +350,16 @@ static void refresh(HWND window, struct workspace *ws) {
             (unsigned long long)(left % 60));
     }
     SetDlgItemTextA(window, D_STATE, heading);
+    if (ws->network && WaitForSingleObject(ws->network, 0) == WAIT_OBJECT_0) {
+        DWORD code = 0;
+        GetExitCodeProcess(ws->network, &code);
+        CloseHandle(ws->network);
+        ws->network = NULL;
+        if (code)
+            MessageBoxA(window, "Network monitoring stopped. Check the service installation.", "Networks", MB_ICONWARNING);
+    }
     bool available = !ws->operation && ws->managed;
+    enable(window, D_NETWORK, available && !ws->network && ws->installed.supports_network);
     bool saved = available && !trial && !ws->dirty && ws->folder[0];
     enable(window, D_START, !ws->operation && view.service.dwCurrentState == SERVICE_STOPPED);
     enable(window, D_STOP, !ws->operation && view.service.dwCurrentState == SERVICE_RUNNING);
@@ -413,6 +422,14 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
         case D_SETUP: setup_show(window); break;
         case D_START: case D_STOP: control_from_tray(window, id == D_START, true); break;
         case D_CHECK: probe_show(window, ws->read_context); break;
+        case D_NETWORK: {
+            if (!ws->network && ws->managed && ws->installed.supports_network) {
+                DWORD result = managed_policy_launch(window, &ws->installed, POLICY_NETWORK, NULL, &ws->network);
+                if (result && result != ERROR_CANCELLED)
+                    MessageBoxA(window, "Could not open network settings.", "Networks", MB_ICONERROR);
+            }
+            break;
+        }
         case D_HISTORY: case D_APPLY: case D_TRY: case D_ROLLBACK: case D_KEEP: case D_EXTEND: {
             if (!IsWindowEnabled(GetDlgItem(window, id)) || ws->operation)
                 return TRUE;
@@ -442,6 +459,8 @@ void dashboard_show(HWND parent, probe_read_context read_context) {
         MessageBoxA(parent, "Cannot open the control center.", "GoodbyeDPI", MB_ICONERROR);
     if (ws->operation)
         CloseHandle(ws->operation);
+    if (ws->network)
+        CloseHandle(ws->network);
     policy_release(&ws->draft);
     free(ws);
 }

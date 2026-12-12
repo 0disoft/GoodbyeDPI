@@ -2,8 +2,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ComparePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'History', 'PreviewRestore', 'Restore', 'PreviewPrune', 'Prune', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ComparePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'History', 'PreviewRestore', 'Restore', 'PreviewPrune', 'Prune', 'Uninstall',
+        'Networks','BindNetwork','UnbindNetwork','WatchNetwork','CheckNetwork','ApplyNetwork','ExportBundle','PreviewImport','ImportBundle','BuildPolicy')]
     [string] $Action,
+    [ValidatePattern('^[a-f0-9]{32}$')]
+    [string] $NetworkId,
+    [switch] $Automatic,
+    [string] $BundlePath,
+    [string] $RecipePath,
     [string] $PackageDirectory,
     [string] $SettingsDirectory,
     [ValidateCount(1,12)]
@@ -53,6 +59,8 @@ $sealName = 'package-integrity.psd1'
 . "$PSScriptRoot\management\Recovery.ps1"
 . "$PSScriptRoot\management\Policy.ps1"
 . "$PSScriptRoot\management\Deployment.ps1"
+. "$PSScriptRoot\management\Networks.ps1"
+. "$PSScriptRoot\management\Bundles.ps1"
 . "$PSScriptRoot\management\History.ps1"
 . "$PSScriptRoot\management\Actions.ps1"
 . "$PSScriptRoot\management\Comparison.ps1"
@@ -62,12 +70,25 @@ $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
 $policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback','Restore','ConfirmPolicy','ExtendPolicy'
-$operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','ConfirmPolicy','ExtendPolicy','Install','Update','Rollback','Restore','Recover') {
+$operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','ConfirmPolicy','ExtendPolicy','Install','Update','Rollback','Restore','Recover','ImportBundle') {
     [pscustomobject]@{ Result = $null; RequestedGeneration = $null; LiveActivation = $null; Recovery = 'none' }
 }
 try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+    $networkAction = $Action -in 'Networks','BindNetwork','UnbindNetwork','CheckNetwork','ApplyNetwork','WatchNetwork'
+    $bundleAction = $Action -in 'ExportBundle','PreviewImport','ImportBundle'
+    $buildAction = $Action -eq 'BuildPolicy'
+    if (($bundleAction -ne [bool]$BundlePath) -or ($buildAction -ne [bool]$RecipePath) -or
+        ($buildAction -and (!$Profile -or !$SettingsDirectory -or $ExpectedRevision)) -or
+        (($networkAction -or $bundleAction) -and ($Profile -or $SettingsDirectory -or $ExpectedRevision)) -or
+        ($Automatic -and $Action -ne 'BindNetwork') -or
+        ($NetworkId -and $Action -notin 'BindNetwork','UnbindNetwork','CheckNetwork','ApplyNetwork') -or
+        ($Action -in 'UnbindNetwork','ApplyNetwork' -and !$NetworkId) -or
+        ($Action -in 'ApplyNetwork','ImportBundle' -and !$ExpectedReview) -or
+        ($Action -eq 'ImportBundle' -and !$ExpectedGeneration) -or ($Action -eq 'WatchNetwork' -and $Json)) {
+        Throw-ManagementError 'invalid_options' 'Invalid network, bundle or recipe arguments.'
+    }
     $historyAction = $Action -in 'History','PreviewRestore','Restore','PreviewPrune','Prune'
     $compare = $Action -eq 'ComparePolicy'
     if (($PSBoundParameters.ContainsKey('ExpectedStatus') -and (!$compare -or $ExpectedStatus.Count -notin 1,$Targets.Count)) -or
@@ -81,16 +102,20 @@ try {
         ($ExpectedExpiryMs -and $Action -ne 'ExtendPolicy') -or
         ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy','ExtendPolicy','ComparePolicy' -or $Restart)) -or
         ($WaitForConvergence -and $Action -notin 'ActivatePolicy','Rollback') -or
-        ($ExpectedReview -and !$compare -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback','Restore','Prune') -or
+        ($ExpectedReview -and !$compare -and $Action -notin 'ApplyNetwork','ImportBundle','Update','SwitchProfile','ActivatePolicy','Rollback','Restore','Prune') -or
         ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','Restore','ConfirmPolicy','ExtendPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
-        ($Json -and !$compare -and !$operation -and !$historyAction -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
-        ($ExpectedGeneration -and ($ExpectedRevision -or !$compare -and !$historyAction -and $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy','ExtendPolicy')) -or
+        ($Json -and !$networkAction -and !$bundleAction -and !$buildAction -and !$compare -and !$operation -and !$historyAction -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
+        ($ExpectedGeneration -and ($ExpectedRevision -or !$compare -and !$historyAction -and $Action -notin 'BindNetwork','CheckNetwork','ApplyNetwork','PreviewImport','ImportBundle','PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy','ExtendPolicy')) -or
         ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','PreviewRestore','Restore')) {
         Throw-ManagementError 'invalid_options' 'Invalid review options for this action.'
     }
     if (($AllowUnsigned -and $ExpectedPublisher) -or
         (($AllowUnsigned -or $ExpectedPublisher) -and $Action -notin 'Install','Update','PreviewUpdate')) {
         Throw-ManagementError 'invalid_options' 'Invalid publisher options for this action.'
+    }
+    if ($buildAction) {
+        Write-ManagementResult (Build-RecipePolicy $RecipePath $Profile $SettingsDirectory $PSScriptRoot)
+        return
     }
     $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
@@ -118,8 +143,13 @@ try {
     Assert-ProtectedRoot $root
     if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
     Assert-Directory $revisions
+    if ($networkAction) {
+        if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
+        else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
+        return
+    }
     $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    $preview = $compare -or $Action -in 'History','PreviewRestore','PreviewPrune','PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback'
+    $preview = $bundleAction -or $compare -or $Action -in 'History','PreviewRestore','PreviewPrune','PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback'
     if (($preview -or $policyDialog -or $historyAction) -and (Test-Path -LiteralPath $journal)) {
         throw 'A service change is pending recovery. Run Recover before reviewing another change.'
     }
@@ -155,11 +185,16 @@ try {
         if ([Windows.Forms.MessageBox]::Show($question,
             'GoodbyeDPI', 'OKCancel', 'Question', 'Button2') -ne 'OK') { return }
         Assert-ProtectedRoot $root
-        $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        if ($networkAction) {
+        if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
+        else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
+        return
+    }
+    $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         if (Test-Path -LiteralPath $journal) { throw 'A service change is pending recovery.' }
     }
     $service = Get-ManagedService
-    $deploymentAction = $compare -or $historyAction -or ($service -and $service.PathName -clike '* --managed-service-v[23]') -or
+    $deploymentAction = $bundleAction -or $compare -or $historyAction -or ($service -and $service.PathName -clike '* --managed-service-v[23]') -or
         $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback','ConfirmPolicy','ExtendPolicy' -or $policyDialog -or
         ($Action -eq 'Rollback' -and ($ExpectedGeneration -or $ExpectedReview))
     if (!$deploymentAction -and $Action -in 'Install','PreviewUpdate','Update') {
@@ -172,6 +207,13 @@ try {
         foreach ($directory in $policies,$history) {
             if (!(Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
             Assert-Directory $directory
+        }
+        if ($bundleAction) {
+            if ($Action -eq 'ImportBundle') {
+                Invoke-BundleAction $service
+                if ($operation) { Write-OperationResult $operation.Result 'ok' }
+            } else { Write-ManagementResult (Invoke-BundleAction $service) }
+            return
         }
         if ($compare) {
             $comparison = Invoke-PolicyComparison $service
@@ -188,7 +230,12 @@ try {
                 if (!$Generation) { return }
                 Assert-Directory $root
                 Assert-ProtectedRoot $root
-                $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'Open', 'ReadWrite', 'None')
+                if ($networkAction) {
+        if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
+        else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
+        return
+    }
+    $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'Open', 'ReadWrite', 'None')
                 if (Test-Path -LiteralPath $journal) { throw 'A service change is pending recovery.' }
                 $service = Get-ManagedService
             }
@@ -201,7 +248,12 @@ try {
             if (!(Confirm-PolicyChange $review)) { return }
             Assert-Directory $root
             Assert-ProtectedRoot $root
-            $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+            if ($networkAction) {
+        if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
+        else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
+        return
+    }
+    $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
             if (Test-Path -LiteralPath $journal) {
                 Throw-ManagementError 'stale_review' 'A service change is pending recovery. Recover it and review the change again.'
             }

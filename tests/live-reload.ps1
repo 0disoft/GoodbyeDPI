@@ -400,6 +400,46 @@ if ($Live) {
     Write-Output "The engine reported $Kind and the manager recovered in place."
 }
 
+function Test-NetworkPolicy($Initial) {
+    $fake = Join-Path $fixture.FullName 'network.ps1'
+    $source = Get-Content -LiteralPath $manager -Raw
+    $stub = 'function Get-ConnectedNetworks { return [pscustomobject]@{ Id = "a" * 32; Name = "Lab" }'
+    $source.Replace('function Get-ConnectedNetworks {', $stub + [Environment]::NewLine) |
+        Set-Content -LiteralPath $fake -Encoding UTF8
+    $bundle = Join-Path $fixture.FullName 'settings.json'
+    $export = & $manager ExportBundle -BundlePath $bundle -Json | ConvertFrom-Json
+    if ($export.Files -ne 2) { throw 'Expected only the native policy and its list.' }
+    $binding = & $fake BindNetwork -Json | ConvertFrom-Json
+    if ($binding.Automatic -or $binding.PolicyId -cne $Initial.configured_deployment.policy_id) { throw 'Unexpected binding.' }
+    try {
+        $null = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json
+        $manual = & $fake CheckNetwork -Json | ConvertFrom-Json
+        if ($manual.Automatic -or $manual.Result -cne 'suggested') { throw 'Expected manual proposal.' }
+        $receipt = & $fake ApplyNetwork -NetworkId $binding.NetworkId -ExpectedReview $manual.Review.ReviewToken -Json | ConvertFrom-Json
+        $restored = Read-Status
+        Assert-SameProcess $Initial $restored
+        if ($restored.configured_deployment.policy_id -cne $binding.PolicyId -or $receipt.Generation -cne $restored.engine.policy_generation) {
+            throw 'Network switch did not restore the bound snapshot.'
+        }
+        $null = & $fake BindNetwork -Automatic -Json
+        $null = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json
+        $auto = & $fake CheckNetwork -Json | ConvertFrom-Json
+        if (!$auto.Automatic) { throw 'Missing live automatic proposal.' }
+        try {
+            & $fake ApplyNetwork -NetworkId $binding.NetworkId -ExpectedReview $manual.Review.ReviewToken
+            throw 'Accepted stale network review.'
+        } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
+        $preview = & $manager PreviewImport -BundlePath $bundle -Json | ConvertFrom-Json
+        if (!$preview.LiveActivation -or !$preview.ReviewToken) { throw 'Import preview failed.' }
+        $result = & $manager ImportBundle -BundlePath $bundle -ExpectedReview $preview.ReviewToken -ExpectedGeneration $preview.ActiveGeneration -Json |
+            ConvertFrom-Json
+        $imported = Read-Status
+        Assert-SameProcess $Initial $imported
+        if ($result.Result -ne 'applied' -or $result.AppliedGeneration -cne $imported.engine.policy_generation) { throw 'Import failed.' }
+    } finally { $null = & $fake UnbindNetwork -NetworkId $binding.NetworkId }
+    Write-Output 'Network binding, reviewed switch and settings bundle round trip passed.'
+}
+
 if (Read-Service) { throw 'Use a disposable Windows VM without an installed GoodbyeDPI service.' }
 $install = @{}
 if ($AllowUnsignedCandidate) { $install.AllowUnsigned = $true }
@@ -416,6 +456,10 @@ try {
         $installed.RequestedGeneration -cne $baseline.engine.policy_generation -or
         $installed.AppliedGeneration -cne $baseline.engine.policy_generation)) {
         throw 'Install did not return a receipt for the running generation.'
+    }
+    if ($version -ge [version]'2.7') {
+        Test-NetworkPolicy $baseline
+        $baseline = Read-Status
     }
     if ($version -ge [version]'2.1') {
         Test-TemporaryPolicy

@@ -132,6 +132,11 @@ function Get-PrunePlan($Active) {
         if ($anchor) { $keep[$anchor.Candidate.Generation] = $true }
     }
     $protectedPolicies = @{}
+    foreach ($binding in Get-NetworkBindings) {
+        $protectedPolicies[$binding.PolicyId] = $true
+        $anchor = $records | Where-Object { $_.Candidate.PolicyId -eq $binding.PolicyId } | Select-Object -First 1
+        if ($anchor) { $keep[$anchor.Candidate.Generation] = $true }
+    }
     $oldBuilds = @{}
     $oldPolicies = @{}
     $remove = @()
