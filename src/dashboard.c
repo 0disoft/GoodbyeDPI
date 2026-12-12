@@ -514,6 +514,42 @@ static void refresh(HWND window, struct workspace *ws) {
     enable(window, D_HISTORY, available && !trial && ws->installed.supports_history);
 }
 
+static void record_operation(HWND window, struct workspace *ws, int id) {
+    if (!ws->operation)
+        return;
+    GetDlgItemTextA(window, id, ws->task, sizeof(ws->task));
+    char *key = strchr(ws->task, '&');
+    if (key)
+        memmove(key, key + 1, strlen(key));
+    activity(window, ws->task, "In progress");
+}
+
+static INT_PTR dispatch_policy_command(HWND window, struct workspace *ws, int id) {
+    enum policy_action action;
+    switch (id) {
+        case D_BACKUPS:  action = POLICY_BACKUPS; break;
+        case D_MAINTAIN: action = POLICY_MAINTAIN; break;
+        case D_HISTORY:  action = POLICY_HISTORY; break;
+        case D_APPLY:    action = POLICY_APPLY; break;
+        case D_TRY:      action = POLICY_TRY; break;
+        case D_ROLLBACK: action = POLICY_ROLLBACK; break;
+        case D_KEEP:     action = POLICY_CONFIRM; break;
+        case D_EXTEND:   action = POLICY_EXTEND; break;
+        default: return FALSE;
+    }
+    if (!IsWindowEnabled(GetDlgItem(window, id)) || ws->operation)
+        return TRUE;
+    wchar_t folder[MAX_PATH];
+    if (!MultiByteToWideChar(CP_ACP, 0, ws->folder, -1, folder, MAX_PATH))
+        return TRUE;
+    DWORD result = managed_policy_launch(window, &ws->installed, action, folder, &ws->operation);
+    if (result && result != ERROR_CANCELLED)
+        MessageBoxA(window, "Could not open the policy manager. Refresh and try again.", "Policy", MB_ICONERROR);
+    record_operation(window, ws, id);
+    refresh(window, ws);
+    return TRUE;
+}
+
 static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     struct workspace *ws = (struct workspace *)GetWindowLongPtrW(window, DWLP_USER);
     if (message == WM_INITDIALOG) {
@@ -575,6 +611,7 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
             if (result && result != ERROR_CANCELLED)
                 MessageBoxW(window, L"Open the controller from a complete, trusted v2.9 or newer ZIP.",
                             L"Installation diagnostics", MB_ICONERROR);
+            record_operation(window, ws, id);
             break;
         }
         case D_TRACE:
@@ -596,28 +633,8 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
             }
             break;
         }
-        case D_BACKUPS: case D_MAINTAIN: case D_HISTORY: case D_APPLY: case D_TRY: case D_ROLLBACK: case D_KEEP: case D_EXTEND: {
-            if (!IsWindowEnabled(GetDlgItem(window, id)) || ws->operation)
-                return TRUE;
-            enum policy_action action = id == D_BACKUPS ? POLICY_BACKUPS : id == D_MAINTAIN ? POLICY_MAINTAIN : id == D_HISTORY ? POLICY_HISTORY : id == D_TRY ? POLICY_TRY :
-                id == D_KEEP ? POLICY_CONFIRM : id == D_EXTEND ? POLICY_EXTEND :
-                id == D_ROLLBACK ? POLICY_ROLLBACK : POLICY_APPLY;
-            wchar_t folder[MAX_PATH];
-            if (!MultiByteToWideChar(CP_ACP, 0, ws->folder, -1, folder, MAX_PATH))
-                return TRUE;
-            DWORD result = managed_policy_launch(window, &ws->installed, action, folder, &ws->operation);
-            if (result && result != ERROR_CANCELLED)
-                MessageBoxA(window, "Could not open the policy manager. Refresh and try again.", "Policy", MB_ICONERROR);
-            break;
-        }
-        default: return FALSE;
-    }
-    if (ws->operation && (id == D_DIAGNOSE || id == D_MAINTAIN || id == D_BACKUPS || id == D_HISTORY ||
-                          id == D_APPLY || id == D_TRY || id == D_KEEP || id == D_EXTEND || id == D_ROLLBACK)) {
-        GetDlgItemTextA(window, id, ws->task, sizeof(ws->task));
-        char *key = strchr(ws->task, '&');
-        if (key) memmove(key, key + 1, strlen(key));
-        activity(window, ws->task, "In progress");
+        default:
+            return dispatch_policy_command(window, ws, id);
     }
     refresh(window, ws);
     return TRUE;
