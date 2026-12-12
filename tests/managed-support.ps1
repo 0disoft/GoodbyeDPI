@@ -9,6 +9,22 @@ try {
     $ReportPath = Join-Path $folder.FullName 'support.json'
     $ComparisonPath = Join-Path $folder.FullName 'probe.json'
     $ReceiptPath = Join-Path $folder.FullName 'receipt.json'
+    # Windows PowerShell parser exceptions can include the entire input document.
+    [IO.File]::WriteAllText($ComparisonPath, '{"domain":"private.example","status":')
+    foreach ($case in @(
+        @{ Reader='Read-SupportInput'; Action='SupportReport'; Kind='support' },
+        @{ Reader='Read-SettingsDocument'; Action='PreviewImport'; Kind='settings' }
+    )) {
+        $failure = $null
+        try { $null = & $case.Reader $ComparisonPath } catch { $failure = $_ }
+        if (!$failure -or $failure.Exception.Message -cne "Invalid $($case.Kind) JSON document.") {
+            throw 'Malformed JSON must be rejected without quoting the document.'
+        }
+        $envelope = Write-ManagementEnvelope $case.Action @{Stage=$case.Kind} $null $failure
+        if ($envelope -match 'private.example' -or ($envelope | ConvertFrom-Json).result -ne 'failed') {
+            throw 'Management error exposed input or lost failure status.'
+        }
+    }
     $sample = @{ elapsed_ms=12;http_status=204;windows_error=0;profile='private.example'
         stages=@{dns='ok';tcp='ok';tls='not_applicable';http='ok'} }
     $document = @{ schema_version=1;transport='winhttp_direct_tcp';baseline=$sample;latest=$null

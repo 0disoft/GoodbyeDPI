@@ -3,7 +3,9 @@ function Read-SupportInput([string] $Path) {
     $file = Get-Item -LiteralPath $Path -Force
     Assert-RegularFile $file
     if (!$file.Length -or $file.Length -gt 2MB) { throw 'Expected a JSON document up to 2 MiB.' }
-    $value = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    $json = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8
+    try { $value = ConvertFrom-Json -InputObject $json -ErrorAction Stop }
+    catch { throw 'Invalid support JSON document.' }
     if ($value -isnot [pscustomobject]) { throw 'Expected a single JSON object.' }
     $value
 }

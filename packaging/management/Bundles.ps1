@@ -2,7 +2,9 @@ function Read-SettingsDocument([string] $Path) {
     $file = Get-Item -LiteralPath $Path -Force
     Assert-RegularFile $file
     if (!$file.Length -or $file.Length -gt 16MB) { throw 'Settings documents must be between 1 byte and 16 MiB.' }
-    $document = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    $json = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8
+    try { $document = ConvertFrom-Json -InputObject $json -ErrorAction Stop }
+    catch { throw 'Invalid settings JSON document.' }
     if ($document -isnot [pscustomobject] -or $document.SchemaVersion -ne 1) { throw 'Unsupported settings document.' }
     $document
 }
