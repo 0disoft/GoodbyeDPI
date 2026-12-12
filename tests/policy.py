@@ -197,7 +197,18 @@ include = pass.txt
         original = native.encode("utf-8")
         path.write_bytes(original)
         run(control, "--copy-policy", path, copy)
+        saved = {file: file.read_bytes() for file in copy.iterdir()}
+        siblings = set(directory.iterdir())
         run(control, "--copy-policy", path, copy, expected=11)
+        assert set(directory.iterdir()) == siblings
+        assert {file: file.read_bytes() for file in copy.iterdir()} == saved
+        retry = directory / "retry"
+        retry.write_bytes(b"occupied")
+        run(control, "--copy-policy", path, retry, expected=11)
+        assert retry.read_bytes() == b"occupied" and set(directory.iterdir()) == siblings | {retry}
+        retry.unlink()
+        run(control, "--copy-policy", path, retry)
+        assert (retry / "policy.ini").read_bytes() == saved[copy / "policy.ini"]
         assert path.read_bytes() == original
         assert json.loads(run(control, "--preview-policy-json", copy / "policy.ini")) == report
         run(benchmark, "verify-managed-policy", copy / "policy.ini")

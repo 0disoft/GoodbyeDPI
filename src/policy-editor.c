@@ -1,5 +1,6 @@
 #include "policy-editor.h"
 #include "json.h"
+#include <objbase.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,11 +105,8 @@ static bool write_list(FILE *ini, const char *directory, size_t index, const cha
     return fclose(out) == 0 && ok && fprintf(ini, "%s = %s\r\n", key, leaf) > 0;
 }
 
-bool save_policy_copy(const struct policy_set *policy, const char *directory) {
+static bool write_policy_copy(const struct policy_set *policy, const char *directory) {
     char path[MAX_PATH];
-    if (policy->imported_profile[0] || strlen(directory) + 24 >= MAX_PATH ||
-        !CreateDirectoryA(directory, NULL))
-        return false;
     snprintf(path, sizeof(path), "%s\\policy.ini", directory);
     FILE *ini = fopen(path, "wb");
     if (!ini)
@@ -134,6 +132,55 @@ bool save_policy_copy(const struct policy_set *policy, const char *directory) {
     policy_release(validated);
     free(validated);
     return ok;
+}
+
+bool save_policy_copy(const struct policy_set *policy, const char *directory) {
+    size_t length = strlen(directory);
+    if (policy->imported_profile[0] || !length || length + 24 >= MAX_PATH)
+        return false;
+
+    char target[MAX_PATH], stage[MAX_PATH], path[MAX_PATH];
+    strcpy(target, directory);
+    char *leaf = target + (target[1] == ':' ? 2 : 0);
+    char *end = leaf;
+    for (char *p = leaf; *p; p = CharNextA(p)) {
+        if (*p != '\\' && *p != '/') {
+            if (p != end)
+                leaf = p;
+            end = CharNextA(p);
+        }
+    }
+    if (leaf == end)
+        return false;
+    *end = '\0';
+    size_t prefix = (size_t)(leaf - target);
+    memcpy(stage, target, prefix);
+    GUID id;
+    if (FAILED(CoCreateGuid(&id)))
+        return false;
+    // Keep room for the largest list filename even with a short destination leaf.
+    snprintf(stage + prefix, MAX_PATH - prefix, "%08lx", (unsigned long)id.Data1);
+    stage[MAX_PATH - 22] = '\0';
+    if (!_stricmp(stage, target) || !CreateDirectoryA(stage, NULL))
+        return false;
+    if (write_policy_copy(policy, stage) && MoveFileExA(stage, target, MOVEFILE_WRITE_THROUGH))
+        return true;
+
+    snprintf(path, sizeof(path), "%s\\policy.ini", stage);
+    DeleteFileA(path);
+    for (size_t i = 0; i < policy->count; ++i) {
+        const struct domain_policy *scope = &policy->rules[i].domains;
+        if (scope->include.count) {
+            snprintf(path, sizeof(path), "%s\\rule-%02u-include.txt", stage, (unsigned)i + 1);
+            DeleteFileA(path);
+        }
+        if (scope->exclude.count) {
+            snprintf(path, sizeof(path), "%s\\rule-%02u-exclude.txt", stage, (unsigned)i + 1);
+            DeleteFileA(path);
+        }
+    }
+    RemoveDirectoryA(stage);
+    return false;
 }
 
 int editor_command(int argc, char **argv) {
