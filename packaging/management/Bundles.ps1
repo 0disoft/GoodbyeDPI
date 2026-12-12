@@ -34,6 +34,7 @@ function New-PolicyBundle($Active, [string] $PolicyId) {
     $controller.Engine = Join-Path $build.Directory 'goodbyedpi-control.exe'
     $id = [guid]::NewGuid().ToString('N')
     $stage = Get-PolicyDirectory $id
+    $sha = [Security.Cryptography.SHA256]::Create()
     try {
         # Export only referenced, normalized data. Omit comments, unrelated files and machine identities.
         $null = Invoke-ProfileCommand $controller ('--copy-policy "{0}\policy.ini" "{1}"' -f $source,$stage) 'Export native policy'
@@ -41,14 +42,16 @@ function New-PolicyBundle($Active, [string] $PolicyId) {
         $entries = foreach ($file in Assert-PolicyDirectory $stage | Sort-Object Name) {
             $length += $file.Length
             if ($length -gt 12MB) { throw 'Bundle exceeds the size limit.' }
+            $content = [IO.File]::ReadAllBytes($file.FullName)
             [ordered]@{
                 Name = $file.Name
-                SHA256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-                Content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName))
+                SHA256 = [BitConverter]::ToString($sha.ComputeHash($content)).Replace('-','').ToLowerInvariant()
+                Content = [Convert]::ToBase64String($content)
             }
         }
         [ordered]@{ SchemaVersion = 1; PolicyVersion = 3; Files = @($entries) }
     } finally {
+        $sha.Dispose()
         if (Test-Path -LiteralPath $stage) { Remove-PolicyStage $id }
     }
 }
