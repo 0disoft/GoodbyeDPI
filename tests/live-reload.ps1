@@ -453,6 +453,27 @@ function Test-NetworkPolicy($Initial) {
     Write-Output 'Network binding, reviewed switch and settings bundle round trip passed.'
 }
 
+function Test-InstallationRepair($Initial) {
+    $installed = Split-Path -Parent ((Read-Service).PathName.Split('"')[1])
+    $file = Join-Path $installed 'README.md'
+    $expected = (Get-FileHash -LiteralPath $file).Hash
+    [IO.File]::AppendAllText($file, 'damage')
+    $plan = & $manager PreviewRepair -Json | ConvertFrom-Json
+    if (!$plan.Files.'README.md' -or $plan.RegisterService) { throw 'Incorrect repair plan.' }
+    [IO.File]::Delete($file)
+    try {
+        & $manager Repair -ExpectedReview $plan.ReviewToken
+        throw 'Accepted a stale repair plan.'
+    } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
+    $plan = & $manager PreviewRepair -Json | ConvertFrom-Json
+    $result = & $manager Repair -PackageDirectory $CurrentPackage -ExpectedReview $plan.ReviewToken -Json | ConvertFrom-Json
+    $now = Read-Status
+    Assert-SameProcess $Initial $now
+    if ($result.Result -cne 'repaired' -or (Get-FileHash -LiteralPath $file).Hash -cne $expected -or
+        $now.engine.policy_generation -cne $Initial.engine.policy_generation) { throw 'Repair changed the policy or missed a file.' }
+    Write-Output 'Reviewed installation repair and stale plan rejection passed.'
+}
+
 if (Read-Service) { throw 'Use a disposable Windows VM without an installed GoodbyeDPI service.' }
 $install = @{}
 if ($AllowUnsignedCandidate) { $install.AllowUnsigned = $true }
@@ -470,6 +491,7 @@ try {
         $installed.AppliedGeneration -cne $baseline.engine.policy_generation)) {
         throw 'Install did not return a receipt for the running generation.'
     }
+    if ($version -ge [version]'2.8') { Test-InstallationRepair $baseline }
     if ($version -ge [version]'2.7') {
         Test-NetworkPolicy $baseline
         $baseline = Read-Status
@@ -641,6 +663,17 @@ try {
         & $manager ActivatePolicy -SettingsDirectory $after.FullName -ExpectedReview $review.ReviewToken
     }
     if ((Read-Service).State -cne 'Stopped') { throw 'Policy activation started a stopped service.' }
+    if ($version -ge [version]'2.8') {
+        $originalImage = (Read-Service).PathName
+        & sc.exe delete GoodbyeDPI | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not simulate a missing registration.' }
+        $registration = & $manager PreviewRepair -Json | ConvertFrom-Json
+        if (!$registration.RegisterService) { throw 'Missing service registration was not detected.' }
+        $null = & $manager Repair -PackageDirectory $CurrentPackage -ExpectedReview $registration.ReviewToken -Json
+        if ((Read-Service).PathName -cne $originalImage -or (Read-Service).State -ne 'Stopped') {
+            throw 'Repair did not restore the stopped service.'
+        }
+    }
     Start-Service -Name GoodbyeDPI
     $restarted = Read-Status
     if ($restarted.engine.policy_generation -cne $restarted.configured_deployment.generation) {

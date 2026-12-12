@@ -38,6 +38,30 @@ class ReleaseEvidenceTests(unittest.TestCase):
     def test_accepts_matching_zip_and_report(self):
         release.verify_evidence(*self.args)
 
+    def test_extended_report_is_mandatory_from_2_8(self):
+        name = "goodbyedpi-v2.8.0-windows-x64.zip"
+        archive = self.archive.with_name(name)
+        archive.write_bytes(self.archive.read_bytes())
+        identity = {**self.identity, "version": "v2.8.0", "archive": name}
+        archive.with_suffix(".build.json").write_text(json.dumps(identity), encoding="ascii")
+        archive.with_suffix(".zip.sha256").write_text(f"{identity['sha256']}  {name}", encoding="ascii")
+        args = archive, "x64", "v2.8.0", "a" * 40, "v1.8.0"
+        path = archive.with_suffix(".verification.json")
+        checks = list(REQUIRED_LIVE_CHECKS) + [
+            "temporary_policy", "trial_extension", "history_restore_prune", "policy_comparison",
+            "network_binding", "settings_transfer", "reviewed_update", "installation_repair",
+        ]
+        report = {**self.report, **identity, "schema_version": 2, "checks": checks}
+        path.write_text(json.dumps(report), encoding="ascii")
+        release.verify_evidence(*args)
+        for invalid in [checks[:-1], checks + checks[:1], checks[7:], [None], list(REQUIRED_LIVE_CHECKS)]:
+            path.write_text(json.dumps({**report, "checks": invalid}), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "Required live checks"):
+                release.verify_evidence(*args)
+        path.write_text(json.dumps({**report, "schema_version": 1}), encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "does not identify"):
+            release.verify_evidence(*args)
+
     def test_rejects_repacked_zip_with_new_checksum(self):
         release.write_zip(self.archive, {"fixture.txt": b"different release payload"})
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()

@@ -35,6 +35,7 @@ $after = Join-Path $workspace.FullName 'current'
 [IO.Compression.ZipFile]::ExtractToDirectory($previous.FullName, $before)
 [IO.Compression.ZipFile]::ExtractToDirectory($current.FullName, $after)
 
+$schema = 1
 $checks = @('driver_open_close', 'service_start_stop')
 & "$PSScriptRoot\live-service.ps1" -Executable (Join-Path $after 'goodbyedpi.exe')
 $allowUnsigned = !$SignerThumbprint -and [version]$build.version.Substring(1) -ge [version]'0.15'
@@ -44,6 +45,11 @@ if ([version]$build.version.Substring(1) -ge [version]'1.0') {
     if ([version]$build.version.Substring(1) -ge [version]'1.1') {
         & "$PSScriptRoot\live-reload.ps1" -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned
         $checks += 'live_policy_reload'
+        if ([version]$build.version.Substring(1) -ge [version]'2.8') {
+            $schema = 2
+            $checks += @('temporary_policy','trial_extension','history_restore_prune','policy_comparison',
+                         'network_binding','settings_transfer','reviewed_update','installation_repair')
+        }
     }
 } else {
     & "$PSScriptRoot\live-management.ps1" -PreviousPackage $before -CurrentPackage $after `
@@ -58,7 +64,7 @@ if ($EvidencePath) {
     $windows = Get-CimInstance -ClassName Win32_OperatingSystem
     $registryVersion = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     [ordered]@{
-        schema_version = 1
+        schema_version = $schema
         version = $build.version
         architecture = $Architecture
         source_commit = $SourceCommit

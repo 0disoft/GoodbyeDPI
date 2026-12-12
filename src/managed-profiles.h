@@ -19,10 +19,10 @@ struct managed_profiles {
 DWORD managed_profiles_read(struct managed_profiles *profiles);
 DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process);
 
-enum policy_action { POLICY_APPLY, POLICY_TRY, POLICY_CONFIRM, POLICY_EXTEND, POLICY_ROLLBACK, POLICY_HISTORY, POLICY_NETWORK };
+enum policy_action { POLICY_APPLY, POLICY_TRY, POLICY_CONFIRM, POLICY_EXTEND, POLICY_ROLLBACK, POLICY_HISTORY, POLICY_NETWORK, POLICY_MAINTAIN };
 
 struct managed_policy {
-    bool supports_network;
+    bool supports_network, supports_maintenance;
     bool supports_history;
     bool supports_trial;
     bool supports_extension;

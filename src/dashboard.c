@@ -359,6 +359,7 @@ static void refresh(HWND window, struct workspace *ws) {
             MessageBoxA(window, "Network monitoring stopped. Check the service installation.", "Networks", MB_ICONWARNING);
     }
     bool available = !ws->operation && ws->managed;
+    enable(window, D_MAINTAIN, available && !trial && ws->installed.supports_maintenance);
     enable(window, D_NETWORK, available && !ws->network && ws->installed.supports_network);
     bool saved = available && !trial && !ws->dirty && ws->folder[0];
     enable(window, D_START, !ws->operation && view.service.dwCurrentState == SERVICE_STOPPED);
@@ -430,10 +431,10 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
             }
             break;
         }
-        case D_HISTORY: case D_APPLY: case D_TRY: case D_ROLLBACK: case D_KEEP: case D_EXTEND: {
+        case D_MAINTAIN: case D_HISTORY: case D_APPLY: case D_TRY: case D_ROLLBACK: case D_KEEP: case D_EXTEND: {
             if (!IsWindowEnabled(GetDlgItem(window, id)) || ws->operation)
                 return TRUE;
-            enum policy_action action = id == D_HISTORY ? POLICY_HISTORY : id == D_TRY ? POLICY_TRY :
+            enum policy_action action = id == D_MAINTAIN ? POLICY_MAINTAIN : id == D_HISTORY ? POLICY_HISTORY : id == D_TRY ? POLICY_TRY :
                 id == D_KEEP ? POLICY_CONFIRM : id == D_EXTEND ? POLICY_EXTEND :
                 id == D_ROLLBACK ? POLICY_ROLLBACK : POLICY_APPLY;
             wchar_t folder[MAX_PATH];

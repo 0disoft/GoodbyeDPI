@@ -38,6 +38,12 @@ LIVE_RELEASE_CHECKS = {
 }
 
 
+EXTENDED_LIVE_CHECKS = LIVE_RELEASE_CHECKS | {
+    "temporary_policy", "trial_extension", "history_restore_prune", "policy_comparison",
+    "network_binding", "settings_transfer", "reviewed_update", "installation_repair",
+}
+
+
 def retryable_download_error(error):
     if isinstance(error, HTTPError):
         return error.code in (408, 500, 502, 503, 504)
@@ -249,6 +255,8 @@ def verify_evidence(archive, arch, version, source_commit, previous):
     if checksum != f"{digest}  {archive.name}" or metadata != identity:
         raise ValueError(f"Build metadata or checksum does not identify {archive.name}")
     report = json.loads(archive.with_suffix(".verification.json").read_text(encoding="ascii"))
+    extended = tuple(map(int, version[1:].split("."))) >= (2, 8, 0)
+    identity["schema_version"] = 2 if extended else 1
     if any(report.get(key) != value for key, value in identity.items()):
         raise ValueError(f"Live verification does not identify {archive.name}")
     prior = report.get("previous", {})
@@ -263,7 +271,9 @@ def verify_evidence(archive, arch, version, source_commit, previous):
             or (arch == "x64" and windows["architecture"] == "x86")):
         raise ValueError(f"Live verification did not identify the Windows environment for {archive.name}")
     checks = report.get("checks", [])
-    if not isinstance(checks, list) or set(checks) != LIVE_RELEASE_CHECKS or len(checks) != len(LIVE_RELEASE_CHECKS):
+    required = EXTENDED_LIVE_CHECKS if extended else LIVE_RELEASE_CHECKS
+    if (not isinstance(checks, list) or not all(isinstance(item, str) for item in checks)
+            or set(checks) != required or len(checks) != len(required)):
         raise ValueError(f"Required live checks are missing or invalid for {archive.name}")
     print(f"Verified live evidence for {archive.name} ({digest}).")
 

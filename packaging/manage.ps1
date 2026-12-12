@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)]
     [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ComparePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'History', 'PreviewRestore', 'Restore', 'PreviewPrune', 'Prune', 'Uninstall',
-        'Networks','BindNetwork','UnbindNetwork','WatchNetwork','CheckNetwork','ApplyNetwork','ExportBundle','PreviewImport','ImportBundle','BuildPolicy')]
+        'Networks','BindNetwork','UnbindNetwork','WatchNetwork','CheckNetwork','ApplyNetwork','ExportBundle','PreviewImport','ImportBundle','BuildPolicy',
+        'Maintenance','CheckUpdate','PreviewRepair','Repair')]
     [string] $Action,
     [ValidatePattern('^[a-f0-9]{32}$')]
     [string] $NetworkId,
@@ -59,6 +60,9 @@ $sealName = 'package-integrity.psd1'
 . "$PSScriptRoot\management\Recovery.ps1"
 . "$PSScriptRoot\management\Policy.ps1"
 . "$PSScriptRoot\management\Deployment.ps1"
+. "$PSScriptRoot\management\Updates.ps1"
+. "$PSScriptRoot\management\Repair.ps1"
+. "$PSScriptRoot\management\Maintenance.ps1"
 . "$PSScriptRoot\management\Networks.ps1"
 . "$PSScriptRoot\management\Bundles.ps1"
 . "$PSScriptRoot\management\History.ps1"
@@ -76,6 +80,11 @@ $operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','Co
 try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+    $repairAction = $Action -in 'PreviewRepair','Repair'
+    if (($Action -eq 'Maintenance' -and $Json) -or ($Action -eq 'Repair' -and !$ExpectedReview) -or
+        (($repairAction -or $Action -in 'CheckUpdate','Maintenance') -and ($Profile -or $ExpectedRevision -or $SettingsDirectory))) {
+        Throw-ManagementError 'invalid_options' 'Invalid maintenance options.'
+    }
     $networkAction = $Action -in 'Networks','BindNetwork','UnbindNetwork','CheckNetwork','ApplyNetwork','WatchNetwork'
     $bundleAction = $Action -in 'ExportBundle','PreviewImport','ImportBundle'
     $buildAction = $Action -eq 'BuildPolicy'
@@ -102,9 +111,9 @@ try {
         ($ExpectedExpiryMs -and $Action -ne 'ExtendPolicy') -or
         ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy','ExtendPolicy','ComparePolicy' -or $Restart)) -or
         ($WaitForConvergence -and $Action -notin 'ActivatePolicy','Rollback') -or
-        ($ExpectedReview -and !$compare -and $Action -notin 'ApplyNetwork','ImportBundle','Update','SwitchProfile','ActivatePolicy','Rollback','Restore','Prune') -or
+        ($ExpectedReview -and !$compare -and $Action -notin 'Repair','ApplyNetwork','ImportBundle','Update','SwitchProfile','ActivatePolicy','Rollback','Restore','Prune') -or
         ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','Restore','ConfirmPolicy','ExtendPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
-        ($Json -and !$networkAction -and !$bundleAction -and !$buildAction -and !$compare -and !$operation -and !$historyAction -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
+        ($Json -and !$repairAction -and $Action -ne 'CheckUpdate' -and !$networkAction -and !$bundleAction -and !$buildAction -and !$compare -and !$operation -and !$historyAction -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
         ($ExpectedGeneration -and ($ExpectedRevision -or !$compare -and !$historyAction -and $Action -notin 'BindNetwork','CheckNetwork','ApplyNetwork','PreviewImport','ImportBundle','PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy','ExtendPolicy')) -or
         ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','PreviewRestore','Restore')) {
         Throw-ManagementError 'invalid_options' 'Invalid review options for this action.'
@@ -143,13 +152,18 @@ try {
     Assert-ProtectedRoot $root
     if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
     Assert-Directory $revisions
+    if ($Action -eq 'Maintenance') { Show-Maintenance $PSCommandPath; return }
+    if ($Action -eq 'CheckUpdate') {
+        Write-ManagementResult (Invoke-OfficialUpdate $PSCommandPath -CheckOnly)
+        return
+    }
     if ($networkAction) {
         if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
         else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
         return
     }
     $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    $preview = $bundleAction -or $compare -or $Action -in 'History','PreviewRestore','PreviewPrune','PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback'
+    $preview = $repairAction -or $bundleAction -or $compare -or $Action -in 'History','PreviewRestore','PreviewPrune','PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback'
     if (($preview -or $policyDialog -or $historyAction) -and (Test-Path -LiteralPath $journal)) {
         throw 'A service change is pending recovery. Run Recover before reviewing another change.'
     }
@@ -185,15 +199,16 @@ try {
         if ([Windows.Forms.MessageBox]::Show($question,
             'GoodbyeDPI', 'OKCancel', 'Question', 'Button2') -ne 'OK') { return }
         Assert-ProtectedRoot $root
-        if ($networkAction) {
-        if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
-        else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
-        return
-    }
-    $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
         if (Test-Path -LiteralPath $journal) { throw 'A service change is pending recovery.' }
     }
     $service = Get-ManagedService
+    if ($repairAction) {
+        Assert-Directory $policies
+        Assert-Directory $history
+        Write-ManagementResult (Invoke-InstallationRepair $service)
+        return
+    }
     $deploymentAction = $bundleAction -or $compare -or $historyAction -or ($service -and $service.PathName -clike '* --managed-service-v[23]') -or
         $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback','ConfirmPolicy','ExtendPolicy' -or $policyDialog -or
         ($Action -eq 'Rollback' -and ($ExpectedGeneration -or $ExpectedReview))
@@ -230,12 +245,7 @@ try {
                 if (!$Generation) { return }
                 Assert-Directory $root
                 Assert-ProtectedRoot $root
-                if ($networkAction) {
-        if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
-        else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
-        return
-    }
-    $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'Open', 'ReadWrite', 'None')
+                $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'Open', 'ReadWrite', 'None')
                 if (Test-Path -LiteralPath $journal) { throw 'A service change is pending recovery.' }
                 $service = Get-ManagedService
             }
@@ -248,12 +258,7 @@ try {
             if (!(Confirm-PolicyChange $review)) { return }
             Assert-Directory $root
             Assert-ProtectedRoot $root
-            if ($networkAction) {
-        if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
-        else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
-        return
-    }
-    $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+            $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
             if (Test-Path -LiteralPath $journal) {
                 Throw-ManagementError 'stale_review' 'A service change is pending recovery. Recover it and review the change again.'
             }
