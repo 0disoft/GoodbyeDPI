@@ -10,7 +10,7 @@ import shutil
 import socket
 import struct
 import subprocess
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -220,6 +220,14 @@ def package(cache, executable, arch, output, source_commit, management_script=No
         files["package-integrity.psd1"] = signed_seal
     output.mkdir(parents=True, exist_ok=True)
     destination = output / f"goodbyedpi-{version[1]}-windows-{arch}.zip"
+    with TemporaryDirectory(dir=output, prefix=".package-") as folder:
+        staged = Path(folder) / destination.name
+        write_package_files(staged, files, version[1], arch, source_commit)
+        publish_package(staged, output)
+    print(f"Verified {destination} ({len(files)} files).")
+
+
+def write_package_files(destination: Path, files: dict[str, bytes], version: str, arch: str, source_commit: str) -> None:
     write_zip(destination, files)
     with ZipFile(destination) as bundle:
         if set(bundle.namelist()) != files.keys() or bundle.testzip() is not None:
@@ -232,7 +240,7 @@ def package(cache, executable, arch, output, source_commit, management_script=No
     )
     metadata = {
         "schema_version": 1,
-        "version": version[1],
+        "version": version,
         "source_commit": source_commit,
         "architecture": arch,
         "archive": destination.name,
@@ -241,7 +249,42 @@ def package(cache, executable, arch, output, source_commit, management_script=No
     destination.with_suffix(".build.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="ascii", newline="\n"
     )
-    print(f"Verified {destination} ({len(files)} files).")
+
+
+def publish_package(staged: Path, output: Path) -> None:
+    # Publish the ZIP last. Preserve prior files until every replacement succeeds.
+    parts = (staged.with_suffix(".zip.sha256"), staged.with_suffix(".build.json"), staged)
+    backup = Path(mkdtemp(dir=output, prefix=".previous-"))
+    replaced: list[Path] = []
+    retain = False
+    try:
+        for part in parts:
+            target = output / part.name
+            if target.exists():
+                shutil.copy2(target, backup / part.name)
+        try:
+            for part in parts:
+                target = output / part.name
+                part.replace(target)
+                replaced.append(target)
+        except BaseException as failure:
+            errors = []
+            for target in reversed(replaced):
+                prior = backup / target.name
+                try:
+                    if prior.exists():
+                        prior.replace(target)
+                    else:
+                        target.unlink(missing_ok=True)
+                except OSError as error:
+                    errors.append(str(error))
+            if errors:
+                retain = True
+                raise OSError(f"Package rollback incomplete. Previous files in {backup}: {errors}") from failure
+            raise
+    finally:
+        if not retain:
+            shutil.rmtree(backup)
 
 
 def verify_evidence(archive, arch, version, source_commit, previous):
