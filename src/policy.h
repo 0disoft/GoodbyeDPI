@@ -36,6 +36,8 @@ struct policy_set {
     char imported_profile[PROFILE_NAME_MAX + 1];
 };
 
+bool policy_valid_id(const char *s);
+const char *mode_name(enum policy_mode mode);
 int policy_load(struct policy_set *policy, const char *file);
 void policy_release(struct policy_set *policy);
 void policy_share_domains(struct policy_set *policy, struct domain_pool *pool);

@@ -1,0 +1,130 @@
+# Exercise the native dialogs in a disposable interactive Windows session.
+param([Parameter(Mandatory)][string] $Control)
+$ErrorActionPreference = 'Stop'
+if (!('DashboardTest' -as [type])) {
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class DashboardTest {
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr hwnd, int msg, int id, IntPtr data);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SendMessage(IntPtr hwnd, int msg, int id, string value);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SendMessage(IntPtr hwnd, int msg, int id, StringBuilder value);
+    public delegate bool Callback(IntPtr hwnd, IntPtr context);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd, Callback callback, IntPtr context);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder value, int count);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
+    public static IntPtr FileName(IntPtr hwnd) {
+        IntPtr edit=IntPtr.Zero;
+        EnumChildWindows(hwnd, delegate(IntPtr child, IntPtr unused) {
+            StringBuilder name=new StringBuilder(256);
+            GetClassName(child,name,name.Capacity);
+            if(name.ToString()=="Edit" && IsWindowVisible(child) && IsWindowEnabled(child)) {
+                edit=child;
+                return false;
+            }
+            return true;
+        },IntPtr.Zero);
+        return edit;
+    }
+    public static string Read(IntPtr hwnd) {
+        StringBuilder value = new StringBuilder(2048);
+        SendMessage(hwnd, 13, value.Capacity, value);
+        return value.ToString();
+    }
+}
+'@
+}
+function Wait-Condition([scriptblock]$Check) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!(& $Check)) {
+        if ($app.HasExited -or $timer.Elapsed.TotalSeconds -gt 15) { throw "Dashboard timeout: $Check" }
+        Start-Sleep -Milliseconds 80
+    }
+}
+function Send-Command($Window, $Id) {
+    [uint32]$ownerId = 0
+    [void][DashboardTest]::GetWindowThreadProcessId($Window,[ref]$ownerId)
+    if ($ownerId -ne $app.Id -or ![DashboardTest]::PostMessage($Window,273,$Id,[IntPtr]::Zero)) {
+        throw 'Unexpected control owner.'
+    }
+}
+function Read-Field($Window, $Id) { [DashboardTest]::Read([DashboardTest]::GetDlgItem($Window,$Id)) }
+function Write-Field($Window, $Id, $Value) {
+    $target = [DashboardTest]::GetDlgItem($Window,$Id)
+    $result = [DashboardTest]::SendMessage($target,12,0,[string]$Value)
+    $actual = Read-Field $Window $Id
+    if (!$result -or $actual -cne $Value) { throw "Cannot enter $Id. HWND=$target result=$result expected=$Value actual=$actual" }
+}
+function Choose-File([int]$Action, [string]$Path) {
+    Send-Command $main $Action
+    Wait-Condition {
+        $child = [DashboardTest]::GetLastActivePopup($main)
+        $child -ne $main -and [DashboardTest]::IsWindowVisible($child) -and ![DashboardTest]::IsWindowEnabled($main)
+    }
+    $picker = [DashboardTest]::GetLastActivePopup($main)
+    Wait-Condition { [DashboardTest]::GetDlgItem($picker,1) -ne [IntPtr]::Zero }
+    Wait-Condition { [DashboardTest]::FileName($picker) -ne [IntPtr]::Zero }
+    $box = [DashboardTest]::FileName($picker)
+    if (!$box -or ![DashboardTest]::SendMessage($box,12,0,$Path)) { throw 'Cannot set policy path.' }
+    Send-Command $picker 1
+    Wait-Condition { ![DashboardTest]::IsWindow($picker) -and [DashboardTest]::IsWindowEnabled($main) }
+}
+$info = [Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Control).Path, '--dashboard')
+$info.UseShellExecute = $false
+$app = [Diagnostics.Process]::Start($info)
+try {
+    Wait-Condition { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero }
+    $main = $app.MainWindowHandle
+    Wait-Condition { (Read-Field $main 324) -like 'No rules*' }
+    foreach ($name in 'general','narrow') {
+        Send-Command $main 319
+        Wait-Condition {
+        $child = [DashboardTest]::GetLastActivePopup($main)
+        $child -ne $main -and [DashboardTest]::IsWindowVisible($child) -and ![DashboardTest]::IsWindowEnabled($main)
+    }
+        $dialog = [DashboardTest]::GetLastActivePopup($main)
+        Wait-Condition { [DashboardTest]::GetDlgItem($dialog,328) -ne [IntPtr]::Zero -and [DashboardTest]::IsWindowEnabled($dialog) }
+        Write-Field $dialog 328 $name
+        Write-Field $dialog 331 'not a hostname'
+        Send-Command $dialog 1
+        try { Wait-Condition { (Read-Field $dialog 333) -like '*valid include*' } }
+        catch { throw "Expected invalid domain diagnostic. Got $(Read-Field $dialog 333)" }
+        $domain = if ($name -eq 'general') { 'example.test' } else { 'child.example.test' }
+        Write-Field $dialog 331 $domain
+        Send-Command $dialog 1
+        Wait-Condition { ![DashboardTest]::IsWindow($dialog) -and [DashboardTest]::IsWindowEnabled($main) }
+    }
+    Wait-Condition { (Read-Field $main 324) -like '*narrow: fully shadowed*general*' }
+    Send-Command $main 322
+    Wait-Condition { (Read-Field $main 324) -like '*general: overlaps narrow*' }
+    if ([DashboardTest]::IsWindowEnabled([DashboardTest]::GetDlgItem($main,326))) { throw 'Unsaved draft may be applied.' }
+    $copy = Join-Path $env:TEMP ('gdpi-draft-' + [guid]::NewGuid().ToString('N'))
+    Choose-File 314 $copy
+    $file = Join-Path $copy 'policy.ini'
+    Wait-Condition { (Read-Field $main 325) -eq $copy -and (Test-Path -LiteralPath $file) }
+    Send-Command $main 312
+    Wait-Condition { (Read-Field $main 324) -like 'No rules*' }
+    Choose-File 313 $file
+    Wait-Condition { (Read-Field $main 324) -like '*general: overlaps narrow*' }
+    Send-Command $main 323
+    Wait-Condition { (Read-Field $main 324) -like '*narrow: fully shadowed*general*' }
+    Send-Command $main 2
+    Wait-Condition {
+        $child = [DashboardTest]::GetLastActivePopup($main)
+        $child -ne $main -and [DashboardTest]::IsWindowVisible($child) -and ![DashboardTest]::IsWindowEnabled($main)
+    }
+    Send-Command ([DashboardTest]::GetLastActivePopup($main)) 6
+    if (!$app.WaitForExit(5000) -or $app.ExitCode) { throw 'Dashboard did not exit normally.' }
+    'Dashboard rule validation, insertion, shadowing, reordering, save, reopen and discard passed.'
+} finally {
+    if (!$app.HasExited) { $app.Kill() }
+    $app.Dispose()
+}

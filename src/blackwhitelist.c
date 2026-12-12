@@ -99,6 +99,11 @@ static bool add_name(struct domain_list *list, const char *name) {
     return true;
 }
 
+bool domain_list_append(struct domain_list *list, struct text_span host) {
+    char name[HOST_MAXLEN + 1];
+    return !list->shared && domain_normalize_host(host, false, name) && add_name(list, name);
+}
+
 bool domain_list_load(struct domain_list *list, const char *filename) {
     if (list->shared)
         return false;
@@ -128,9 +133,7 @@ bool domain_list_load(struct domain_list *list, const char *filename) {
         while (start < length && space(line[start]))
             ++start;
         if (start < length && line[start] != '#') {
-            char name[HOST_MAXLEN + 1];
-            if (!domain_normalize_host((struct text_span){line + start, length - start}, false, name) ||
-                !add_name(list, name)) {
+            if (!domain_list_append(list, (struct text_span){line + start, length - start})) {
                 fprintf(stderr, "Invalid domain or list limit reached at %s:%zu.\n", filename, row);
                 ok = false;
                 break;
@@ -170,6 +173,7 @@ static void sort_list(struct domain_list *list) {
             list->longest = length;
         list->names[unique++] = list->names[i];
     }
+    list->duplicates += list->count - unique;
     list->count = unique;
 }
 

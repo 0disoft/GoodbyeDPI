@@ -208,6 +208,21 @@ goodbyedpi.exe --config profiles.ini --profile default
 결과를 공유하려면 **Export report**를 사용하세요. 이 JSON은 전후 결과와 비교 가능 여부를
 담으며 URL, 주소, 경로, 프로필 이름, 프로세스 식별자를 제외합니다.
 
+### 통합 관리 창과 규칙 편집기 (v2.5)
+
+트레이에서 **Control center**를 선택하거나 `goodbyedpi-control.exe --dashboard`를 실행하세요. 서비스와 드라이버 상태 확인, 시작·중지, 설치, 연결 검사를 한 창에서 이용할 수 있습니다. **Deployment history**는 설치된 v2.5 이상 관리자를 엽니다. 저장된 세대를 선택하고 복원 내용을 검토한 뒤 승인하세요.
+
+**New**는 새 초안을 만들고 **Open policy**는 네이티브 v3 파일과 도메인 목록을 불러옵니다. 가져온 프로필은 기존 프로필 도구를 사용하세요. 규칙 편집 시 한 줄에 도메인 하나를 입력하고 **Move up**과 **Move down**으로 순서를 조정합니다. 같은 규칙에서는 제외 목록이 우선합니다. 일부 겹침은 의도한 동작일 수 있습니다. 앞선 규칙에 완전히 가려진 규칙은 별도로 표시하며 자동 삭제하지 않습니다.
+
+**Save copy**에서 새 폴더 이름을 입력하면 도메인을 정규화하고 저장한 정책을 다시 검증합니다. 기존 폴더는 덮어쓰지 않습니다. 주석, 기존 목록 파일명과 중복 표기는 복사본에 남지 않습니다. 변경 내용을 저장한 뒤 **Try for 5 minutes** 또는 **Review and apply**를 선택하세요. 관리자가 변경 내용을 재검토하며 권한 승인이 필요합니다. 임시 적용은 확정하지 않으면 자동 복귀합니다.
+
+드라이버를 활성화하지 않고 분석하거나 복사하려면 아래 명령을 사용하세요.
+
+```powershell
+.\goodbyedpi-control.exe --analyze-policy-json .\source\policy.ini
+.\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
+```
+
 ### 여러 주소 검사와 임시 정책 비교 (v2.4)
 
 `--probe-batch`에 HTTP(S) 주소를 1~12개 지정하세요. 목록 전체를 검증한 뒤 WinHTTP로 직접 GET 요청을 보냅니다. 최대 3개씩 검사하며 요청별 제한은 10초입니다. 리디렉션은 따라가지 않습니다. 개별 연결이 실패해도 일괄 검사 완료 시 종료 코드는 0입니다. 입력 순서대로 JSON의 outcome과 explanation을 확인하세요. 잘못된 입력은 87로 종료하며 콘솔에서 Ctrl+C로 취소할 수 있습니다.

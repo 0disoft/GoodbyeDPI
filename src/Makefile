@@ -54,7 +54,7 @@ core-test: goodbyedpi-core-test
 
 CONFIG_OBJECTS = config.o config-preview.o capture-filters.o profile.o utils/repl_str.o \
                  divert.o windows-library.o fakepackets.o protocol.o blackwhitelist.o
-CONTROL_SOURCES = control.c control-status.c service-state.c setup.c diagnostics.c managed-profiles.c probe-batch.c probe.c probe-dialog.c probe-report.c
+CONTROL_SOURCES = control.c dashboard.c policy-editor.c control-status.c service-state.c setup.c diagnostics.c managed-profiles.c probe-batch.c probe.c probe-dialog.c probe-report.c
 CONTROL_OBJECTS = $(CONTROL_SOURCES:.c=.o) compatibility.o deployment.o policy.o json.o status-record.o control-rc.o $(CONFIG_OBJECTS)
 OBJECTS = $(patsubst %.c, %.o, $(filter-out $(CONTROL_SOURCES),$(wildcard *.c utils/*.c))) goodbyedpi-rc.o
 HEADERS = $(wildcard *.h utils/*.h)
@@ -101,11 +101,11 @@ goodbyedpi-test.exe: $(TEST_OBJECTS)
 goodbyedpi-rc.o: goodbyedpi-rc.rc goodbyedpi.exe.manifest version.h icon.ico
 	$(CCWINDRES) goodbyedpi-rc.rc goodbyedpi-rc.o
 
-control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h probe-dialog.h icon.ico
+control-rc.o: goodbyedpi-rc.rc control.exe.manifest version.h probe-dialog.h dashboard.h dashboard.rc icon.ico
 	$(CCWINDRES) -D APP_CONTROL goodbyedpi-rc.rc control-rc.o
 
 $(CONTROL): $(CONTROL_OBJECTS) Makefile
-	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -lcomctl32 -lcomdlg32 -lwinhttp -lole32 $(LIBS) -s -o $@
+	$(CC) $(filter %.o,$^) $(LDFLAGS) -mwindows -ladvapi32 -lshell32 -lversion -lcomctl32 -lcomdlg32 -lgdi32 -lwinhttp -lole32 $(LIBS) -s -o $@
 
 .PRECIOUS: $(TARGET) $(OBJECTS)
 

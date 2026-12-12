@@ -210,6 +210,21 @@ request. Use **Export report** for a redacted JSON with both results and their
 comparison status. It omits the URL, addresses, paths, profile names, and
 process identifiers.
 
+### Control center and rule editor (v2.5)
+
+Choose **Control center** on the tray menu or run `goodbyedpi-control.exe --dashboard`. Check service readiness, start or stop the service, open setup or run a connection check. **Deployment history** opens the installed v2.5+ manager. Select a saved generation and review the restore before accepting it.
+
+**New** starts a local draft. **Open policy** reads a native v3 file and its domain lists. Imported profiles still use the existing profile tools. Add or edit rules, enter one domain per line and use **Move up** or **Move down** to change precedence. Exclusions win within each rule. A warning never removes a rule. An overlap can be intentional. A shadowed rule has no remaining matches after earlier rules.
+
+**Save copy** asks for a new folder name. It writes normalized lists and validates the generated policy. Comments, original list filenames and duplicate spelling are not preserved. Existing directories are never overwritten. Save edits before choosing **Try for 5 minutes** or **Review and apply**. Activation uses the installed service manager and requires administrator approval. A trial reverts unless confirmed.
+
+Offline controller commands (no driver activation):
+
+```powershell
+.\goodbyedpi-control.exe --analyze-policy-json .\source\policy.ini
+.\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
+```
+
 ### Multi-target checks and trial comparison (v2.4)
 
 `--probe-batch` accepts 1–12 explicit HTTP(S) URLs. It validates the full list before making direct WinHTTP GET requests, with three concurrent checks and a ten-second request deadline. Redirects are not followed. A completed batch returns JSON in input order and exit code 0 even for failed targets. Inspect each outcome and explanation. Invalid input returns 87. Press Ctrl+C to cancel in a console.

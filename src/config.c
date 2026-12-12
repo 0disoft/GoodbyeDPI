@@ -193,6 +193,7 @@ static int parse_options(struct app_config *config, struct profile_arguments *op
     int argc = options->argc;
     char **argv = options->argv;
     bool has_setting = false;
+    optind = 0; // The editor validates several independent configurations in one process.
     opterr = 0;
     for (;;) {
         int previous = optind;

@@ -10,6 +10,8 @@
 #include "managed-profiles.h"
 #include "policy.h"
 #include "probe.h"
+#include "dashboard.h"
+#include "policy-editor.h"
 #include "service-state.h"
 #include "setup.h"
 #include "status.h"
@@ -18,7 +20,8 @@
 enum {
     TRAY_EVENT = WM_APP + 1,
     SHOW_SETUP = WM_APP + 2,
-    MENU_STATUS = 1,
+    MENU_DASHBOARD = 1,
+    MENU_STATUS,
     MENU_SETUP,
     MENU_PROBE,
     MENU_START,
@@ -212,7 +215,7 @@ static DWORD control_service(bool start) {
     return result;
 }
 
-static void control_from_tray(HWND window, bool start, bool allow_elevation) {
+void control_from_tray(HWND window, bool start, bool allow_elevation) {
     DWORD result = control_service(start);
     if (result == ERROR_ACCESS_DENIED && allow_elevation) {
         char path[MAX_PATH];
@@ -327,7 +330,7 @@ static void policy_from_tray(HWND window, const struct managed_policy *policy, e
         policy_error(window, ERROR_NO_SYSTEM_RESOURCES);
         return;
     }
-    DWORD result = managed_policy_launch(window, policy, action, &profile_switch);
+    DWORD result = managed_policy_launch(window, policy, action, NULL, &profile_switch);
     if (result) {
         KillTimer(window, PROFILE_SWITCH_TIMER);
         if (result != ERROR_CANCELLED)
@@ -341,6 +344,7 @@ static void tray_menu(HWND window) {
     HMENU menu = CreatePopupMenu();
     if (!menu)
         return;
+    AppendMenuA(menu, MF_STRING, MENU_DASHBOARD, "Control center...");
     AppendMenuA(menu, MF_STRING, MENU_STATUS, "Status");
     AppendMenuA(menu, MF_STRING, MENU_SETUP, "Setup");
     AppendMenuA(menu, MF_STRING, MENU_PROBE, "Check connection...");
@@ -384,6 +388,7 @@ static void tray_menu(HWND window) {
     DestroyMenu(menu);
     PostMessageA(window, WM_NULL, 0, 0);
     switch (command) {
+        case MENU_DASHBOARD: dashboard_show(window, read_probe_context); break;
         case MENU_STATUS: show_status(window); break;
         case MENU_SETUP: setup_show(window); break;
         case MENU_PROBE: probe_show(window, read_probe_context); break;
@@ -486,6 +491,12 @@ static int profile_command(const char *target) {
 
 int main(int argc, char **argv) {
     SetDllDirectoryA("");
+    if (argc == 2 && !strcmp(argv[1], "--dashboard")) {
+        dashboard_show(NULL, read_probe_context);
+        return 0;
+    }
+    if (argc > 1 && (!strcmp(argv[1], "--analyze-policy-json") || !strcmp(argv[1], "--copy-policy")))
+        return divert_load() ? editor_command(argc, argv) : ERROR_DRIVER_OPEN;
     if (argc > 1 && policy_is_command(argv[1])) {
         if (!divert_load())
             return ERROR_DRIVER_OPEN;

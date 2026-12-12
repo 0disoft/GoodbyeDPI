@@ -19,7 +19,7 @@ static char *trim(char *s) {
     return s;
 }
 
-static bool valid_id(const char *s) {
+bool policy_valid_id(const char *s) {
     size_t length = strlen(s);
     return length && length <= PROFILE_NAME_MAX &&
         strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == length;
@@ -48,7 +48,7 @@ static bool local_list(struct domain_list *list, const char *file, const char *n
         domain_list_load(list, path);
 }
 
-static const char *mode_name(enum policy_mode mode) {
+const char *mode_name(enum policy_mode mode) {
     switch (mode) {
         case POLICY_INHERIT: return "inherit";
         case POLICY_PASS: return "pass";
@@ -77,7 +77,7 @@ static bool once(unsigned *fields, unsigned flag) {
 }
 
 static struct policy_rule *add_rule(struct policy_set *policy, const char *id) {
-    if (policy->count == POLICY_LIMIT || !valid_id(id))
+    if (policy->count == POLICY_LIMIT || !policy_valid_id(id))
         return NULL;
     for (size_t i = 0; i < policy->count; ++i)
         if (!_stricmp(policy->rules[i].id, id))
@@ -202,7 +202,7 @@ int policy_load(struct policy_set *policy, const char *file) {
             observe_tls = !strcmp(value, "true");
             valid = once(&fields, FIELD_OBSERVE) && (observe_tls || !strcmp(value, "false"));
         } else if (!strcmp(key, "imported-profile")) {
-            valid = once(&fields, FIELD_IMPORT) && valid_id(value);
+            valid = once(&fields, FIELD_IMPORT) && policy_valid_id(value);
             if (valid)
                 strcpy(policy->imported_profile, value);
         } else {

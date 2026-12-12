@@ -1,0 +1,447 @@
+#include "policy-editor.h"
+#include "control-status.h"
+#include "probe.h"
+#include "dashboard.h"
+#include "divert.h"
+#include "managed-profiles.h"
+#include "setup.h"
+#include "version.h"
+#include <commdlg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct workspace {
+    struct policy_set draft;
+    struct managed_policy installed;
+    probe_read_context read_context;
+    HANDLE operation;
+    char folder[MAX_PATH];
+    bool dirty, managed;
+};
+
+struct editing {
+    struct policy_set *draft;
+    size_t index;
+};
+
+static void combo(HWND window, int id, const char *const *values, int count, int selected) {
+    for (int i = 0; i < count; ++i)
+        SendDlgItemMessageA(window, id, CB_ADDSTRING, 0, (LPARAM)values[i]);
+    SendDlgItemMessageA(window, id, CB_SETCURSEL, (WPARAM)selected, 0);
+}
+
+static int selection(HWND window, int id) {
+    return (int)SendDlgItemMessageA(window, id, id == D_RULES ? LB_GETCURSEL : CB_GETCURSEL, 0, 0);
+}
+
+static bool fill_list(HWND window, int id, const struct domain_list *list) {
+    SendDlgItemMessageA(window, id, EM_SETLIMITTEXT, 18000000, 0);
+    size_t size = 1;
+    for (size_t i = 0; i < list->count; ++i)
+        size += strlen(list->names[i]) + 2;
+    char *lines = calloc(size, 1);
+    if (!lines)
+        return false;
+    char *cursor = lines;
+    for (size_t i = 0; i < list->count; ++i) {
+        size_t length = strlen(list->names[i]);
+        memcpy(cursor, list->names[i], length);
+        cursor += length;
+        *cursor++ = '\r';
+        *cursor++ = '\n';
+    }
+    bool ok = SetDlgItemTextA(window, id, lines) &&
+        (size_t)GetWindowTextLengthA(GetDlgItem(window, id)) == size - 1;
+    free(lines);
+    return ok;
+}
+
+static bool read_list(HWND window, int id, struct domain_list *list) {
+    HWND edit = GetDlgItem(window, id);
+    int size = GetWindowTextLengthW(edit);
+    wchar_t *wide = calloc((size_t)size + 1, sizeof(*wide));
+    if (!wide)
+        return false;
+    bool ok = GetWindowTextW(edit, wide, size + 1) == size;
+    char line[1025];
+    size_t used = 0;
+    for (int i = 0; ok && i <= size; ++i) {
+        if (wide[i] == '\r' || wide[i] == '\n' || !wide[i]) {
+            if (used && !domain_list_append(list, (struct text_span){line, used}))
+                ok = false;
+            used = 0;
+        } else if (wide[i] > 127 || used >= sizeof(line) - 1) {
+            ok = false;
+        } else if (used || (wide[i] != ' ' && wide[i] != '\t')) {
+            line[used++] = (char)wide[i];
+        }
+    }
+    free(wide);
+    return ok && (id == R_EXCLUDE || list->count);
+}
+
+static const char *read_rule(HWND window, const struct editing *edit, struct policy_rule *rule) {
+    wchar_t id[PROFILE_NAME_MAX + 2];
+    UINT n = GetDlgItemTextW(window, R_NAME, id, _countof(id));
+    if (n > PROFILE_NAME_MAX)
+        return "Rule ID is too long.";
+    for (UINT i = 0; i < n; ++i)
+        rule->id[i] = id[i] < 128 ? (char)id[i] : '?';
+    if (!policy_valid_id(rule->id))
+        return "Enter a unique ID using letters, numbers, hyphens and underscores.";
+    for (size_t i = 0; i < edit->draft->count; ++i)
+        if (i != edit->index && !_stricmp(rule->id, edit->draft->rules[i].id))
+            return "This rule ID is already in use.";
+    rule->mode = (enum policy_mode)selection(window, R_MODE);
+    rule->protocol = (enum policy_protocol)(selection(window, R_PROTOCOL) + 1);
+    if (rule->mode == POLICY_HTTP_HOST_CASE && rule->protocol != POLICY_HTTP)
+        return "The http-host-case mode requires HTTP.";
+    if (!read_list(window, R_INCLUDE, &rule->domains.include))
+        return "Enter at least one valid include domain, one per line.";
+    if (!read_list(window, R_EXCLUDE, &rule->domains.exclude))
+        return "Check the exclude domains. Use one domain per line.";
+    return NULL;
+}
+
+static INT_PTR CALLBACK rule_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    struct editing *edit = (struct editing *)GetWindowLongPtrW(window, DWLP_USER);
+    if (message == WM_INITDIALOG) {
+        edit = (struct editing *)lp;
+        SetWindowLongPtrW(window, DWLP_USER, lp);
+        struct policy_rule *rule = &edit->draft->rules[edit->index];
+        SendDlgItemMessageA(window, R_NAME, EM_SETLIMITTEXT, PROFILE_NAME_MAX, 0);
+        SetDlgItemTextA(window, R_NAME, rule->id);
+        const char *protocols[] = {"HTTP", "TLS", "Both"};
+        const char *modes[] = {"inherit", "pass", "http-host-case"};
+        combo(window, R_PROTOCOL, protocols, 3, rule->protocol ? (int)rule->protocol - 1 : 2);
+        combo(window, R_MODE, modes, 3, (int)rule->mode);
+        if (!fill_list(window, R_INCLUDE, &rule->domains.include) ||
+            !fill_list(window, R_EXCLUDE, &rule->domains.exclude)) {
+            MessageBoxA(window, "Cannot display the complete domain list.", "Policy rule", MB_ICONERROR);
+            EndDialog(window, IDCANCEL);
+        }
+        return TRUE;
+    }
+    if (message == WM_COMMAND && LOWORD(wp) == IDCANCEL) {
+        EndDialog(window, IDCANCEL);
+        return TRUE;
+    }
+    if (message == WM_COMMAND && (HIWORD(wp) == EN_CHANGE || HIWORD(wp) == CBN_SELCHANGE)) {
+        SetTimer(window, 1, 250, NULL);
+        return TRUE;
+    }
+    if (message == WM_TIMER || (message == WM_COMMAND && LOWORD(wp) == IDOK)) {
+        KillTimer(window, 1);
+        struct policy_rule rule = {0};
+        const char *error = read_rule(window, edit, &rule);
+        SetDlgItemTextA(window, R_ERROR, error ? error : "Valid rule");
+        if (!error && message == WM_COMMAND) {
+            domain_policy_sort(&rule.domains);
+            struct policy_rule *slot = &edit->draft->rules[edit->index];
+            rule.priority = slot->priority;
+            domain_policy_clear(&slot->domains);
+            *slot = rule;
+            EndDialog(window, IDOK);
+        } else {
+            domain_policy_clear(&rule.domains);
+        }
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void enable(HWND window, int id, bool enabled) {
+    EnableWindow(GetDlgItem(window, id), enabled);
+}
+
+static void update_selection(HWND window, const struct workspace *ws) {
+    int row = selection(window, D_RULES);
+    enable(window, D_ADD, ws->draft.count < POLICY_LIMIT);
+    enable(window, D_EDIT, row >= 0);
+    enable(window, D_REMOVE, row >= 0);
+    enable(window, D_UP, row > 0);
+    enable(window, D_DOWN, row >= 0 && row + 1 < (int)ws->draft.count);
+}
+
+static void render(HWND window, struct workspace *ws, int row) {
+    struct policy_set *draft = &ws->draft;
+    SetDlgItemTextA(window, D_PATH, ws->dirty ? "Unsaved changes. Save a copy before applying." :
+        *ws->folder ? ws->folder : "New draft. Save a copy before applying.");
+    SendDlgItemMessageA(window, D_PRESET, CB_SETCURSEL, draft->preset, 0);
+    SendDlgItemMessageA(window, D_DEFAULT, CB_SETCURSEL, draft->unmatched, 0);
+    CheckDlgButton(window, D_OBSERVE, draft->base.observe_tls ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageA(window, D_RULES, LB_RESETCONTENT, 0, 0);
+    HWND list = GetDlgItem(window, D_RULES);
+    HDC dc = GetDC(list);
+    HFONT font = (HFONT)SendMessageW(list, WM_GETFONT, 0, 0);
+    HGDIOBJ old = dc && font ? SelectObject(dc, font) : NULL;
+    LONG extent = 0;
+    char warnings[16384] = "";
+    for (size_t i = 0; i < draft->count; ++i) {
+        const struct policy_rule *rule = &draft->rules[i];
+        struct rule_analysis a = analyze_rule(draft, i);
+        char line[240];
+        snprintf(line, sizeof(line), "%u    %s    /    %s    /    %s    (%u in, %u out)",
+            rule->priority, rule->id, rule_protocol(rule->protocol), mode_name(rule->mode),
+            (unsigned)rule->domains.include.count, (unsigned)rule->domains.exclude.count);
+        SIZE bounds;
+        if (dc && GetTextExtentPoint32A(dc, line, (int)strlen(line), &bounds) && bounds.cx > extent)
+            extent = bounds.cx;
+        SendDlgItemMessageA(window, D_RULES, LB_ADDSTRING, 0, (LPARAM)line);
+        if (a.empty || a.earlier)
+            snprintf(warnings + strlen(warnings), sizeof(warnings) - strlen(warnings), "%s: %s%s\r\n",
+                rule->id, a.empty ? "all included domains excluded" :
+                a.shadowed ? "fully shadowed by earlier rules, including " : "overlaps ",
+                a.earlier ? a.earlier : "");
+        if (a.duplicates)
+            snprintf(warnings + strlen(warnings), sizeof(warnings) - strlen(warnings),
+                "%s: %u duplicate domain entries merged\r\n", rule->id, (unsigned)a.duplicates);
+    }
+    if (old)
+        SelectObject(dc, old);
+    if (dc)
+        ReleaseDC(list, dc);
+    SendDlgItemMessageA(window, D_RULES, LB_SETHORIZONTALEXTENT, (WPARAM)(extent + 8), 0);
+    if (row >= 0)
+        SendDlgItemMessageA(window, D_RULES, LB_SETCURSEL, (WPARAM)row, 0);
+    SetDlgItemTextA(window, D_ISSUES, *warnings ? warnings : draft->count ?
+        "No rule conflicts detected." : "No rules yet. The unmatched mode applies to all traffic.");
+    update_selection(window, ws);
+}
+
+static bool discard(HWND window, const struct workspace *ws) {
+    return !ws->dirty || MessageBoxA(window, "Discard unsaved changes?", "Policy workspace",
+        MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) == IDYES;
+}
+
+static void file_action(HWND window, struct workspace *ws, int action) {
+    bool save = action == D_SAVE;
+    if (!save && !discard(window, ws))
+        return;
+    char path[MAX_PATH] = "";
+    if (action != D_NEW) {
+        if (!divert.open && !divert_load()) {
+            MessageBoxA(window, "Extract the matching WinDivert.dll beside the controller.", "Policy", MB_ICONERROR);
+            return;
+        }
+        OPENFILENAMEA dialog = {
+            .lStructSize = sizeof(dialog), .hwndOwner = window, .lpstrFile = path, .nMaxFile = MAX_PATH,
+            .lpstrFilter = save ? "New policy folder\0*.*\0" : "Policy files\0*.ini\0",
+            .lpstrTitle = save ? "Enter a NEW folder name for the policy copy" : "Open policy.ini",
+            .Flags = OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY |
+                     (save ? OFN_NOTESTFILECREATE : OFN_FILEMUSTEXIST)
+        };
+        if (!(save ? GetSaveFileNameA(&dialog) : GetOpenFileNameA(&dialog)))
+            return;
+    }
+    if (save) {
+        if (!save_policy_copy(&ws->draft, path)) {
+            MessageBoxA(window, "Cannot create and validate this copy. Choose a new, writable folder name.",
+                        "Policy", MB_ICONERROR);
+            return;
+        }
+        strcpy(ws->folder, path);
+    } else {
+        struct policy_set *loaded = calloc(1, sizeof(*loaded));
+        if (!loaded)
+            return;
+        if (action == D_OPEN && (policy_load(loaded, path) || loaded->imported_profile[0])) {
+            policy_release(loaded);
+            free(loaded);
+            MessageBoxA(window, "Select a valid native v3 policy. Imported profiles use the existing profile tools.",
+                        "Policy", MB_ICONERROR);
+            return;
+        }
+        policy_release(&ws->draft);
+        ws->draft = *loaded;
+        free(loaded);
+        ws->folder[0] = 0;
+        char *leaf = strrchr(path, '\\');
+        if (leaf && !_stricmp(leaf + 1, "policy.ini")) {
+            *leaf = 0;
+            strcpy(ws->folder, path);
+        }
+    }
+    ws->dirty = false;
+    render(window, ws, ws->draft.count ? 0 : -1);
+}
+
+static void change_rule(HWND window, struct workspace *ws, int action) {
+    struct policy_set *draft = &ws->draft;
+    int row = selection(window, D_RULES);
+    if (action == D_ADD)
+        row = (int)draft->count;
+    if (row < 0 || row >= POLICY_LIMIT || (action != D_ADD && row >= (int)draft->count))
+        return;
+    struct policy_rule *rule = &draft->rules[row];
+    if (action == D_ADD || action == D_EDIT) {
+        struct editing edit = {draft, (size_t)row};
+        if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_RULE), window,
+                            rule_proc, (LPARAM)&edit) != IDOK)
+            return;
+        if (action == D_ADD) {
+            ++draft->count;
+            if (!row || draft->rules[row - 1].priority < 9999)
+                rule->priority = row ? draft->rules[row - 1].priority + 1 : 10;
+            else
+                for (unsigned i = 0; i < draft->count; ++i)
+                    draft->rules[i].priority = (i + 1) * 10;
+        }
+    } else if (action == D_REMOVE) {
+        if (MessageBoxA(window, "Remove this rule from the draft?", "Policy", MB_YESNO | MB_DEFBUTTON2) != IDYES)
+            return;
+        domain_policy_clear(&rule->domains);
+        --draft->count;
+        memmove(rule, rule + 1, (draft->count - (size_t)row) * sizeof(*rule));
+        draft->rules[draft->count] = (struct policy_rule){0};
+        if (row == (int)draft->count)
+            --row;
+    } else {
+        int next = row + (action == D_UP ? -1 : 1);
+        if (next < 0 || next >= (int)draft->count)
+            return;
+        struct policy_rule *other = &draft->rules[next];
+        struct policy_rule copy = *rule;
+        *rule = *other;
+        *other = copy;
+        other->priority = rule->priority;
+        rule->priority = copy.priority;
+        row = next;
+    }
+    ws->dirty = true;
+    render(window, ws, row);
+}
+
+static void refresh(HWND window, struct workspace *ws) {
+    if (ws->operation && WaitForSingleObject(ws->operation, 0) == WAIT_OBJECT_0) {
+        DWORD exit_code = 0;
+        GetExitCodeProcess(ws->operation, &exit_code);
+        CloseHandle(ws->operation);
+        ws->operation = NULL;
+        if (exit_code && exit_code != 2)
+            MessageBoxA(window, "The service manager could not complete this operation.", "Policy", MB_ICONERROR);
+    }
+    struct control_status view;
+    control_status_read(&view);
+    char status[1024], heading[160];
+    control_status_format(&view, status, sizeof(status));
+    char previous[1024];
+    GetDlgItemTextA(window, D_STATUS, previous, sizeof(previous));
+    if (strcmp(previous, status)) {
+        int scroll = (int)SendDlgItemMessageA(window, D_STATUS, EM_GETFIRSTVISIBLELINE, 0, 0);
+        SetDlgItemTextA(window, D_STATUS, status);
+        SendDlgItemMessageA(window, D_STATUS, EM_LINESCROLL, 0, scroll);
+    }
+    ws->managed = !managed_policy_read(&ws->installed);
+    bool ready = control_status_engine_ready(&view);
+    bool active = ws->managed && ready && deployment_matches(&view.configured, &view.managed.deployment);
+    bool trial = ws->managed && ws->installed.expiry_ms;
+    snprintf(heading, sizeof(heading), "%s\r\n%s", ready ? "Driver ready" : "Driver not confirmed",
+        ws->operation ? "Management in progress" : active ? "Policy applied" :
+        ws->managed ? "Policy not confirmed" : "No managed v3 policy");
+    if (trial && !ws->operation) {
+        FILETIME time;
+        GetSystemTimeAsFileTime(&time);
+        uint64_t now = ((((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime) / 10000) - UINT64_C(11644473600000);
+        uint64_t left = ws->installed.expiry_ms > now ? (ws->installed.expiry_ms - now + 999) / 1000 : 0;
+        snprintf(heading, sizeof(heading), "%s\r\nTrial remaining: %llu:%02llu",
+            active ? "Trial applied" : "Trial not confirmed", (unsigned long long)(left / 60),
+            (unsigned long long)(left % 60));
+    }
+    SetDlgItemTextA(window, D_STATE, heading);
+    bool available = !ws->operation && ws->managed;
+    bool saved = available && !trial && !ws->dirty && ws->folder[0];
+    enable(window, D_START, !ws->operation && view.service.dwCurrentState == SERVICE_STOPPED);
+    enable(window, D_STOP, !ws->operation && view.service.dwCurrentState == SERVICE_RUNNING);
+    enable(window, D_APPLY, saved);
+    enable(window, D_TRY, saved && active && ws->installed.supports_trial);
+    enable(window, D_KEEP, available && trial && active);
+    enable(window, D_EXTEND, available && trial && active && ws->installed.supports_extension);
+    enable(window, D_ROLLBACK, available);
+    enable(window, D_HISTORY, available && !trial && ws->installed.supports_history);
+}
+
+static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    struct workspace *ws = (struct workspace *)GetWindowLongPtrW(window, DWLP_USER);
+    if (message == WM_INITDIALOG) {
+        ws = (struct workspace *)lp;
+        SetWindowLongPtrW(window, DWLP_USER, lp);
+        SetWindowTextA(window, "GoodbyeDPI " GOODBYEDPI_VERSION "   /   Control center");
+        const char *presets[] = {"default", "keep-http3"};
+        const char *defaults[] = {"inherit", "pass"};
+        combo(window, D_PRESET, presets, 2, 0);
+        combo(window, D_DEFAULT, defaults, 2, 0);
+        render(window, ws, -1);
+        refresh(window, ws);
+        SetTimer(window, 1, 1500, NULL);
+        return TRUE;
+    }
+    if (!ws)
+        return FALSE;
+    if (message == WM_TIMER) {
+        refresh(window, ws);
+        return TRUE;
+    }
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        if (discard(window, ws))
+            EndDialog(window, IDCANCEL);
+        return TRUE;
+    }
+    if (message != WM_COMMAND)
+        return FALSE;
+    int id = LOWORD(wp);
+    switch (id) {
+        case D_RULES:
+            update_selection(window, ws);
+            if (HIWORD(wp) == LBN_DBLCLK)
+                change_rule(window, ws, D_EDIT);
+            else
+                return TRUE;
+            break;
+        case D_PRESET: case D_DEFAULT: case D_OBSERVE:
+            if (id != D_OBSERVE && HIWORD(wp) != CBN_SELCHANGE)
+                return FALSE;
+            ws->draft.preset = (enum builtin_profile_id)selection(window, D_PRESET);
+            ws->draft.unmatched = (enum policy_mode)selection(window, D_DEFAULT);
+            ws->draft.base.observe_tls = IsDlgButtonChecked(window, D_OBSERVE) == BST_CHECKED;
+            ws->dirty = true;
+            SetDlgItemTextA(window, D_PATH, "Unsaved changes. Save a copy before applying.");
+            break;
+        case D_NEW: case D_OPEN: case D_SAVE: file_action(window, ws, id); break;
+        case D_ADD: case D_EDIT: case D_REMOVE: case D_UP: case D_DOWN: change_rule(window, ws, id); break;
+        case D_SETUP: setup_show(window); break;
+        case D_START: case D_STOP: control_from_tray(window, id == D_START, true); break;
+        case D_CHECK: probe_show(window, ws->read_context); break;
+        case D_HISTORY: case D_APPLY: case D_TRY: case D_ROLLBACK: case D_KEEP: case D_EXTEND: {
+            if (!IsWindowEnabled(GetDlgItem(window, id)) || ws->operation)
+                return TRUE;
+            enum policy_action action = id == D_HISTORY ? POLICY_HISTORY : id == D_TRY ? POLICY_TRY :
+                id == D_KEEP ? POLICY_CONFIRM : id == D_EXTEND ? POLICY_EXTEND :
+                id == D_ROLLBACK ? POLICY_ROLLBACK : POLICY_APPLY;
+            wchar_t folder[MAX_PATH];
+            if (!MultiByteToWideChar(CP_ACP, 0, ws->folder, -1, folder, MAX_PATH))
+                return TRUE;
+            DWORD result = managed_policy_launch(window, &ws->installed, action, folder, &ws->operation);
+            if (result && result != ERROR_CANCELLED)
+                MessageBoxA(window, "Could not open the policy manager. Refresh and try again.", "Policy", MB_ICONERROR);
+            break;
+        }
+        default: return FALSE;
+    }
+    refresh(window, ws);
+    return TRUE;
+}
+
+void dashboard_show(HWND parent, probe_read_context read_context) {
+    struct workspace *ws = calloc(1, sizeof(*ws));
+    if (!ws)
+        return;
+    ws->read_context = read_context;
+    if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_DASH), parent, dashboard_proc, (LPARAM)ws) == -1)
+        MessageBoxA(parent, "Cannot open the control center.", "GoodbyeDPI", MB_ICONERROR);
+    if (ws->operation)
+        CloseHandle(ws->operation);
+    policy_release(&ws->draft);
+    free(ws);
+}

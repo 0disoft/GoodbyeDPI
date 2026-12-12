@@ -3,6 +3,7 @@
 #ifdef APP_CONTROL
 #include <windows.h>
 #include "probe-dialog.h"
+#include "dashboard.rc"
 #define APP_FILE "goodbyedpi-control.exe"
 1 24 "control.exe.manifest"
 

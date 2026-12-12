@@ -14,7 +14,8 @@ function Confirm-PolicyChange($Review) {
     }
     $title = 'Review GoodbyeDPI policy'
     if ($Review.Target) {
-        $title = 'Review GoodbyeDPI rollback'
+        $title = if ($Review.SourceGeneration) { "Restore GoodbyeDPI generation $($Review.SourceGeneration)" }
+                 else { 'Review GoodbyeDPI rollback' }
         $lines += @('', "Target build: $($Review.Target.Build)", "Version: $($Review.Target.Version)")
         if ($Review.Target.Policy) { $lines += "Target policy: $($Review.Target.Policy)" }
         else { $lines += "Target profile: $($Review.Target.Profile)" }
@@ -110,4 +111,46 @@ function Show-Comparison($Comparison) {
     Write-Output "Keep: -Action ConfirmPolicy -ExpectedGeneration $number"
     Write-Output "Extend: -Action ExtendPolicy -ExpectedGeneration $number -ExpectedExpiryMs $($Comparison.ExpiresAtUnixMs) -TemporarySeconds 300"
     Write-Output "Revert: -Action Rollback -ExpectedGeneration $number"
+}
+
+function Select-HistorySnapshot($HistoryView) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $form = New-Object Windows.Forms.Form
+    try {
+        $form.Text = 'GoodbyeDPI deployment history'
+        $form.StartPosition = 'CenterScreen'
+        $form.ClientSize = [Drawing.Size]::new(650,330)
+        $form.FormBorderStyle = 'FixedDialog'
+        $form.MaximizeBox = $false
+        $list = New-Object Windows.Forms.ListView
+        $list.SetBounds(12,12,626,262)
+        $list.View = 'Details'
+        $list.FullRowSelect = $true
+        $list.MultiSelect = $false
+        foreach ($name in 'Generation','State','Build','Policy') {
+            [void]$list.Columns.Add($name,$(if ($name -in 'Build','Policy') { 210 } else { 86 }))
+        }
+        foreach ($row in $HistoryView.Snapshots) {
+            $item = $list.Items.Add([string]$row.Generation)
+            [void]$item.SubItems.Add($(if ($row.Active) { 'Active' } else { 'Saved' }))
+            [void]$item.SubItems.Add([string]$row.BuildId)
+            [void]$item.SubItems.Add([string]$row.PolicyId)
+            if (!$row.Active) { $item.Tag = [string]$row.Generation }
+        }
+        $review = New-Object Windows.Forms.Button
+        $review.Text = 'Review restore...'
+        $review.SetBounds(394,287,130,30)
+        $review.Enabled = $false
+        $review.DialogResult = 'OK'
+        $list.add_SelectedIndexChanged({
+            $review.Enabled = $list.SelectedItems.Count -eq 1 -and [bool]$list.SelectedItems[0].Tag
+        })
+        $cancel = New-Object Windows.Forms.Button
+        $cancel.Text = 'Close'
+        $cancel.SetBounds(534,287,104,30)
+        $cancel.DialogResult = 'Cancel'
+        $form.CancelButton = $cancel
+        $form.Controls.AddRange(@($list,$review,$cancel))
+        if ($form.ShowDialog() -eq 'OK') { $list.SelectedItems[0].Tag }
+    } finally { $form.Dispose() }
 }

@@ -274,6 +274,7 @@ DWORD managed_policy_read(struct managed_policy *policy) {
         return result;
     if (!protected_manager(root, revisions, directory, policy->manager))
         return ERROR_ACCESS_DENIED;
+    policy->supports_history = has_manager_version(directory, 2, 5);
     policy->supports_trial = has_manager_version(directory, 2, 1);
     policy->expiry_ms = policy->supports_trial ? deployment_expiry_ms(&policy->deployment) : 0;
     policy->supports_extension = policy->expiry_ms && has_manager_version(directory, 2, 2);
@@ -294,10 +295,13 @@ static DWORD choose_settings_folder(HWND window, wchar_t path[MAX_PATH]) {
     return result;
 }
 
-DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, HANDLE *process) {
+DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, const wchar_t *draft, HANDLE *process) {
     wchar_t settings[MAX_PATH] = L"", arguments[2 * MAX_PATH + 256];
     bool select_folder = action == POLICY_APPLY || action == POLICY_TRY;
-    if (select_folder) {
+    if (select_folder && draft) {
+        if (FAILED(StringCchCopyW(settings, MAX_PATH, draft)))
+            return ERROR_BUFFER_OVERFLOW;
+    } else if (select_folder) {
         DWORD result = choose_settings_folder(window, settings);
         if (result)
             return result;
@@ -308,7 +312,7 @@ DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, en
     if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
             L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" "
             L"-Action %ls -ReviewInDialog -ExpectedGeneration %llu",
-            policy->manager, action == POLICY_ROLLBACK ? L"Rollback" :
+            policy->manager, action == POLICY_HISTORY ? L"Restore" : action == POLICY_ROLLBACK ? L"Rollback" :
                 action == POLICY_CONFIRM ? L"ConfirmPolicy" : action == POLICY_EXTEND ? L"ExtendPolicy" : L"ActivatePolicy",
             (unsigned long long)policy->deployment.generation)) ||
         (action == POLICY_EXTEND && FAILED(StringCchPrintfW(arguments + wcslen(arguments),

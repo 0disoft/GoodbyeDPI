@@ -61,7 +61,7 @@ $sealName = 'package-integrity.psd1'
 $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
-$policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback','ConfirmPolicy','ExtendPolicy'
+$policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback','Restore','ConfirmPolicy','ExtendPolicy'
 $operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','ConfirmPolicy','ExtendPolicy','Install','Update','Rollback','Restore','Recover') {
     [pscustomobject]@{ Result = $null; RequestedGeneration = $null; LiveActivation = $null; Recovery = 'none' }
 }
@@ -73,7 +73,7 @@ try {
     if (($PSBoundParameters.ContainsKey('ExpectedStatus') -and (!$compare -or $ExpectedStatus.Count -notin 1,$Targets.Count)) -or
         ($compare -ne $PSBoundParameters.ContainsKey('Targets')) -or
         ($compare -and (!$TemporarySeconds -or !$SettingsDirectory -or $Profile -or $ExpectedRevision)) -or
-        (($Action -in 'PreviewRestore','Restore') -ne [bool]$Generation) -or
+        (($Action -in 'PreviewRestore','Restore') -ne [bool]$Generation -and !($policyDialog -and $Action -eq 'Restore')) -or
         (($KeepGeneration -or $PSBoundParameters.ContainsKey('KeepLast')) -and $Action -notin 'PreviewPrune','Prune') -or
         ($Action -eq 'Prune' -and !$ExpectedReview) -or
         ($Action -in 'ConfirmPolicy','ExtendPolicy' -and !$ExpectedGeneration) -or
@@ -82,7 +82,7 @@ try {
         ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy','ExtendPolicy','ComparePolicy' -or $Restart)) -or
         ($WaitForConvergence -and $Action -notin 'ActivatePolicy','Rollback') -or
         ($ExpectedReview -and !$compare -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback','Restore','Prune') -or
-        ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','ConfirmPolicy','ExtendPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
+        ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','Restore','ConfirmPolicy','ExtendPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
         ($Json -and !$compare -and !$operation -and !$historyAction -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
         ($ExpectedGeneration -and ($ExpectedRevision -or !$compare -and !$historyAction -and $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy','ExtendPolicy')) -or
         ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','PreviewRestore','Restore')) {
@@ -180,7 +180,21 @@ try {
             return
         }
         if ($policyDialog -and $Action -notin 'ConfirmPolicy','ExtendPolicy') {
-            $previewAction = if ($Action -eq 'Rollback') { 'PreviewRollback' } else { 'PreviewPolicy' }
+            if ($Action -eq 'Restore' -and !$Generation) {
+                $snapshots = Invoke-DeploymentAction $service 'History'
+                $lock.Dispose()
+                $lock = $null
+                $Generation = Select-HistorySnapshot $snapshots
+                if (!$Generation) { return }
+                Assert-Directory $root
+                Assert-ProtectedRoot $root
+                $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'Open', 'ReadWrite', 'None')
+                if (Test-Path -LiteralPath $journal) { throw 'A service change is pending recovery.' }
+                $service = Get-ManagedService
+            }
+            $previewAction = if ($Action -eq 'Rollback') { 'PreviewRollback' }
+                             elseif ($Action -eq 'Restore') { 'PreviewRestore' }
+                             else { 'PreviewPolicy' }
             $review = Invoke-DeploymentAction $service $previewAction
             $lock.Dispose()
             $lock = $null

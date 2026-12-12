@@ -149,6 +149,44 @@ function Test-History {
     $next = & $manager PreviewRollback -Json | ConvertFrom-Json
     if ($next.Target.Policy -cne $list.Snapshots[0].PolicyId) { throw 'Prune broke rollback.' }
     $null = & $manager PreviewRestore -Generation $source -Json
+    if ($version -ge [version]'2.5') {
+        # Drive the actual picker, substituting only the user confirmation and final result.
+        $script = Join-Path $fixture.FullName 'restore-dialog.ps1'
+        $text = Get-Content -LiteralPath $manager -Raw
+        $tokens = $errors = $null
+        $tree = [Management.Automation.Language.Parser]::ParseInput($text,[ref]$tokens,[ref]$errors)
+        if ($errors) { throw ($errors | Out-String) }
+        foreach ($name in 'Show-PolicyResult','Confirm-PolicyChange') {
+            $node = $tree.Find({ param($n)
+                $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name
+            }, $false)
+            $replacement = if ($name -eq 'Show-PolicyResult') { 'function Show-PolicyResult($Receipt,$Message) { $Receipt | ConvertTo-Json }' }
+                else { 'function Confirm-PolicyChange($Review) { $Review.Action -eq "Restore" -and $Review.SourceGeneration -eq "' + $source + '" }' }
+            $text = $text.Remove($node.Extent.StartOffset,$node.Extent.Text.Length).Insert($node.Extent.StartOffset,$replacement)
+        }
+        $hook = '$form.add_Shown({
+            $unlocked = [IO.File]::Open((Join-Path $root "manage.lock"), "Open", "Read", "None")
+            $unlocked.Dispose()
+            foreach ($item in $list.Items) {
+                if ($item.Tag -eq "SELECTED_GENERATION") {
+                    $item.Selected = $true
+                    $review.PerformClick()
+                    break
+                }
+            }
+            if ($form.DialogResult -ne "OK") { $form.Close() }
+        })'
+        $anchor = '        if ($form.ShowDialog()'
+        if (!$text.Contains($anchor)) { throw 'Missing history form.' }
+        [IO.File]::WriteAllText($script,$text.Replace($anchor,$hook.Replace('SELECTED_GENERATION',$source) + [Environment]::NewLine + $anchor))
+        $args = "-Action Restore -ExpectedGeneration $($current.engine.policy_generation)"
+        $restored = (Invoke-JsonManager $script $args -Dialog).Result
+        if (!$restored.Converged -or [uint64]$restored.AppliedGeneration -le [uint64]$current.engine.policy_generation -or
+            (Read-Status).configured_deployment.policy_id -cne $original.configured_deployment.policy_id) {
+            throw 'The dashboard restore did not apply the reviewed snapshot.'
+        }
+        Write-Output 'History picker and reviewed restore passed.'
+    }
     Write-Output 'History, selected restore, retained snapshots and reviewed cleanup passed.'
 }
 

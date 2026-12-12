@@ -117,6 +117,33 @@ include = pass.txt
         second.write_text(first.read_text(encoding="ascii").replace("include.txt", "equivalent.txt")
                           .replace("exclude.txt", "pass.txt").replace("http-host-case", "pass"), encoding="ascii")
         run(benchmark, "verify-policy-sharing", first, second)
+        copy = directory / "editable copy"
+        original = native.encode("utf-8")
+        path.write_bytes(original)
+        run(control, "--copy-policy", path, copy)
+        run(control, "--copy-policy", path, copy, expected=11)
+        assert path.read_bytes() == original
+        assert json.loads(run(control, "--preview-policy-json", copy / "policy.ini")) == report
+        run(benchmark, "verify-managed-policy", copy / "policy.ini")
+        run(benchmark, "verify-policy-evaluator", copy / "policy.ini")
+        assert json.loads(run(control, "--analyze-policy-json", second))["rules"][0]["duplicates"] == 1
+        analysis = json.loads(run(control, "--analyze-policy-json", path))
+        assert analysis["editable"] and analysis["rules"][1]["overlap"]
+        assert analysis["rules"][1]["first_overlap"] == "bypass" and not analysis["rules"][1]["shadowed"]
+        def conflicts(earlier, later, extra=""):
+            path.write_text(header + "[policy early]\npriority = 1\nmode = pass\nprotocol = " + earlier +
+                            "\ninclude = include.txt\n" + extra + "[policy later]\npriority = 2\nmode = pass\n"
+                            "include = pass.txt\nprotocol = " + later + "\n", encoding="ascii")
+            return json.loads(run(control, "--analyze-policy-json", path))["rules"][1]
+
+        assert conflicts("both", "http")["shadowed"]
+        assert conflicts("http", "both")["overlap"] and not conflicts("http", "both")["shadowed"]
+        assert not conflicts("tls", "http")["first_overlap"]
+        assert not conflicts("both", "both", "exclude = pass.txt\n")["first_overlap"]
+        (directory / "hole.txt").write_text("child.pass.example.test\n", encoding="ascii")
+        assert conflicts("both", "both", "exclude = hole.txt\n")["overlap"]
+        path.write_text(native + "exclude = pass.txt\n", encoding="ascii")
+        assert json.loads(run(control, "--analyze-policy-json", path))["rules"][0]["empty"]
         for candidate in (first, second):
             assert json.loads(run(control, "--preview-policy-json", candidate))["reload_contract"]["comparison_key"] == key
         for changed in (native.replace("keep-http3", "default"), native.replace("observe-tls = true", "observe-tls = false")):

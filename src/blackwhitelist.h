@@ -15,7 +15,7 @@ struct domain_list {
     char **names;
     size_t count;
     size_t capacity;
-    size_t shortest, longest;
+    size_t shortest, longest, duplicates;
     struct shared_domain_list *shared;
 };
 
@@ -26,6 +26,7 @@ struct domain_policy {
 
 enum domain_match { DOMAIN_ALLOWED, DOMAIN_EXCLUDED, DOMAIN_NOT_INCLUDED, DOMAIN_UNRESOLVED };
 
+bool domain_list_append(struct domain_list *list, struct text_span host);
 bool domain_list_load(struct domain_list *list, const char *filename);
 void domain_policy_sort(struct domain_policy *policy);
 // Share sorted lists during policy preparation. Only the policy owner mutates the pool.
