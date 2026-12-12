@@ -9,9 +9,20 @@ function Read-SettingsDocument([string] $Path) {
     $document
 }
 
-function Write-NewSettingsFile([string] $Path, [byte[]] $Bytes) {
-    $stream = [IO.File]::Open($Path,'CreateNew','Write','None')
-    try { $stream.Write($Bytes,0,$Bytes.Length) } finally { $stream.Dispose() }
+function Write-NewSettingsFile([string] $Path, [byte[]] $Bytes, [switch] $Publish) {
+    $output = if ($Publish) {
+        [IO.Path]::Combine([IO.Path]::GetDirectoryName($Path), [IO.Path]::GetRandomFileName())
+    } else { $Path }
+    $stream = [IO.File]::Open($output,'CreateNew','Write','None')
+    try {
+        try {
+            $stream.Write($Bytes,0,$Bytes.Length)
+            if ($Publish) { $stream.Flush($true) }
+        } finally { $stream.Dispose() }
+        if ($Publish) { [IO.File]::Move($output,$Path) }
+    } finally {
+        if ($Publish -and [IO.File]::Exists($output)) { [IO.File]::Delete($output) }
+    }
 }
 
 function New-PolicyBundle($Active, [string] $PolicyId) {
@@ -67,7 +78,7 @@ function Export-PolicyBundle($Active, [string] $Path) {
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($bundle | ConvertTo-Json -Depth 7 -Compress))
     if ($bytes.Length -gt 16MB) { throw 'Bundle exceeds 16 MiB.' }
-    Write-NewSettingsFile ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)) $bytes
+    Write-NewSettingsFile ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)) $bytes -Publish
     [pscustomobject]@{ SchemaVersion = 1; Result = 'exported'; Files = $total; Bytes = $bytes.Length }
 }
 

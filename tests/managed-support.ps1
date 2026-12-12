@@ -38,8 +38,16 @@ try {
     if ($raw -match 'private|pid|https|profile|message' -or $report.runtime -or
         $report.management.code -ne 'stale_review' -or !$report.management.failed -or
         $report.connection.baseline.http_status -ne 204) { throw 'Failed to minimize report.' }
+    $before = @(Get-ChildItem -LiteralPath $folder.FullName -Force -Name)
     try { Export-SupportReport ''; throw 'Overwrote support file.' }
     catch [IO.IOException] {}
+    $after = @(Get-ChildItem -LiteralPath $folder.FullName -Force -Name)
+    if ((Compare-Object $before $after) -or (Get-Content $ReportPath -Raw) -cne $raw) {
+        throw 'Failed export left temporary files or changed the previous report.'
+    }
+    [IO.File]::Delete($ReportPath)
+    $null = Export-SupportReport ''
+    if ((Get-Content $ReportPath -Raw) -cne $raw) { throw 'Retry produced an incomplete report.' }
     $batch = @{ schema_version=1; stable=$false; generation=$null; results=@(
         ($sample + @{index=1;transport='winhttp_direct_tcp';explanation='private.example'}),
         @{ index=2; transport='winhttp_direct_tcp'; elapsed_ms=37; http_status=$null; windows_error=12029

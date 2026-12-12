@@ -116,6 +116,6 @@ function Export-SupportReport([string] $Package) {
     if ($ComparisonPath) { $report.connection = Get-SupportComparison (Read-SupportInput $ComparisonPath) }
     if ($ReceiptPath) { $report.management = Get-SupportReceipt (Read-SupportInput $ReceiptPath) }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 10))
-    Write-NewSettingsFile ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)) $bytes
+    Write-NewSettingsFile ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)) $bytes -Publish
     [pscustomobject]@{ Result = 'exported'; Bytes = $bytes.Length; Sections = @($report.Keys | Select-Object -Skip 2) }
 }
