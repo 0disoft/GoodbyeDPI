@@ -287,9 +287,9 @@ bool policy_reload_compatible(const struct policy_set *previous, const struct po
 
 // Immutable snapshots keep rule bits, never pointers into shared domain storage.
 // Hash collisions only admit extra candidates. The original matcher verifies each hit.
-_Static_assert(POLICY_LIMIT <= 32, "The domain index uses one bit per rule");
+enum { INDEX_WORDS = (POLICY_LIMIT + 31) / 32 };
 struct policy_index {
-    uint32_t mask;
+    uint32_t mask, words;
     uint32_t buckets[];
 };
 
@@ -307,14 +307,17 @@ void policy_build_index(struct policy_set *policy) {
             return;
         entries += count;
     }
-    // Cap bucket storage at 256 KiB per snapshot, even with 32 maximum-size lists.
+    // Cap bucket storage at 256 KiB per snapshot, including all words in each bucket.
+    uint32_t words = (uint32_t)((policy->count + 31) / 32);
     uint32_t slots = 64;
-    while (slots < entries && slots < (1u << 16))
+    // Two hashes per name. Reserve headroom for collisions when the budget allows.
+    while (slots < entries * 4 && slots * 2 * words <= (1u << 16))
         slots *= 2;
-    struct policy_index *index = calloc(1, sizeof(*index) + slots * sizeof(uint32_t));
+    struct policy_index *index = calloc(1, sizeof(*index) + slots * words * sizeof(uint32_t));
     if (!index)
         return;
     index->mask = slots - 1;
+    index->words = words;
     for (size_t i = 1; i < policy->count; ++i) {
         const struct domain_list *list = &policy->rules[i].domains.include;
         for (size_t j = 0; j < list->count; ++j) {
@@ -322,8 +325,9 @@ void policy_build_index(struct policy_set *policy) {
             uint32_t hash = UINT32_C(2166136261);
             for (size_t k = strlen(name); k; --k)
                 hash = suffix_step(hash, name[k - 1]);
-            index->buckets[hash & index->mask] |= UINT32_C(1) << i;
-            index->buckets[(hash >> 14) & index->mask] |= UINT32_C(1) << i;
+            uint32_t bit = UINT32_C(1) << (i % 32);
+            index->buckets[(hash & index->mask) * words + i / 32] |= bit;
+            index->buckets[((hash >> 14) & index->mask) * words + i / 32] |= bit;
         }
     }
     policy->index = index;
@@ -337,6 +341,30 @@ static uint32_t candidate_rules(const struct policy_index *index, const char *na
             candidates |= index->buckets[hash & index->mask] & index->buckets[(hash >> 14) & index->mask];
     }
     return candidates;
+}
+
+// Keep the single-word fast path independent of large-policy traversal.
+static const struct policy_rule *match_large(const struct policy_set *policy, enum policy_protocol protocol,
+                                              const char *name) {
+    const struct policy_index *index = policy->index;
+    uint32_t bits[INDEX_WORDS] = {0}, hash = UINT32_C(2166136261);
+    for (size_t k = strlen(name); k; --k) {
+        hash = suffix_step(hash, name[k - 1]);
+        if (k != 1 && name[k - 2] != '.')
+            continue;
+        const uint32_t *a = index->buckets + (hash & index->mask) * index->words;
+        const uint32_t *b = index->buckets + ((hash >> 14) & index->mask) * index->words;
+        for (size_t w = 0; w < index->words; ++w)
+            bits[w] |= a[w] & b[w];
+    }
+    for (size_t w = 0; w < index->words; ++w) {
+        for (uint32_t mask = bits[w]; mask; mask &= mask - 1) {
+            const struct policy_rule *rule = &policy->rules[32 * w + (size_t)__builtin_ctz(mask)];
+            if ((rule->protocol & protocol) && domain_policy_match_normalized(&rule->domains, name) == DOMAIN_ALLOWED)
+                return rule;
+        }
+    }
+    return NULL;
 }
 
 enum policy_host_status { POLICY_HOST_MISSING, POLICY_HOST_INVALID, POLICY_HOST_VALID };
@@ -363,6 +391,8 @@ static struct policy_match match_policy(const struct policy_set *policy, enum po
             continue;
         }
         // Pay for suffix hashing only when the first rule did not match.
+        if (!i && policy->index->words > 1)
+            return (struct policy_match){match_large(policy, protocol, name), POLICY_HOST_VALID};
         if (!i)
             candidates = candidate_rules(policy->index, name);
         if (!candidates)

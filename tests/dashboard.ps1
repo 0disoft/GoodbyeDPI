@@ -35,7 +35,7 @@ public class DashboardTest {
         return edit;
     }
     public static string Read(IntPtr hwnd) {
-        StringBuilder value = new StringBuilder(2048);
+        StringBuilder value = new StringBuilder(90000);
         SendMessage(hwnd, 13, value.Capacity, value);
         return value.ToString();
     }
@@ -145,6 +145,29 @@ try {
     $file = Join-Path $copy 'policy.ini'
     Wait-Condition { (Read-Field $main 325) -eq $copy -and (Test-Path -LiteralPath $file) }
     Send-Command $main 312
+    Wait-Condition { (Read-Field $main 324) -like 'No rules*' }
+    Choose-File 313 $file
+    Wait-Condition { (Read-Field $main 324) -like '*general: overlaps narrow*' }
+    $large = Join-Path $copy 'large.ini'
+    $lines = @('version = 3','activation = next-evaluation','preset = default','unmatched = pass')
+    $lines += foreach ($i in 1..256) {
+        "[policy row-$i]", "priority = $i", 'protocol = http', 'mode = pass', 'include = rule-01-include.txt'
+    }
+    $lines | Set-Content -LiteralPath $large -Encoding ASCII
+    Choose-File 313 $large
+    Wait-Condition { (Read-Field $main 324) -like '*row-256: fully shadowed*row-1*' }
+    if ([DashboardTest]::IsWindowEnabled([DashboardTest]::GetDlgItem($main,319))) { throw 'Enabled add at capacity.' }
+    Send-Command $main 323
+    Wait-Condition { (Read-Field $main 324) -like '*row-256: fully shadowed*row-2*' }
+    Send-Command $main 322
+    Wait-Condition { (Read-Field $main 324) -like '*row-256: fully shadowed*row-1*' }
+    Send-Command $main 312
+    Wait-Condition {
+        $child = [DashboardTest]::GetLastActivePopup($main)
+        $child -ne $main -and [DashboardTest]::IsWindowVisible($child) -and
+            [DashboardTest]::GetDlgItem($child,6) -ne [IntPtr]::Zero -and ![DashboardTest]::IsWindowEnabled($main)
+    }
+    Send-Command ([DashboardTest]::GetLastActivePopup($main)) 6
     Wait-Condition { (Read-Field $main 324) -like 'No rules*' }
     Choose-File 313 $file
     Wait-Condition { (Read-Field $main 324) -like '*general: overlaps narrow*' }

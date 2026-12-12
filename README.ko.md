@@ -286,7 +286,7 @@ $r | ConvertTo-Json -Depth 12
 .\manage.ps1 ImportBundle -BundlePath .\home.json -ExpectedGeneration $r.ActiveGeneration -ExpectedReview $r.ReviewToken
 ```
 
-공통 목록과 규칙을 재사용하려면 아래 내용을 `recipe.json`으로 저장하세요. 정책별로 `preset`, `unmatched`, `observe-tls`를 덮어쓸 수 있습니다. BuildPolicy는 선택한 규칙을 배열 순서대로 최대 32개까지 구성하고 동봉된 컨트롤러로 검증한 뒤 독립된 v3 폴더로 저장합니다. 원본 변경 사항을 반영하려면 새 폴더로 다시 생성하세요.
+공통 목록과 규칙을 재사용하려면 아래 내용을 `recipe.json`으로 저장하세요. 정책별로 `preset`, `unmatched`, `observe-tls`를 덮어쓸 수 있습니다. BuildPolicy는 선택한 규칙을 배열 순서대로 최대 256개까지 구성하고 동봉된 컨트롤러로 검증한 뒤 독립된 v3 폴더로 저장합니다. 원본 변경 사항을 반영하려면 새 폴더로 다시 생성하세요.
 
 ```json
 {
@@ -302,6 +302,14 @@ $r | ConvertTo-Json -Depth 12
 .\manage.ps1 BuildPolicy -RecipePath .\recipe.json -Profile home -SettingsDirectory .\home-policy
 .\manage.ps1 PreviewPolicy -SettingsDirectory .\home-policy -Json
 ```
+
+### 대규모 정책 (v2.12)
+
+네이티브 v3 정책과 편집기, 레시피에서 최대 256개 규칙을 사용할 수 있습니다. 번들은 기존 용량 제한 안에서 policy.ini와 정규화된 목록 파일 최대 512개를 담습니다. 32개를 초과하는 정책을 적용하기 전에 서비스와 컨트롤러를 함께 업데이트하세요. v2.11로 되돌릴 때는 먼저 규칙이 32개 이하인 스냅샷을 복원하세요.
+
+편집기는 백그라운드에서 규칙 충돌을 검사하며 처음 변경된 위치 앞의 분석 결과는 재사용합니다. **Analyzing rules...** 표시가 사라진 뒤 결과를 확인하세요. 엔진은 33개부터 색인 버킷마다 32비트 워드를 추가하며 전체 버킷 용량은 정책당 최대 256KiB로 유지합니다.
+
+`tests/compare-policy-benchmark.py`에 `--large`를 추가하면 33·64·128·256개 규칙을 동일 빌드의 순차 평가와 비교합니다. 이전 빌드를 지정하면 `--require-targets`는 기존 9개 검색 사례의 변화율 중앙값이 5% 넘게 악화되는지도 확인합니다. 일회용 VM에서 `tests/measure-live-reload.ps1`에 패키지 경로와 부하 테스트 실행 파일, `-RuleCount 256 -SwitchCount 100`을 지정하면 전환별 프로세스 전용 메모리와 네 번째 전환 이후의 증감량을 기록합니다. 짧은 측정만으로 장기 메모리 안정성을 판단할 수는 없습니다.
 
 ### 편집 중인 정책 설명과 반복 비교 (v2.11)
 

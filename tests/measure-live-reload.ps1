@@ -4,8 +4,8 @@
 param(
     [Parameter(Mandatory)][string] $PackageDirectory,
     [Parameter(Mandatory)][string] $LoadTestEngine,
-    [ValidateRange(1,32)][int] $RuleCount = 1,
-    [ValidateRange(4,100)][int] $SwitchCount = 4
+    [ValidateRange(1,256)][int] $RuleCount = 1,
+    [ValidateRange(4,1000)][int] $SwitchCount = 4
 )
 
 $ErrorActionPreference = 'Stop'
@@ -162,7 +162,7 @@ function Add-Lanes([bool] $Renamed) {
     }
 }
 
-function Record-Activation($Activation, [string] $Expected, [double] $WallMs, [long] $Traffic) {
+function Record-Activation($Status, $Activation, [string] $Expected, [double] $WallMs, [long] $Traffic) {
     $metrics = $Activation.metrics
     if ($Activation.result -cne $Expected -or ($Activation.generation -notmatch '^[1-9][0-9]*$') -or
         !$metrics -or $metrics.PSObject.Properties['slot_capacity'] -or
@@ -171,6 +171,7 @@ function Record-Activation($Activation, [string] $Expected, [double] $WallMs, [l
         throw "Invalid $Expected measurement: $($Activation | ConvertTo-Json -Compress -Depth 6)"
     }
     $records.Add([ordered]@{
+        private_bytes = (Get-Process -Id $Status.engine.pid).PrivateMemorySize64
         result = $Expected; generation = $Activation.generation; end_to_end_ms = $WallMs
         verified_exchanges_during_operation = $Traffic; metrics = $metrics
     })
@@ -210,12 +211,18 @@ try {
             $current.engine.send_failures -or $current.engine.packets_consumed -or !$current.engine.packets_sent) {
             throw 'The live switch restarted the service or changed pass-through accounting.'
         }
-        Record-Activation $activation $expected $timer.Elapsed.TotalMilliseconds $verified
+        if ($current.engine.policy_rule_count -ne $RuleCount) { throw "Unexpected rule count." }
+        Record-Activation $current $activation $expected $timer.Elapsed.TotalMilliseconds $verified
         if ($step -lt 4) { Add-Lanes ($step % 2 -eq 0) }
     }
     foreach ($lane in $lanes) { $lane.Dispose() }
     $lanes.Clear()
+    $memory = @($records | ForEach-Object private_bytes)
     [ordered]@{
+        private_bytes = [ordered]@{
+            first = $memory[0]; last = $memory[-1]; peak = ($memory | Measure-Object -Maximum).Maximum
+            growth_after_warmup = $memory[-1] - $memory[3]
+        }
         schema_version = 1; workload = 'managed_policy_dual_stack_loopback'; rule_count = $RuleCount
         version = $original.ProductVersion; architecture = $manifest.architecture; activations = $records
     } | ConvertTo-Json -Depth 8

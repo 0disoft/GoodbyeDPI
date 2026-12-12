@@ -21,18 +21,19 @@ def number(value):
     return parsed
 
 
-def lookup(binary, evaluator):
-    rows = run(binary, "policy-lookup", evaluator)
+def lookup(binary, evaluator, large=False):
+    rows = run(binary, "policy-large" if large else "policy-lookup", evaluator)
+    counts = (33, 64, 128, 256) if large else (1, 8, 32)
     times, decisions = {}, {}
     for row in rows:
         key = row["rules"] + "_" + row["case"]
-        if row["evaluator"] != evaluator or key in times or int(row["checks"]) != 65536:
+        if row["evaluator"] != evaluator or key in times or int(row["checks"]) != (8192 if large else 65536):
             raise ValueError("Unexpected policy lookup result")
         times[key] = number(row["ns_per_lookup"])
         if not times[key]:
             raise ValueError("Invalid lookup time")
         decisions[key] = row["signature"]
-    if set(times) != {f"{n}_{case}" for n in (1, 8, 32) for case in ("first", "last", "miss")}:
+    if set(times) != {f"{n}_{case}" for n in counts for case in ("first", "last", "miss")}:
         raise ValueError("Missing policy lookup samples")
     return times, decisions
 
@@ -84,6 +85,7 @@ def main():
     parser.add_argument("--live", type=Path, nargs=2, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--require-targets", action="store_true", help="Enforce release lookup targets on a quiet host")
+    parser.add_argument("--large", action="store_true", help="Compare 33 to 256 rules against the same build's reference")
     parser.add_argument("--require-scaling", action="store_true", help="Require a speedup on both 32-rule slow paths")
     args = parser.parse_args()
     if args.repeats < 3:
@@ -94,7 +96,11 @@ def main():
     times = compare(lookup, pair, args.repeats)
     report = {"repeats": args.repeats, "baseline": "previous" if args.baseline else "linear",
               "lookup_ns": times}
+    if args.large:
+        report["large_vs_reference_ns"] = compare(lookup, [(candidate, "reference", True),
+                                                              (candidate, "current", True)], args.repeats)
     if args.baseline:
+        report["median_lookup_change_pct"] = median(row["change_pct"] for row in times.values())
         report["transition"] = compare(replay, pair, args.repeats)
     if args.live:
         (workload, before), (other, after) = map(live, args.live)
@@ -103,8 +109,13 @@ def main():
         report["live_workload"] = dict(zip(("architecture", "rules", "activations"), workload))
         report["live"] = {key: delta(before[key], after[key]) for key in before}
     scaling = all(times[key]["candidate"] < times[key]["baseline"] for key in ("32_last", "32_miss"))
+    if args.large:
+        large = report["large_vs_reference_ns"]
+        scaling = scaling and all(large[key]["candidate"] < large[key]["baseline"] for key in ("256_last", "256_miss"))
     targets = (times["32_miss"]["candidate"] <= 2200 and times["32_last"]["candidate"] <= 2300
                and all(times[f"{n}_first"]["change_pct"] <= 10 for n in (1, 8, 32)))
+    if args.baseline:
+        targets = targets and report["median_lookup_change_pct"] <= 5
     report.update(scaling=scaling, lookup_targets_met=targets)
     print(json.dumps(report, indent=2))
     return int((args.require_scaling and not scaling) or (args.require_targets and not targets))

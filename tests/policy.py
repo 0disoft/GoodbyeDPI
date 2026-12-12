@@ -112,7 +112,7 @@ include = pass.txt
         sections = [
             f"[policy rule-{index}]\npriority = {index}\nprotocol = http\nmode = http-host-case\n"
             f"include = {'include.txt' if index == 32 else 'pass.txt'}\n"
-            for index in range(1, 34)
+            for index in range(1, 258)
         ]
         header = "version = 3\nactivation = next-evaluation\npreset = default\nunmatched = pass\n"
         path.write_text(header + "".join(reversed(sections[:32])), encoding="ascii")
@@ -158,6 +158,31 @@ include = pass.txt
         check_explanation(control, path, "http", domain, "valid", "unmatched", "pass")
         check_explanation(control, path, "http", other, "valid", "rule", "http-host-case",
                           {"id": "collision", "priority": 4})
+        large = []
+        for n in range(1, 257):
+            (directory / f"scope-{n}.txt").write_text(f"node{n}.test\nshared.test\n", encoding="ascii")
+            large.append(f"[policy item-{n}]\npriority = {n}\nprotocol = both\nmode = pass\n"
+                         f"include = scope-{n}.txt\nexclude = exclude.txt\n")
+        for count in (33, 63, 64, 65, 96, 127, 128, 129, 224, 255, 256):
+            path.write_text(header + "".join(reversed(large[:count])), encoding="ascii")
+            run(benchmark, "verify-policy-evaluator", path)
+            trace = json.loads(run(control, "--trace-policy-json", path, "tls", f"sub.node{count}.test"))
+            assert len(trace["steps"]) == count and trace["rule"]["id"] == f"item-{count}", trace
+        # Restrict earlier matches across word boundaries using both protocol and exclusions.
+        (directory / "skip.txt").write_text("shared.test\n", encoding="ascii")
+        mixed = [item.replace("both", "http") if n < 65 else
+                 item.replace("exclude.txt", "skip.txt") if n < 256 else item
+                 for n, item in enumerate(large, 1)]
+        path.write_text(header + "".join(mixed), encoding="ascii")
+        run(benchmark, "verify-policy-evaluator", path)
+        check_explanation(control, path, "tls", "shared.test", "valid", "rule", "pass",
+                          {"id": "item-256", "priority": 256})
+        check_explanation(control, path, "http", "shared.test", "valid", "rule", "pass",
+                          {"id": "item-1", "priority": 1})
+        large_copy = directory / "large-copy"
+        run(control, "--copy-policy", path, large_copy)
+        assert len(list(large_copy.iterdir())) == 513
+        run(benchmark, "verify-policy-evaluator", large_copy / "policy.ini")
         path.write_text(header + "".join(sections), encoding="ascii")
         assert not run(control, "--explain-policy-json", path, "http", "example.test", expected=11)
 

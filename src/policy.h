@@ -3,7 +3,7 @@
 
 #include "config.h"
 
-enum { POLICY_LIMIT = 32 };
+enum { POLICY_LIMIT = 256 };
 #define POLICY_CHECK_OPTION "--check-policy"
 #define POLICY_PREVIEW_OPTION "--preview-policy-json"
 #define POLICY_TRACE_OPTION "--trace-policy-json"

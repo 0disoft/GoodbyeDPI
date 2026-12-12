@@ -763,6 +763,24 @@ static int verify_policy_evaluator(const char *path) {
     if (result)
         goto done;
     policy_build_index(&policy);
+    // Check rule identity, even when several rules have the same mode.
+    for (size_t i = 0; i < policy.count; ++i) {
+        const struct domain_policy *scope = &policy.rules[i].domains;
+        const struct domain_list *lists[] = {&scope->include, &scope->exclude};
+        for (size_t j = 0; j < 2; ++j) {
+            if (!lists[j]->count)
+                continue;
+            const char *name = lists[j]->names[0];
+            struct text_span host = {name, strlen(name)};
+            for (enum policy_protocol proto = POLICY_HTTP; proto <= POLICY_TLS; ++proto) {
+                if (policy_trace_host(&policy, proto, host).selected != reference_rule(&policy, proto, host)) {
+                    fprintf(stderr, "Rule identity diverged for list %zu of rule %zu.\n", j, i);
+                    result = 1;
+                    goto done;
+                }
+            }
+        }
+    }
     static const char *const hosts[] = {
         "", "EXAMPLE.test.", " Sub.Example.Test.:443\t", "pass.example.test",
         "excluded.example.test", "child.excluded.example.test", "example.test.evil",
@@ -815,11 +833,12 @@ static bool prepare_lookup_rules(struct policy_set *policy, unsigned count) {
     return true;
 }
 
-static int benchmark_policy_lookup(const char *evaluator) {
+static int benchmark_policy_lookup(const char *evaluator, bool large) {
     bool current = !strcmp(evaluator, "current");
-    enum { LOOKUP_ITERATIONS = 65536, LOOKUP_HOSTS = 8 };
+    enum { LOOKUP_HOSTS = 8 };
+    const unsigned iterations = large ? 8192 : 65536;
     static const char *const scenarios[] = {"first", "last", "miss"};
-    const unsigned counts[] = {1, 8, POLICY_LIMIT};
+    const unsigned counts[] = {1, 8, 32, 33, 64, 128, POLICY_LIMIT};
     LARGE_INTEGER frequency;
     if (!QueryPerformanceFrequency(&frequency))
         return 1;
@@ -828,6 +847,8 @@ static int benchmark_policy_lookup(const char *evaluator) {
     for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
         struct policy_set policy = {0};
         unsigned count = counts[i];
+        if ((count > 32) != large)
+            continue;
         if (!prepare_lookup_rules(&policy, count)) {
             policy_release(&policy);
             return 1;
@@ -850,18 +871,18 @@ static int benchmark_policy_lookup(const char *evaluator) {
             LARGE_INTEGER start, end;
             uint64_t signature = 0;
             QueryPerformanceCounter(&start);
-            for (unsigned j = 0; j < LOOKUP_ITERATIONS; ++j)
+            for (unsigned j = 0; j < iterations; ++j)
                 signature += (unsigned)select_rule(&policy, POLICY_HTTP, hosts[j % LOOKUP_HOSTS]);
             QueryPerformanceCounter(&end);
-            if (signature != (uint64_t)LOOKUP_ITERATIONS * (unsigned)expected) {
+            if (signature != (uint64_t)iterations * (unsigned)expected) {
                 fprintf(stderr, "Unexpected %s-match result with %u rules.\n", scenarios[k], count);
                 policy_release(&policy);
                 return 1;
             }
             double ns_per_lookup = (double)(end.QuadPart - start.QuadPart) * 1e9 /
-                ((double)frequency.QuadPart * LOOKUP_ITERATIONS);
+                ((double)frequency.QuadPart * iterations);
             printf("evaluator=%s rules=%u case=%s checks=%u signature=%" PRIu64 " ns_per_lookup=%.2f\n",
-                   evaluator, count, scenarios[k], (unsigned)LOOKUP_ITERATIONS, signature,
+                   evaluator, count, scenarios[k], (unsigned)iterations, signature,
                    ns_per_lookup);
         }
         policy_release(&policy);
@@ -888,9 +909,9 @@ int main(int argc, char **argv) {
         return verify_managed_policy(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "verify-policy-evaluator") && divert_load())
         return verify_policy_evaluator(argv[2]);
-    if (argc == 3 && !strcmp(argv[1], "policy-lookup") &&
+    if (argc == 3 && (!strcmp(argv[1], "policy-lookup") || !strcmp(argv[1], "policy-large")) &&
         (!strcmp(argv[2], "reference") || !strcmp(argv[2], "current") || !strcmp(argv[2], "linear")))
-        return benchmark_policy_lookup(argv[2]);
+        return benchmark_policy_lookup(argv[2], !strcmp(argv[1], "policy-large"));
     const char *name = argc == 2 ? argv[1] : "mixed";
     if (argc > 2 || !divert_load()) {
         fputs("Use [http|dns4|dns6|mixed|default|tls4|tls6|policy|pass|driver] or "

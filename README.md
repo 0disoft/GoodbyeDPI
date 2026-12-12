@@ -288,7 +288,7 @@ Review the policy, file hashes and restart requirement before applying. A change
 .\manage.ps1 ImportBundle -BundlePath .\home.json -ExpectedGeneration $r.ActiveGeneration -ExpectedReview $r.ReviewToken
 ```
 
-To reuse lists and ordered rules across variants, save this as `recipe.json`. A variant can override `preset`, `unmatched` or `observe-tls`. BuildPolicy validates the selected rules (up to 32) with the bundled controller and writes a standalone v3 directory. Rebuild into a new directory to pick up edits.
+To reuse lists and ordered rules across variants, save this as `recipe.json`. A variant can override `preset`, `unmatched` or `observe-tls`. BuildPolicy validates the selected rules (up to 256) with the bundled controller and writes a standalone v3 directory. Rebuild into a new directory to pick up edits.
 
 ```json
 {
@@ -304,6 +304,14 @@ To reuse lists and ordered rules across variants, save this as `recipe.json`. A 
 .\manage.ps1 BuildPolicy -RecipePath .\recipe.json -Profile home -SettingsDirectory .\home-policy
 .\manage.ps1 PreviewPolicy -SettingsDirectory .\home-policy -Json
 ```
+
+### Large policies (v2.12)
+
+Native v3 policies, the editor and recipes accept up to 256 ordered rules. Bundles can contain policy.ini and up to 512 normalized list files within the existing byte limit. Upgrade the service and controller before applying more than 32 rules. Keep a snapshot with at most 32 rules and restore it before downgrading to v2.11.
+
+The editor checks conflicts in the background. After edits it keeps the results before the first changed position. Wait for **Analyzing rules...** to finish before reviewing conflicts. In the engine, rules 33–256 use additional 32-bit words in each index bucket. The combined bucket budget remains 256 KiB.
+
+Use `--large` with `tests/compare-policy-benchmark.py` to also compare 33, 64, 128 and 256 rules with the candidate's sequential reference. With a previous build, `--require-targets` also checks the median percentage change across nine legacy lookup cases against a 5% regression limit. In a disposable VM run `tests/measure-live-reload.ps1` with the package directory, load-test executable and `-RuleCount 256 -SwitchCount 100` to record process private bytes per switch and growth since switch four. Short runs cannot establish long-term memory stability.
 
 ### Explain a draft and compare repeated checks (v2.11)
 

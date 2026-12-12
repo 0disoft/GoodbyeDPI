@@ -268,8 +268,19 @@ static bool list_matches(const struct domain_list *list, const char *name) {
     size_t length = strlen(name);
     size_t longest = list->longest ? list->longest : SIZE_MAX;
     while (length >= list->shortest) {
-        if (length <= longest && bsearch(&suffix, list->names, list->count, sizeof(*list->names), compare_names))
-            return true;
+        if (length <= longest) {
+            size_t lo = 0, hi = list->count;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2;
+                int order = strcmp(suffix, list->names[mid]);
+                if (!order)
+                    return true;
+                if (order < 0)
+                    hi = mid;
+                else
+                    lo = mid + 1;
+            }
+        }
         const char *dot = strchr(suffix, '.');
         if (!dot)
             break;

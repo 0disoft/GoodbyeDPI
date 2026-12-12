@@ -8,11 +8,15 @@ const char *rule_protocol(enum policy_protocol protocol) {
     return protocol == POLICY_BOTH ? "both" : protocol == POLICY_TLS ? "tls" : "http";
 }
 
+static bool cancelled(volatile LONG *cancel, size_t step) {
+    return cancel && !(step % 64) && InterlockedCompareExchange(cancel, 0, 0);
+}
+
 static bool allows(const struct policy_rule *rule, const char *name) {
     return domain_policy_match_normalized(&rule->domains, name) == DOMAIN_ALLOWED;
 }
 
-struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index) {
+struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index, volatile LONG *cancel) {
     const struct policy_rule *rule = &policy->rules[index];
     const struct domain_policy *scope = &rule->domains;
     struct rule_analysis result = {.empty = true, .shadowed = true,
@@ -26,30 +30,36 @@ struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index)
         // A hole in the earlier rule can admit a descendant of a covered suffix.
         covers[j] = true;
         for (size_t k = 0; k < prior->domains.exclude.count; ++k) {
+            if (cancelled(cancel, k)) return result;
             if (allows(rule, prior->domains.exclude.names[k])) {
                 covers[j] = false;
                 break;
             }
         }
         for (size_t k = 0; j < first && k < prior->domains.include.count; ++k) {
+            if (cancelled(cancel, k)) return result;
             const char *name = prior->domains.include.names[k];
             if (allows(rule, name) && allows(prior, name))
                 first = j;
         }
     }
     for (size_t i = 0; i < scope->include.count; ++i) {
+        if (cancelled(cancel, i)) return result;
         const char *name = scope->include.names[i];
         if (!allows(rule, name))
             continue;
         result.empty = false;
         unsigned covered = 0;
         for (size_t j = 0; j < index; ++j) {
+            if (cancelled(cancel, j)) return result;
             const struct policy_rule *prior = &policy->rules[j];
             if ((rule->protocol & prior->protocol) && allows(prior, name)) {
                 if (j < first)
                     first = j;
                 if (covers[j])
                     covered |= (unsigned)prior->protocol;
+                if ((covered & (unsigned)rule->protocol) == (unsigned)rule->protocol)
+                    break;
             }
         }
         if ((covered & (unsigned)rule->protocol) != (unsigned)rule->protocol)
@@ -127,7 +137,7 @@ int editor_command(int argc, char **argv) {
     } else if (!result) {
         printf("{\"schema_version\":1,\"editable\":%s,\"rules\":[", json_bool(!policy->imported_profile[0]));
         for (size_t i = 0; i < policy->count; ++i) {
-            struct rule_analysis a = analyze_rule(policy, i);
+            struct rule_analysis a = analyze_rule(policy, i, NULL);
             printf("%s{\"id\":\"%s\",\"duplicates\":%u,\"empty\":%s,\"shadowed\":%s,"
                    "\"overlap\":%s,\"first_overlap\":", i ? "," : "", policy->rules[i].id,
                    (unsigned)a.duplicates, json_bool(a.empty), json_bool(a.shadowed), json_bool(a.overlap));

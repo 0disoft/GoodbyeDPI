@@ -60,11 +60,33 @@ try {
     }
     $entry = @{ Name = 'policy.ini'; SHA256 = (Get-FileHash $ini).Hash.ToLowerInvariant()
                 Content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ini)) }
+    $large = New-Item -ItemType Directory -Path (Join-Path $temp.FullName 'large')
+    $recipe.Policies.home.Rules = @(foreach ($i in 1..256) {
+        $recipe.Rules | Add-Member -NotePropertyName "web$i" -NotePropertyValue $recipe.Rules.web
+        "web$i"
+    })
+    Write-RecipeFiles $recipe home $large.FullName
+    if (!(Select-String -LiteralPath "$large\policy.ini" -SimpleMatch 'priority = 256')) { throw 'Missing final rule.' }
+    $recipe.Policies.home.Rules += 'web257'
+    try { Write-RecipeFiles $recipe home $large.FullName; throw 'Accepted 257 rules.' }
+    catch { if ($_.Exception.Message -notlike '*at most 256*') { throw } }
+    $entries = @($entry) + @(foreach ($i in 1..256) {
+        foreach ($kind in 'include','exclude') {
+            $item = $entry.Clone()
+            $item.Name = 'rule-{0:D2}-{1}.txt' -f $i,$kind
+            $item
+        }
+    })
+    $full = New-Item -ItemType Directory -Path (Join-Path $temp.FullName 'full')
+    @{ SchemaVersion=1; PolicyVersion=3; Files=$entries } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $doc -Encoding UTF8
+    Expand-PolicyBundle $doc $full.FullName
+    if (@(Get-ChildItem $full.FullName).Count -ne 513) { throw 'Incomplete policy bundle.' }
     $bundle = @{ SchemaVersion = 1; PolicyVersion = 3; Files = @($entry) }
-    foreach ($case in 'valid','duplicate','path','checksum') {
+    foreach ($case in 'valid','duplicate','path','checksum','overflow') {
         $stage = New-Item -ItemType Directory -Path (Join-Path $temp.FullName $case)
         $bundle.Files = @($entry.Clone())
         switch ($case) {
+            overflow { $bundle.Files[0].Name = 'rule-257-include.txt' }
             duplicate { $bundle.Files += $entry }
             path { $bundle.Files[0].Name = '../outside.txt' }
             checksum { $bundle.Files[0].SHA256 = '0' * 64 }

@@ -13,6 +13,10 @@
 
 struct workspace {
     struct policy_set draft;
+    HANDLE worker;
+    volatile LONG cancel;
+    size_t analyzed;
+    struct rule_analysis analysis[POLICY_LIMIT];
     struct managed_policy installed;
     probe_read_context read_context;
     HANDLE operation, network;
@@ -20,7 +24,69 @@ struct workspace {
     bool dirty, managed;
 };
 
+// The worker borrows immutable rules. Join before moving or freeing any rule.
+static void invalidate_analysis(struct workspace *ws, size_t from) {
+    if (ws->worker) {
+        InterlockedExchange(&ws->cancel, 1);
+        WaitForSingleObject(ws->worker, INFINITE);
+        CloseHandle(ws->worker);
+        ws->worker = NULL;
+        InterlockedExchange(&ws->cancel, 0);
+    }
+    if (ws->analyzed > from)
+        ws->analyzed = from;
+}
+
+static DWORD WINAPI analyze_remaining(void *data) {
+    struct workspace *ws = data;
+    while (ws->analyzed < ws->draft.count) {
+        size_t i = ws->analyzed;
+        struct rule_analysis result = analyze_rule(&ws->draft, i, &ws->cancel);
+        if (InterlockedCompareExchange(&ws->cancel, 0, 0))
+            break;
+        ws->analysis[i] = result;
+        ++ws->analyzed;
+    }
+    return 0;
+}
+
+static void update_analysis(HWND window, struct workspace *ws) {
+    const struct policy_set *draft = &ws->draft;
+    if (ws->worker) {
+        if (WaitForSingleObject(ws->worker, 0) != WAIT_OBJECT_0)
+            return;
+        CloseHandle(ws->worker);
+        ws->worker = NULL;
+    }
+    if (ws->analyzed < draft->count) {
+        ws->worker = CreateThread(NULL, 0, analyze_remaining, ws, 0, NULL);
+        if (ws->worker) {
+            SetDlgItemTextA(window, D_ISSUES, "Analyzing rules...");
+            SetTimer(window, 2, 50, NULL);
+            return;
+        }
+        analyze_remaining(ws);
+    }
+    KillTimer(window, 2);
+    char warnings[POLICY_LIMIT * 320] = "";
+    for (size_t i = 0; i < draft->count; ++i) {
+        const struct policy_rule *rule = &draft->rules[i];
+        struct rule_analysis a = ws->analysis[i];
+        if (a.empty || a.earlier)
+            snprintf(warnings + strlen(warnings), sizeof(warnings) - strlen(warnings), "%s: %s%s\r\n",
+                rule->id, a.empty ? "all included domains excluded" :
+                a.shadowed ? "fully shadowed by earlier rules, including " : "overlaps ",
+                a.earlier ? a.earlier : "");
+        if (a.duplicates)
+            snprintf(warnings + strlen(warnings), sizeof(warnings) - strlen(warnings),
+                "%s: %u duplicate domain entries merged\r\n", rule->id, (unsigned)a.duplicates);
+    }
+    SetDlgItemTextA(window, D_ISSUES, *warnings ? warnings : draft->count ?
+        "No rule conflicts detected." : "No rules yet. The unmatched mode applies to all traffic.");
+}
+
 struct editing {
+    struct workspace *ws;
     struct policy_set *draft;
     size_t index;
 };
@@ -56,7 +122,7 @@ static INT_PTR CALLBACK trace_proc(HWND window, UINT message, WPARAM wp, LPARAM 
     if (LOWORD(wp) != IDOK)
         return FALSE;
     const struct policy_set *draft = (const struct policy_set *)GetWindowLongPtrW(window, DWLP_USER);
-    char host[513], output[8192];
+    char host[513], output[128 * (POLICY_LIMIT + 1)];
     int size = GetDlgItemTextA(window, T_HOST, host, sizeof(host));
     enum policy_protocol protocol = selection(window, T_PROTOCOL) ? POLICY_TLS : POLICY_HTTP;
     struct policy_trace trace = policy_trace_host(draft, protocol, (struct text_span){host, (size_t)size});
@@ -184,6 +250,7 @@ static INT_PTR CALLBACK rule_proc(HWND window, UINT message, WPARAM wp, LPARAM l
             domain_policy_sort(&rule.domains);
             struct policy_rule *slot = &edit->draft->rules[edit->index];
             rule.priority = slot->priority;
+            invalidate_analysis(edit->ws, edit->index);
             domain_policy_clear(&slot->domains);
             *slot = rule;
             EndDialog(window, IDOK);
@@ -221,10 +288,8 @@ static void render(HWND window, struct workspace *ws, int row) {
     HFONT font = (HFONT)SendMessageW(list, WM_GETFONT, 0, 0);
     HGDIOBJ old = dc && font ? SelectObject(dc, font) : NULL;
     LONG extent = 0;
-    char warnings[16384] = "";
     for (size_t i = 0; i < draft->count; ++i) {
         const struct policy_rule *rule = &draft->rules[i];
-        struct rule_analysis a = analyze_rule(draft, i);
         char line[240];
         snprintf(line, sizeof(line), "%u    %s    /    %s    /    %s    (%u in, %u out)",
             rule->priority, rule->id, rule_protocol(rule->protocol), mode_name(rule->mode),
@@ -233,14 +298,6 @@ static void render(HWND window, struct workspace *ws, int row) {
         if (dc && GetTextExtentPoint32A(dc, line, (int)strlen(line), &bounds) && bounds.cx > extent)
             extent = bounds.cx;
         SendDlgItemMessageA(window, D_RULES, LB_ADDSTRING, 0, (LPARAM)line);
-        if (a.empty || a.earlier)
-            snprintf(warnings + strlen(warnings), sizeof(warnings) - strlen(warnings), "%s: %s%s\r\n",
-                rule->id, a.empty ? "all included domains excluded" :
-                a.shadowed ? "fully shadowed by earlier rules, including " : "overlaps ",
-                a.earlier ? a.earlier : "");
-        if (a.duplicates)
-            snprintf(warnings + strlen(warnings), sizeof(warnings) - strlen(warnings),
-                "%s: %u duplicate domain entries merged\r\n", rule->id, (unsigned)a.duplicates);
     }
     if (old)
         SelectObject(dc, old);
@@ -249,8 +306,7 @@ static void render(HWND window, struct workspace *ws, int row) {
     SendDlgItemMessageA(window, D_RULES, LB_SETHORIZONTALEXTENT, (WPARAM)(extent + 8), 0);
     if (row >= 0)
         SendDlgItemMessageA(window, D_RULES, LB_SETCURSEL, (WPARAM)row, 0);
-    SetDlgItemTextA(window, D_ISSUES, *warnings ? warnings : draft->count ?
-        "No rule conflicts detected." : "No rules yet. The unmatched mode applies to all traffic.");
+    update_analysis(window, ws);
     update_selection(window, ws);
 }
 
@@ -297,6 +353,7 @@ static void file_action(HWND window, struct workspace *ws, int action) {
                         "Policy", MB_ICONERROR);
             return;
         }
+        invalidate_analysis(ws, 0);
         policy_release(&ws->draft);
         ws->draft = *loaded;
         free(loaded);
@@ -320,7 +377,7 @@ static void change_rule(HWND window, struct workspace *ws, int action) {
         return;
     struct policy_rule *rule = &draft->rules[row];
     if (action == D_ADD || action == D_EDIT) {
-        struct editing edit = {draft, (size_t)row};
+        struct editing edit = {ws, draft, (size_t)row};
         if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_RULE), window,
                             rule_proc, (LPARAM)&edit) != IDOK)
             return;
@@ -335,6 +392,7 @@ static void change_rule(HWND window, struct workspace *ws, int action) {
     } else if (action == D_REMOVE) {
         if (MessageBoxA(window, "Remove this rule from the draft?", "Policy", MB_YESNO | MB_DEFBUTTON2) != IDYES)
             return;
+        invalidate_analysis(ws, (size_t)row);
         domain_policy_clear(&rule->domains);
         --draft->count;
         memmove(rule, rule + 1, (draft->count - (size_t)row) * sizeof(*rule));
@@ -345,6 +403,7 @@ static void change_rule(HWND window, struct workspace *ws, int action) {
         int next = row + (action == D_UP ? -1 : 1);
         if (next < 0 || next >= (int)draft->count)
             return;
+        invalidate_analysis(ws, (size_t)(row < next ? row : next));
         struct policy_rule *other = &draft->rules[next];
         struct policy_rule copy = *rule;
         *rule = *other;
@@ -435,7 +494,8 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
     if (!ws)
         return FALSE;
     if (message == WM_TIMER) {
-        refresh(window, ws);
+        if (wp == 2) update_analysis(window, ws);
+        else refresh(window, ws);
         return TRUE;
     }
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
@@ -521,6 +581,7 @@ void dashboard_show(HWND parent, probe_read_context read_context) {
         CloseHandle(ws->operation);
     if (ws->network)
         CloseHandle(ws->network);
+    invalidate_analysis(ws, 0);
     policy_release(&ws->draft);
     free(ws);
 }

@@ -47,10 +47,10 @@ function Export-PolicyBundle($Active, [string] $Path) {
 function Expand-PolicyBundle([string] $Path, [string] $Stage) {
     $document = Read-SettingsDocument $Path
     if ($document.PolicyVersion -ne 3 -or $document.Files -isnot [array] -or
-        !$document.Files.Count -or $document.Files.Count -gt 65) { throw 'Invalid native policy bundle.' }
+        !$document.Files.Count -or $document.Files.Count -gt 513) { throw 'Invalid native policy bundle.' }
     $seen = @{}
     foreach ($entry in $document.Files) {
-        if ($entry.Name -isnot [string] -or $entry.Name -cnotmatch '\A(?:policy\.ini|rule-(?:0[1-9]|[12][0-9]|3[0-2])-(?:include|exclude)\.txt)\z' -or
+        if ($entry.Name -isnot [string] -or $entry.Name -cnotmatch '\A(?:policy\.ini|rule-(?:0[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])-(?:include|exclude)\.txt)\z' -or
             $seen[$entry.Name] -or $entry.SHA256 -isnot [string] -or $entry.SHA256 -cnotmatch '\A[a-f0-9]{64}\z' -or
             $entry.Content -isnot [string]) { throw 'Invalid or duplicate bundle entry.' }
         $seen[$entry.Name] = $true
@@ -86,8 +86,8 @@ function Invoke-BundleAction($Service) {
 function Write-RecipeFiles($Recipe, [string] $Name, [string] $Directory) {
     if (!$Recipe.Policies) { throw 'Missing policy definitions.' }
     $variant = $Recipe.Policies.PSObject.Properties[$Name].Value
-    if (!$variant -or $variant.Rules -isnot [array] -or $variant.Rules.Count -gt 32) {
-        throw 'Select a named policy with a rules array of at most 32 entries.'
+    if (!$variant -or $variant.Rules -isnot [array] -or $variant.Rules.Count -gt 256) {
+        throw 'Select a named policy with a rules array of at most 256 entries.'
     }
     $lines = @('version = 3','activation = next-evaluation')
     foreach ($field in 'preset','unmatched','observe-tls') {

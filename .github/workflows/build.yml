@@ -158,7 +158,7 @@ jobs:
           foreach ($arch in 'x64','x86') {
             python tests/policy.py "smoke/smoke-$arch/goodbyedpi-control.exe" "smoke/smoke-$arch/goodbyedpi-benchmark.exe"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            python tests/compare-policy-benchmark.py "smoke/smoke-$arch/goodbyedpi-benchmark.exe" --repeats 3 --require-scaling
+            python tests/compare-policy-benchmark.py "smoke/smoke-$arch/goodbyedpi-benchmark.exe" --repeats 3 --large --require-scaling
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             foreach ($workload in 'http','dns4','dns6','mixed','default','tls4','tls6','policy','pass') {
               & "smoke/smoke-$arch/goodbyedpi-benchmark.exe" $workload
