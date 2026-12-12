@@ -24,6 +24,21 @@ try {
         $report.connection.baseline.http_status -ne 204) { throw 'Failed to minimize report.' }
     try { Export-SupportReport ''; throw 'Overwrote support file.' }
     catch [IO.IOException] {}
+    $batch = @{ schema_version=1; stable=$false; generation=$null; results=@(
+        ($sample + @{index=1;transport='winhttp_direct_tcp';explanation='private.example'}),
+        @{ index=2; transport='winhttp_direct_tcp'; elapsed_ms=37; http_status=$null; windows_error=12029
+           stages=@{dns='not_applicable';tcp='failed';tls='not_applicable';http='not_observed'} }
+    ) }
+    $batch | ConvertTo-Json -Depth 6 | Set-Content $ComparisonPath -Encoding UTF8
+    $ReportPath = Join-Path $folder.FullName 'batch.json'
+    $null = Export-SupportReport ''
+    $raw = Get-Content $ReportPath -Raw
+    $connection = ($raw | ConvertFrom-Json).connection
+    if ($connection.stable -ne $false -or $connection.results.Count -ne 2 -or
+        $connection.results[0].http_status -ne 204 -or $connection.results[1].windows_error -ne 12029 -or
+        $connection.results[1].stages.tcp -ne 'failed' -or $raw -match 'private|explanation|profile') {
+        throw 'Saved batch did not retain ordered connection results.'
+    }
     $single = @{SchemaVersion=1;Action='ComparePolicy';Results=@(@{Baseline=$sample;Trial=$sample})}
     if ((Get-SupportComparison $single).results[0].Trial[0].elapsed_ms -ne 12) { throw 'Legacy comparison failed.' }
     $sample.stages.http = 'private.example'

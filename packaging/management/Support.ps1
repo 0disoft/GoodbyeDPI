@@ -42,6 +42,17 @@ function Get-SupportComparison($Document) {
             comparable = $Document.comparable -is [bool] -and $Document.comparable
         }
     }
+    if ($Document.schema_version -eq 1 -and $Document.stable -is [bool] -and
+        $Document.results -is [array] -and $Document.results.Count -in (1..12)) {
+        $rows = for ($i = 0; $i -lt $Document.results.Count; ++$i) {
+            $item = $Document.results[$i]
+            if ($item.transport -cne 'winhttp_direct_tcp' -or (Get-SupportNumber $item.index) -ne ($i + 1)) {
+                throw 'Invalid batch result.'
+            }
+            Get-SupportSample $item
+        }
+        return [ordered]@{ stable = $Document.stable; results = @($rows) }
+    }
     if ($Document.Action -ne 'ComparePolicy' -or $Document.SchemaVersion -notin 1,2 -or
         $Document.Results -isnot [array] -or $Document.Results.Count -notin (1..12)) { throw 'Unsupported comparison report.' }
     $count = if ($Document.SchemaVersion -eq 2) { Get-SupportNumber $Document.Samples } else { 1 }
