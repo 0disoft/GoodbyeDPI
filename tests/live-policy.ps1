@@ -222,7 +222,7 @@ try {
     $oldImage = (Read-Service).PathName
     $control = Join-Path $PreviousPackage 'goodbyedpi-control.exe'
     $old = Read-Status
-    $oldProfile = if ($old.schema_version -eq 2) {
+    $oldProfile = if ($old.schema_version -in 2,3) {
         (Invoke-Control '--status --json-v1' | ConvertFrom-Json).engine.profile
     } else { $old.engine.profile }
     $control = Join-Path $CurrentPackage 'goodbyedpi-control.exe'

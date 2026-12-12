@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'Recover', 'PreviewRollback', 'Rollback', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ConfirmPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory,
     [string] $SettingsDirectory,
@@ -16,6 +16,9 @@ param(
     [string] $ExpectedReview,
     [switch] $ReviewInDialog,
     [switch] $Restart,
+    [switch] $WaitForConvergence,
+    [ValidateRange(10,86400)]
+    [int] $TemporarySeconds,
     [switch] $AllowUnsigned,
     [ValidatePattern('^[a-fA-F0-9]{40}$')]
     [string] $ExpectedPublisher,
@@ -962,7 +965,7 @@ function Get-DeploymentStatus($Deployment, [int] $TimeoutMs = 10000) {
     Invoke-ProfileCommand $control '--status --json' 'policy readiness check' $TimeoutMs | ConvertFrom-Json
 }
 
-function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
+function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0, [switch] $RequireConvergence) {
     if ($Deployment.Format -notin 2,3) { return }
     $expected = [Convert]::ToUInt64($Deployment.Generation, 16).ToString()
     $timeoutMs = 10000
@@ -987,7 +990,10 @@ function Wait-DeploymentReady($Deployment, [uint32] $SameProcess = 0) {
         }
         if ($status.schema_version -eq $Deployment.Format -and $status.service_state -ceq 'running' -and
             $status.engine.phase -ceq 'ready' -and $status.engine.process_identity_verified -and
-            $status.engine.policy_generation -ceq $expected -and $status.configured_deployment.policy_id -ceq $Deployment.PolicyId) {
+            $status.engine.policy_generation -ceq $expected -and $status.configured_deployment.policy_id -ceq $Deployment.PolicyId -and
+            $status.configured_deployment.build_id -ceq $Deployment.BuildId -and
+            $status.configured_deployment.generation -ceq $expected -and
+            (!$RequireConvergence -or ($status.policy.converged -eq $true -and $status.policy.active_generation -ceq $expected))) {
             return
         }
         $remaining = $timeoutMs - $timer.ElapsedMilliseconds
@@ -1028,17 +1034,34 @@ function Restore-LiveDeployment($Change, $Service, [string] $Value) {
     if ($Value -cne $restored) { Set-ActivationValue "ActiveDeploymentV$($Change.Restore.Format)" $restored }
     Start-ManagedService
     Wait-DeploymentReady $Change.Restore
-    $oldHistory = Join-Path $history ($Change.Previous.Generation + '.json')
+    Copy-DeploymentHistory $Change.Previous $Change.Restore
+}
+
+function Copy-DeploymentHistory($Original, $Restored) {
+    $oldHistory = Join-Path $history ($Original.Generation + '.json')
     $previous = $null
     if (Test-Path -LiteralPath $oldHistory) {
         Assert-RegularFile (Get-Item -LiteralPath $oldHistory -Force)
         $entry = Get-Content -LiteralPath $oldHistory -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($entry.Schema -ne 2 -or (Convert-Activation $entry.Candidate) -cne (Convert-Activation $Change.Previous)) {
+        if ($entry.Schema -ne 2 -or (Convert-Activation $entry.Candidate) -cne (Convert-Activation $Original)) {
             throw 'The previous policy history does not match the live journal.'
         }
         $previous = $entry.Previous
     }
-    Write-DeploymentHistory $Change.Restore $previous
+    Write-DeploymentHistory $Restored $previous
+}
+
+function Get-TemporaryPolicy($Active) {
+    if ($Active.Format -ne 3) { return }
+    $record = Get-ActivationValue 'TemporaryPolicyV3'
+    $prefix = (Convert-Activation $Active) + '|'
+    if (!$record -or !$record.StartsWith($prefix, [StringComparison]::Ordinal)) { return }
+    $suffix = $record.Substring($prefix.Length)
+    if ($suffix -cnotmatch '^([a-f0-9]{16})\|(3\|([a-f0-9]{16})\|([a-f0-9]{32})\|[a-f0-9]{32})$' -or
+        $Matches[3] -cle $Active.Generation -or $Matches[4] -cne $Active.BuildId) {
+        throw 'Invalid temporary policy record.'
+    }
+    [pscustomobject]@{ Deadline = [DateTime]::FromFileTimeUtc([Convert]::ToInt64($Matches[1],16)); Restore = $Matches[2] }
 }
 
 function Resolve-DeploymentChange($Change) {
@@ -1071,6 +1094,11 @@ function Resolve-DeploymentChange($Change) {
         throw 'The activation changed outside this operation. Inspect the deployment journal.'
     }
     if ($Change.Phase -ceq 'committed') {
+        if ($Change.ExpiresUtc -and $restoreValue -and $value -ceq $restoreValue -and
+            $current -and $current.PathName -ceq $previousImage) {
+            [IO.File]::Delete($journal)
+            return 'restored'
+        }
         if (!$current -or $current.PathName -cne $candidateImage -or $value -cne $candidateValue) {
             throw 'The committed deployment does not match the service. Inspect the deployment journal.'
         }
@@ -1123,12 +1151,26 @@ function Switch-Deployment($Service, $Candidate, [switch] $Live) {
         Schema = 2; Previous = $previous; Candidate = $Candidate; WasRunning = $running
         Hot = [bool]$Live; Restore = $null; Phase = 'prepared'
     }
+    if ($TemporarySeconds) {
+        $change.Restore = [pscustomobject]@{
+            Format = 3; BuildId = $previous.BuildId; PolicyId = $previous.PolicyId
+            Generation = New-PolicyGeneration
+        }
+        Copy-DeploymentHistory $previous $change.Restore
+        $deadline = [DateTime]::UtcNow.AddSeconds($TemporarySeconds)
+        $change | Add-Member -NotePropertyName ExpiresUtc -NotePropertyValue $deadline.ToString('o')
+        $trial = '{0}|{1:x16}|{2}' -f $value,$deadline.ToFileTimeUtc(),(Convert-Activation $change.Restore)
+        Set-ActivationValue 'TemporaryPolicyV3' $trial
+    }
     Write-ChangeJournal $change 'prepared'
     try {
         if ($Live) {
             Set-ActivationValue "ActiveDeploymentV$($Candidate.Format)" $value
             Write-ChangeJournal $change 'configured'
-            Wait-DeploymentReady $Candidate $current.ProcessId
+            Wait-DeploymentReady $Candidate $current.ProcessId -RequireConvergence:($WaitForConvergence -or $TemporarySeconds)
+            if ($TemporarySeconds -and [DateTime]::UtcNow -ge $deadline) {
+                Throw-ManagementError 'trial_expired' 'The temporary policy expired before activation finished.'
+            }
         } else {
             if ($current) { Stop-ManagedService }
             Write-ChangeJournal $change 'stopped'
@@ -1139,7 +1181,7 @@ function Switch-Deployment($Service, $Candidate, [switch] $Live) {
             Write-ChangeJournal $change 'configured'
             if ($running) {
                 Start-ManagedService
-                Wait-DeploymentReady $Candidate
+                Wait-DeploymentReady $Candidate -RequireConvergence:$WaitForConvergence
             }
         }
         Write-ChangeJournal $change 'started'
@@ -1259,6 +1301,7 @@ function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId, [switch
     $reviewInput = [ordered]@{
         Schema = 2; Active = $Active; State = $Service.State; Live = $live; Build = $buildHashes; Policy = $settings
     }
+    if ($TemporarySeconds) { $reviewInput.TemporarySeconds = $TemporarySeconds }
     if ($IncludeChanges) {
         $reviewInput.ProcessId = $Service.ProcessId
         $reviewInput.CurrentFiles = $currentFiles
@@ -1267,6 +1310,8 @@ function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId, [switch
         SchemaVersion = 2; ReviewToken = (Get-ReviewDigest $reviewInput); ActiveGeneration = $generation; CurrentBuild = $Active.BuildId
         ServiceState = $Service.State; RestartRequired = $Service.State -ceq 'Running' -and !$live
         LiveActivation = $live; Policy = $view
+        TemporarySeconds = $TemporarySeconds
+        ActivationState = 'prepared'
         PolicyMigration = [bool]$migration
         ActivationChange = $(if ($migration) { 'After restart, live changes affect the next evaluation on existing connections.' })
         CandidateFiles = $buildHashes; PolicyFiles = $settings
@@ -1337,7 +1382,28 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
         $Service.State -cnotin 'Running','Stopped') {
         Throw-ManagementError 'service_changed' 'Wait for the service transition to finish, then review the change again.'
     }
+    $trial = Get-TemporaryPolicy $active
+    if ($trial -and $Mode -notin 'ConfirmPolicy','PreviewRollback','Rollback','Uninstall') {
+        Throw-ManagementError 'trial_pending' 'Confirm or roll back the temporary policy before replacing it.'
+    }
+    if ($WaitForConvergence -or $TemporarySeconds) {
+        if ($active.Format -ne 3 -or $Service.State -cne 'Running' -or
+            [version][Diagnostics.FileVersionInfo]::GetVersionInfo((Get-Paths $active.BuildId).Engine).ProductVersion -lt [version]'2.1') {
+            Throw-ManagementError 'unsupported_activation' 'This option requires a running managed v2.1 or newer service.'
+        }
+    }
     switch ($Mode) {
+        'ConfirmPolicy' {
+            if (!$trial -or [DateTime]::UtcNow -ge $trial.Deadline) {
+                Throw-ManagementError 'no_trial' 'This generation has no unexpired temporary policy.'
+            }
+            Set-ActivationValue 'TemporaryPolicyV3' $null
+            if ($operation) {
+                $operation.RequestedGeneration = $ExpectedGeneration
+                $operation.Result = 'confirmed'
+            } else { Write-Output 'Temporary policy confirmed.' }
+            return
+        }
         'Uninstall' {
             # Undoing an initial deployment has the same recovery steps as uninstalling it.
             $change = [pscustomobject]@{
@@ -1346,11 +1412,15 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
             }
             Write-ChangeJournal $change 'prepared'
             Resolve-DeploymentChange $change | Out-Null
+            if ($trial) { Set-ActivationValue 'TemporaryPolicyV3' $null }
             return
         }
         { $_ -in 'PreviewRollback','Rollback' } {
             if ($active.Format -notin 2,3) { throw 'Rollback review requires a managed policy deployment.' }
             $candidate = Get-RollbackTarget $active
+            if ($WaitForConvergence -and ($candidate.Format -ne 3 -or $candidate.BuildId -cne $active.BuildId)) {
+                Throw-ManagementError 'unsupported_activation' 'Convergence requires a policy rollback on the current build.'
+            }
             $review = Get-RollbackReview $Service $active $candidate
             if ($Mode -eq 'PreviewRollback') { $review; return }
             if ($ExpectedReview -and $ExpectedReview -cne $review.ReviewToken) {
@@ -1392,6 +1462,9 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
                     $policyId = $newPolicy
                 }
                 $review = Get-PolicyReview $Service $active $build $policyId -IncludeChanges:$policyOnly
+                if ($TemporarySeconds -and !$review.LiveActivation) {
+                    Throw-ManagementError 'restart_required' 'Temporary changes require compatible live policies.'
+                }
                 if ($Mode -in 'PreviewUpdate','PreviewPolicy') { $review; return }
                 if ($ExpectedReview -and $ExpectedReview -cne $review.ReviewToken) {
                     Throw-ManagementError 'stale_review' 'The reviewed change no longer matches the service or candidate files. Review the change again.'
@@ -1425,6 +1498,9 @@ function Confirm-PolicyChange($Review) {
               elseif ($Review.RestartRequired) { 'The service will restart to apply this change.' }
               else { 'The service will remain stopped.' }
     $lines = @("Current generation: $($Review.ActiveGeneration)", "Current build: $($Review.CurrentBuild)", $effect)
+    if ($Review.TemporarySeconds) {
+        $lines += "Revert automatically after $($Review.TemporarySeconds) seconds unless you choose Keep temporary policy."
+    }
     $title = 'Review GoodbyeDPI policy'
     if ($Review.Target) {
         $title = 'Review GoodbyeDPI rollback'
@@ -1470,6 +1546,8 @@ function Show-PolicyResult($Receipt, [string] $Message) {
 function Write-OperationResult([string] $Result, [string] $Code, [string] $Message) {
     $configured = $null
     $applied = $null
+    $converged = $false
+    $expires = $null
     if ($lock) {
         try {
             $service = Get-ManagedService
@@ -1485,6 +1563,8 @@ function Write-OperationResult([string] $Result, [string] $Code, [string] $Messa
                         $status.configured_deployment.build_id -ceq $deployment.BuildId -and
                         $status.configured_deployment.policy_id -ceq $deployment.PolicyId) {
                         $applied = $status.engine.policy_generation
+                        $converged = $status.policy.converged -eq $true -and $applied -ceq $configured
+                        $expires = $status.policy.expires_at_unix_ms
                     }
                 }
             }
@@ -1497,6 +1577,7 @@ function Write-OperationResult([string] $Result, [string] $Code, [string] $Messa
         RequestedGeneration = $operation.RequestedGeneration
         ConfiguredGeneration = $configured; AppliedGeneration = $applied
         LiveActivation = $operation.LiveActivation; Recovery = $operation.Recovery
+        Converged = $converged; ExpiresAtUnixMs = $expires
     }
     if ($policyDialog) { Show-PolicyResult $receipt $Message }
     else { Write-ManagementResult $receipt }
@@ -1505,17 +1586,20 @@ function Write-OperationResult([string] $Result, [string] $Code, [string] $Messa
 $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
-$policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback'
-$operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','Install','Update','Rollback','Recover') {
+$policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback','ConfirmPolicy'
+$operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','ConfirmPolicy','Install','Update','Rollback','Recover') {
     [pscustomobject]@{ Result = $null; RequestedGeneration = $null; LiveActivation = $null; Recovery = 'none' }
 }
 try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
-    if (($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback') -or
-        ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
+    if (($Action -eq 'ConfirmPolicy' -and !$ExpectedGeneration) -or
+        ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy' -or $Restart)) -or
+        ($WaitForConvergence -and $Action -notin 'ActivatePolicy','Rollback') -or
+        ($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback') -or
+        ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','ConfirmPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
         ($Json -and !$operation -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
-        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback')) -or
+        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy')) -or
         ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback')) {
         Throw-ManagementError 'invalid_options' 'Invalid review options for this action.'
     }
@@ -1576,9 +1660,19 @@ try {
         }
         if (!$operation -and $recovery -ne 'none') { Write-Warning "Previous service change recovery: $recovery." }
     }
+    if ($policyDialog -and $Action -eq 'ConfirmPolicy') {
+        $lock.Dispose()
+        $lock = $null
+        Add-Type -AssemblyName System.Windows.Forms
+        if ([Windows.Forms.MessageBox]::Show("Keep policy generation $ExpectedGeneration permanently?",
+            'GoodbyeDPI', 'OKCancel', 'Question', 'Button2') -ne 'OK') { return }
+        Assert-ProtectedRoot $root
+        $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        if (Test-Path -LiteralPath $journal) { throw 'A service change is pending recovery.' }
+    }
     $service = Get-ManagedService
     $deploymentAction = ($service -and $service.PathName -clike '* --managed-service-v[23]') -or
-        $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback' -or $policyDialog -or
+        $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback','ConfirmPolicy' -or $policyDialog -or
         ($Action -eq 'Rollback' -and ($ExpectedGeneration -or $ExpectedReview))
     if (!$deploymentAction -and $Action -in 'Install','PreviewUpdate','Update') {
         $file = Join-Path $PackageDirectory 'goodbyedpi.exe'
@@ -1591,7 +1685,7 @@ try {
             if (!(Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
             Assert-Directory $directory
         }
-        if ($policyDialog) {
+        if ($policyDialog -and $Action -ne 'ConfirmPolicy') {
             $previewAction = if ($Action -eq 'Rollback') { 'PreviewRollback' } else { 'PreviewPolicy' }
             $review = Invoke-DeploymentAction $service $previewAction
             $lock.Dispose()

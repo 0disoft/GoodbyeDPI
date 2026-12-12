@@ -226,9 +226,23 @@ static void write_status_json(const struct control_status *view, bool managed) {
     if (managed) {
         printf(",\"policy\":{\"activation_model\":\"next-evaluation\",\"configured_generation\":\"%llu\","
                "\"active_generation\":", (unsigned long long)view->configured.generation);
-        if (view->has_record && view->managed_identity_verified && service->dwCurrentState == SERVICE_RUNNING &&
-            view->record.phase == STATUS_READY)
+        bool ready = view->has_record && view->managed_identity_verified &&
+            service->dwCurrentState == SERVICE_RUNNING && view->record.phase == STATUS_READY;
+        if (ready)
             printf("\"%llu\"", (unsigned long long)view->managed.deployment.generation);
+        else
+            fputs("null", stdout);
+        // The packet loop and snapshot swap take the same exclusive lock. A matching
+        // ready snapshot proves that evaluations of the preceding policy have drained.
+        bool converged = ready && deployment_matches(&view->configured, &view->managed.deployment);
+        const char *state_name = converged ? "converged" :
+            view->activation == ACTIVATION_APPLIED ? "active" :
+            view->activation ? "rejected" : ready ? "pending" : "unconfirmed";
+        printf(",\"state\":\"%s\",\"converged\":%s,\"expires_at_unix_ms\":",
+               state_name, json_bool(converged));
+        uint64_t deadline = deployment_trial_deadline(&view->configured);
+        if (deadline >= UINT64_C(116444736000000000))
+            printf("%llu", (unsigned long long)((deadline - UINT64_C(116444736000000000)) / 10000));
         else
             fputs("null", stdout);
         printf("},\"configured_deployment\":{\"generation\":\"%llu\",\"build_id\":",

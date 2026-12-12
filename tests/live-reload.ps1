@@ -63,6 +63,58 @@ function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $Expect
     } finally { $process.Dispose() }
 }
 
+function Test-TemporaryPolicy {
+    $initial = Read-Status
+    if (!$initial.policy.converged -or $initial.policy.state -cne 'converged') { throw 'Missing initial convergence.' }
+    $settings = $after.FullName
+    $preview = & $manager PreviewPolicy -SettingsDirectory $settings -TemporarySeconds 12 -Json | ConvertFrom-Json
+    if ($preview.ActivationState -cne 'prepared' -or $preview.TemporarySeconds -ne 12 -or !$preview.LiveActivation) {
+        throw 'Temporary policy preview did not bind the duration.'
+    }
+    $wrong = Invoke-JsonManager $manager ('-Action ActivatePolicy -TemporarySeconds 60 -SettingsDirectory "{0}" -ExpectedReview {1}' -f
+        $settings,$preview.ReviewToken) 1
+    if ($wrong.Result.Code -cne 'stale_review') { throw 'Changing the reviewed duration was accepted.' }
+    $receipt = & $manager ActivatePolicy -SettingsDirectory $settings -ExpectedReview $preview.ReviewToken -TemporarySeconds 12 -WaitForConvergence -Json |
+        ConvertFrom-Json
+    $trial = Read-Status
+    Assert-SameProcess $initial $trial
+    if (!$receipt.Converged -or !$receipt.ExpiresAtUnixMs -or $receipt.AppliedGeneration -cne $trial.policy.active_generation -or
+        $trial.policy.expires_at_unix_ms -ne $receipt.ExpiresAtUnixMs -or !$trial.policy.converged -or
+        $trial.configured_deployment.policy_id -ceq $initial.configured_deployment.policy_id) {
+        throw 'The temporary generation was not acknowledged.'
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(35)
+    do {
+        Start-Sleep -Milliseconds 350
+        $restored = Read-Status
+        if ([DateTime]::UtcNow -gt $deadline) { throw 'The temporary policy did not expire.' }
+    } until ($restored.policy.converged -and $restored.configured_deployment.policy_id -ceq $initial.configured_deployment.policy_id)
+    Assert-SameProcess $initial $restored
+    if ($restored.policy.expires_at_unix_ms -or [uint64]$restored.policy.active_generation -le [uint64]$receipt.AppliedGeneration) {
+        throw 'Expiry did not restore the original policy under a newer generation.'
+    }
+    $stale = Invoke-JsonManager $manager "-Action ConfirmPolicy -ExpectedGeneration $($receipt.AppliedGeneration)" 1
+    if ($stale.Result.Code -cne 'stale_generation') { throw 'A stale confirmation succeeded.' }
+
+    $second = & $manager ActivatePolicy -SettingsDirectory $settings -TemporarySeconds 20 -Json | ConvertFrom-Json
+    Restart-Service GoodbyeDPI
+    $pending = Read-Status
+    if ($pending.policy.expires_at_unix_ms -ne $second.ExpiresAtUnixMs) { throw 'Service restart lost the deadline.' }
+    $kept = & $manager ConfirmPolicy -ExpectedGeneration $second.AppliedGeneration -Json | ConvertFrom-Json
+    if ($kept.Result -cne 'confirmed' -or $kept.ExpiresAtUnixMs) { throw 'Confirmation did not remove the deadline.' }
+    $rollback = & $manager Rollback -WaitForConvergence -Json | ConvertFrom-Json
+    if (!$rollback.Converged -or $rollback.RequestedGeneration -cne $rollback.AppliedGeneration) {
+        throw 'The explicit rollback did not converge.'
+    }
+    while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -le $second.ExpiresAtUnixMs + 500) { Start-Sleep -Milliseconds 200 }
+    $final = Read-Status
+    if ($final.policy.active_generation -cne $rollback.AppliedGeneration -or
+        $final.configured_deployment.policy_id -cne $initial.configured_deployment.policy_id) {
+        throw 'A stale deadline replaced a newer generation.'
+    }
+    Write-Output 'Live expiry, restart, confirmation, stale generation and rollback convergence passed.'
+}
+
 function Test-PolicyConfirmation($Before) {
     # Drive the same CLI entry point as the tray, substituting just the two modal dialogs.
     $source = Get-Content -LiteralPath $manager -Raw
@@ -141,7 +193,7 @@ if ($Live) {
 function Interrupt-LiveChange {
     $fault = Join-Path $fixture.FullName 'interrupted.ps1'
     $source = Get-Content -LiteralPath $manager -Raw
-    $line = 'Wait-DeploymentReady $Candidate $current.ProcessId'
+    $line = 'Wait-DeploymentReady $Candidate $current.ProcessId -RequireConvergence:($WaitForConvergence -or $TemporarySeconds)'
     if ([regex]::Matches($source, [regex]::Escape($line)).Count -ne 1) { throw 'Missing live fault point.' }
     [IO.File]::WriteAllText($fault, $source.Replace($line, $line + [Environment]::NewLine + '            Stop-Process -Id $PID -Force'))
     $args = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action ActivatePolicy -SettingsDirectory "{1}"' -f $fault,$after.FullName
@@ -215,6 +267,10 @@ try {
         $installed.RequestedGeneration -cne $baseline.engine.policy_generation -or
         $installed.AppliedGeneration -cne $baseline.engine.policy_generation)) {
         throw 'Install did not return a receipt for the running generation.'
+    }
+    if ($version -ge [version]'2.1') {
+        Test-TemporaryPolicy
+        $baseline = Read-Status
     }
     if ($reviewedRollback) { Test-PolicyConfirmation $baseline }
     $review = & $manager PreviewPolicy -SettingsDirectory $after.FullName -Json | ConvertFrom-Json

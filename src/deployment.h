@@ -13,6 +13,8 @@ struct deployment {
     char policy[33];
 };
 
+uint64_t deployment_trial_deadline(const struct deployment *state);
+bool deployment_read_service(struct deployment *state);
 bool deployment_read(struct deployment *state);
 bool deployment_matches(const struct deployment *left, const struct deployment *right);
 bool deployment_policy_path(const struct deployment *state, char *path, size_t size);

@@ -274,6 +274,8 @@ DWORD managed_policy_read(struct managed_policy *policy) {
         return result;
     if (!protected_manager(root, revisions, directory, policy->manager))
         return ERROR_ACCESS_DENIED;
+    policy->supports_trial = has_manager_version(directory, 2, 1);
+    policy->temporary = policy->supports_trial && deployment_trial_deadline(&policy->deployment) != 0;
     return has_manager_version(directory, 1, 5) ? 0 : ERROR_REVISION_MISMATCH;
 }
 
@@ -291,9 +293,10 @@ static DWORD choose_settings_folder(HWND window, wchar_t path[MAX_PATH]) {
     return result;
 }
 
-DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, bool rollback, HANDLE *process) {
+DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, HANDLE *process) {
     wchar_t settings[MAX_PATH] = L"", arguments[2 * MAX_PATH + 256];
-    if (!rollback) {
+    bool select_folder = action == POLICY_APPLY || action == POLICY_TRY;
+    if (select_folder) {
         DWORD result = choose_settings_folder(window, settings);
         if (result)
             return result;
@@ -304,9 +307,12 @@ DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, bo
     if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
             L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" "
             L"-Action %ls -ReviewInDialog -ExpectedGeneration %llu",
-            policy->manager, rollback ? L"Rollback" : L"ActivatePolicy",
+            policy->manager, action == POLICY_ROLLBACK ? L"Rollback" :
+                action == POLICY_CONFIRM ? L"ConfirmPolicy" : L"ActivatePolicy",
             (unsigned long long)policy->deployment.generation)) ||
-        (!rollback && FAILED(StringCchPrintfW(arguments + wcslen(arguments),
+        (action == POLICY_TRY && FAILED(StringCchCatW(arguments, _countof(arguments),
+            L" -TemporarySeconds 300 -WaitForConvergence"))) ||
+        (select_folder && FAILED(StringCchPrintfW(arguments + wcslen(arguments),
              _countof(arguments) - wcslen(arguments), L" -SettingsDirectory \"%ls%ls\"", settings, suffix))))
         return ERROR_BUFFER_OVERFLOW;
 

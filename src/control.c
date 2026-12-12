@@ -24,6 +24,8 @@ enum {
     MENU_START,
     MENU_STOP,
     MENU_POLICY,
+    MENU_TRY,
+    MENU_CONFIRM,
     MENU_ROLLBACK,
     MENU_EXIT,
     MENU_PROFILE_FIRST,
@@ -319,12 +321,12 @@ static void policy_error(HWND window, DWORD error) {
     MessageBoxW(window, text, L"GoodbyeDPI", MB_OK | MB_ICONERROR);
 }
 
-static void policy_from_tray(HWND window, const struct managed_policy *policy, bool rollback) {
+static void policy_from_tray(HWND window, const struct managed_policy *policy, enum policy_action action) {
     if (!SetTimer(window, PROFILE_SWITCH_TIMER, 250, NULL)) {
         policy_error(window, ERROR_NO_SYSTEM_RESOURCES);
         return;
     }
-    DWORD result = managed_policy_launch(window, policy, rollback, &profile_switch);
+    DWORD result = managed_policy_launch(window, policy, action, &profile_switch);
     if (result) {
         KillTimer(window, PROFILE_SWITCH_TIMER);
         if (result != ERROR_CANCELLED)
@@ -357,7 +359,13 @@ static void tray_menu(HWND window) {
         if (!AppendMenuA(menu, MF_POPUP, (UINT_PTR)choices, "Profiles"))
             DestroyMenu(choices);
     } else if (!policy_status) {
-        AppendMenuA(menu, MF_STRING, MENU_POLICY, "Review and apply policy...");
+        if (policy.temporary) {
+            AppendMenuA(menu, MF_STRING, MENU_CONFIRM, "Keep temporary policy...");
+        } else {
+            AppendMenuA(menu, MF_STRING, MENU_POLICY, "Review and apply policy...");
+            if (policy.supports_trial)
+                AppendMenuA(menu, MF_STRING, MENU_TRY, "Try policy for 5 minutes...");
+        }
         AppendMenuA(menu, MF_STRING, MENU_ROLLBACK, "Review rollback...");
     } else if (profile_switch) {
         AppendMenuA(menu, MF_STRING | MF_GRAYED, 0, "Management in progress...");
@@ -379,9 +387,12 @@ static void tray_menu(HWND window) {
         case MENU_START: control_from_tray(window, true, true); break;
         case MENU_STOP: control_from_tray(window, false, true); break;
         case MENU_POLICY:
+        case MENU_TRY:
+        case MENU_CONFIRM:
         case MENU_ROLLBACK:
             if (!policy_status && !profile_switch)
-                policy_from_tray(window, &policy, command == MENU_ROLLBACK);
+                policy_from_tray(window, &policy, command == MENU_ROLLBACK ? POLICY_ROLLBACK :
+                    command == MENU_TRY ? POLICY_TRY : command == MENU_CONFIRM ? POLICY_CONFIRM : POLICY_APPLY);
             break;
         case MENU_EXIT: DestroyWindow(window); break;
         default:

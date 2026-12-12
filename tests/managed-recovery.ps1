@@ -8,7 +8,7 @@ if ($errors) { throw ($errors | Out-String) }
 $functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-ManagedService','Start-ManagedService',
     'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Throw-ManagementError',
     'Restore-FailedChange','Switch-Revision','Test-LivePolicyChange','Convert-Activation','Get-DeploymentImage',
-    'Get-Deployment','Set-DeploymentRecord','Resolve-DeploymentChange','Invoke-DeploymentAction','Invoke-ProfileCommand',
+    'Get-Deployment','Get-TemporaryPolicy','Set-DeploymentRecord','Resolve-DeploymentChange','Invoke-DeploymentAction','Invoke-ProfileCommand',
     'Get-DeploymentStatus','Wait-DeploymentReady','Remove-StagedFiles'
 foreach ($name in $functions) {
     $definition = $ast.Find({ param($node)

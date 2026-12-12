@@ -19,12 +19,16 @@ struct managed_profiles {
 DWORD managed_profiles_read(struct managed_profiles *profiles);
 DWORD managed_profile_launch(HWND window, const struct managed_profiles *profiles, size_t index, HANDLE *process);
 
+enum policy_action { POLICY_APPLY, POLICY_TRY, POLICY_CONFIRM, POLICY_ROLLBACK };
+
 struct managed_policy {
+    bool supports_trial;
+    bool temporary;
     wchar_t manager[MAX_PATH];
     struct deployment deployment;
 };
 
 DWORD managed_policy_read(struct managed_policy *policy);
-DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, bool rollback, HANDLE *process);
+DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, HANDLE *process);
 
 #endif

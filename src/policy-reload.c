@@ -42,7 +42,7 @@ static unsigned __stdcall monitor_deployment(void *context) {
     QueryPerformanceFrequency(&frequency);
     while (WaitForSingleObject(reload->stop, 250) == WAIT_TIMEOUT) {
         struct deployment proposed;
-        if (!deployment_read(&proposed) || proposed.generation <= observed ||
+        if (!deployment_read_service(&proposed) || proposed.generation <= observed ||
             strcmp(proposed.build, runtime->deployment.build))
             continue;
         observed = proposed.generation;
