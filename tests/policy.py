@@ -107,6 +107,45 @@ include = pass.txt
         check_explanation(control, path, "http", "example.test", "valid", "rule", "http-host-case",
                           {"id": "rule-32", "priority": 32})
         run(benchmark, "verify-policy-evaluator", path)
+
+        # The same suffix can select multiple rules. Check priority, exclusions,
+        # protocol filtering and the high bit (rule 32) against the reference.
+        for position in (2, 4, 8, 16, 31):
+            rules = [f"[policy r{i}]\npriority = {i}\nprotocol = both\nmode = pass\ninclude = noise.txt\n"
+                     for i in range(1, 33)]
+            rules[position - 1] = (f"[policy preferred]\npriority = {position}\nprotocol = http\nmode = pass\n"
+                                   "include = include.txt\nexclude = exclude.txt\n")
+            rules[-1] = "[policy fallback]\npriority = 32\nprotocol = both\nmode = inherit\ninclude = include.txt\n"
+            (directory / "noise.txt").write_text("noise.test\n", encoding="ascii")
+            path.write_text(header + "".join(reversed(rules)), encoding="ascii")
+            run(benchmark, "verify-policy-evaluator", path)
+            for protocol, name, chosen in (("http", "CHILD.Example.test.:443", position),
+                                           ("http", "child.excluded.example.test", 32),
+                                           ("tls", "example.test", 32)):
+                check_explanation(control, path, protocol, name, "valid", "rule",
+                                  "inherit" if chosen == 32 else "pass",
+                                  {"id": "fallback" if chosen == 32 else "preferred", "priority": chosen})
+        # Force a double bucket collision in the four-rule 64-slot index.
+        def buckets(text):
+            value = 2166136261
+            for byte in reversed(text.encode("ascii")):
+                value = ((value ^ byte) * 16777619) & 0xffffffff
+            return value & 63, (value >> 14) & 63
+
+        seen = {}
+        for index in range(4097):
+            domain = f"d{index}.collision.test"
+            other = seen.setdefault(buckets(domain), domain)
+            if other != domain:
+                break
+        assert other != domain
+        (directory / "collision.txt").write_text(other + "\n", encoding="ascii")
+        collision = sections[0].replace("rule-1", "collision").replace("priority = 1", "priority = 4")
+        collision = collision.replace("pass.txt", "collision.txt")
+        path.write_text(header + "".join(sections[:3]) + collision, encoding="ascii")
+        check_explanation(control, path, "http", domain, "valid", "unmatched", "pass")
+        check_explanation(control, path, "http", other, "valid", "rule", "http-host-case",
+                          {"id": "collision", "priority": 4})
         path.write_text(header + "".join(sections), encoding="ascii")
         assert not run(control, "--explain-policy-json", path, "http", "example.test", expected=11)
 

@@ -103,14 +103,25 @@ BOOL runtime_recv(struct runtime *runtime, void *packet, UINT capacity, UINT *le
 
 BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
                   const WINDIVERT_ADDRESS *address) {
+    return runtime_record_send(runtime, runtime_transmit(runtime, packet, length, address));
+}
+
+struct send_result runtime_transmit(struct runtime *runtime, const void *packet, UINT length,
+                                    const WINDIVERT_ADDRESS *address) {
     UINT sent = 0;
-    BOOL sent_ok = divert.send(runtime->receive, packet, length, &sent, address);
-    if (sent_ok && sent == length) {
+    BOOL ok = divert.send(runtime->receive, packet, length, &sent, address);
+    if (!ok)
+        return (struct send_result){FALSE, GetLastError()};
+    return (struct send_result){sent == length, sent == length ? ERROR_SUCCESS : ERROR_WRITE_FAULT};
+}
+
+BOOL runtime_record_send(struct runtime *runtime, struct send_result result) {
+    if (result.complete) {
         if (runtime->publish_status)
             ++runtime->sent;
         return TRUE;
     }
-    DWORD error = sent_ok ? ERROR_WRITE_FAULT : GetLastError();
+    DWORD error = result.error;
     if (!runtime->send_failures)
         fprintf(stderr, "WinDivert send failed (Windows error %lu).\n", (unsigned long)error);
     ++runtime->send_failures;

@@ -404,6 +404,16 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
   gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
   ```
 
+### Policy performance (v2.6)
+
+Native snapshots with four or more rules check the first rule directly, then use a suffix index to narrow the remaining candidates. Bucket storage is bounded to 1 MiB per snapshot. The original matcher verifies candidates in priority order, including exclusions. Small policies and allocation failures use linear lookup. Convergence covers policy evaluation. A packet evaluated before a switch may finish transmission afterwards.
+
+```powershell
+python tests/compare-policy-benchmark.py .\candidate\goodbyedpi-benchmark.exe --baseline .\baseline\goodbyedpi-benchmark.exe --repeats 7 --require-targets
+```
+
+Build the packet benchmark for both versions and use the same architecture. The report compares median lookup costs, packet CPU, private memory and p95 transition timings, and rejects divergent signatures. Without `--baseline`, the tool compares with the same build's linear lookup. CI uses `--require-scaling` for the 32-rule last match and miss. Run absolute targets on a quiet host. For live p95 measurements, run `tests/measure-live-reload.ps1` in a disposable VM with `-RuleCount 32 -SwitchCount 20` for each build, then add `--live before.json after.json` to the comparison.
+
 ## Known issues
 
 - **Intel/Qualcomm Killer NICs**: Disable `Advanced Stream Detect` in Killer Control Center ([details](https://github.com/ValdikSS/GoodbyeDPI/issues/541#issuecomment-2296038239)).

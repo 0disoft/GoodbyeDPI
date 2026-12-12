@@ -43,10 +43,18 @@ static int run_packets(struct runtime *runtime, struct packet_engine *engine, bo
             AcquireSRWLockExclusive(policy_lock);
         uint64_t now = timed ? GetTickCount64() : 0;
         enum packet_decision decision = packet_process(engine, &sink, packet, length, &address, now);
-        if (decision == PACKET_FORWARD_UPDATED)
-            divert.calc_checksums(packet, length, &address, 0);
-        if (decision != PACKET_CONSUMED)
-            runtime_send(runtime, packet, length, &address);
+        if (decision != PACKET_CONSUMED) {
+            // Evaluation is complete. Only the receive thread owns these bytes and
+            // the service keeps its filter open until the receive loop returns.
+            if (policy_lock)
+                ReleaseSRWLockExclusive(policy_lock);
+            if (decision == PACKET_FORWARD_UPDATED)
+                divert.calc_checksums(packet, length, &address, 0);
+            struct send_result sent = runtime_transmit(runtime, packet, length, &address);
+            if (policy_lock)
+                AcquireSRWLockExclusive(policy_lock);
+            runtime_record_send(runtime, sent);
+        }
         if (runtime->publish_status) {
             ++runtime->received;
             runtime->consumed += decision == PACKET_CONSUMED;

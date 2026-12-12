@@ -3,7 +3,9 @@
 #Requires -RunAsAdministrator
 param(
     [Parameter(Mandatory)][string] $PackageDirectory,
-    [Parameter(Mandatory)][string] $LoadTestEngine
+    [Parameter(Mandatory)][string] $LoadTestEngine,
+    [ValidateRange(1,32)][int] $RuleCount = 1,
+    [ValidateRange(4,100)][int] $SwitchCount = 4
 )
 
 $ErrorActionPreference = 'Stop'
@@ -119,8 +121,13 @@ $manager = Join-Path $bundle 'manage.ps1'
 $control = Join-Path $bundle 'goodbyedpi-control.exe'
 $settings = @('http-host-case','pass' | ForEach-Object {
     $directory = New-Item -ItemType Directory -Path (Join-Path $workspace.FullName $_)
-    @('version = 3','activation = next-evaluation','preset = keep-http3','unmatched = pass','[policy load]', 'priority = 1',
-      'protocol = http', "mode = $_", 'include = hosts.txt') |
+    $lines = @('version = 3','activation = next-evaluation','preset = keep-http3','unmatched = pass')
+    for ($i = 1; $i -lt $RuleCount; ++$i) {
+        $lines += @("[policy earlier-$i]", "priority = $i", 'protocol = http', 'mode = pass', "include = extra-$i.txt")
+        $names = for ($j = 0; $j -lt 64; ++$j) { "node$j.rule-$i.example.test" }
+        $names | Set-Content -LiteralPath (Join-Path $directory.FullName "extra-$i.txt") -Encoding Ascii
+    }
+    ($lines + @('[policy load]', "priority = $RuleCount", 'protocol = http', "mode = $_", 'include = hosts.txt')) |
         Set-Content -LiteralPath (Join-Path $directory.FullName 'policy.ini') -Encoding Ascii
     'example.test' | Set-Content -LiteralPath (Join-Path $directory.FullName 'hosts.txt') -Encoding Ascii
     $directory.FullName
@@ -176,7 +183,7 @@ try {
     $runId = $baseline.engine.run_id
     if (!$runId -or !$baseline.engine.process_identity_verified) { throw 'The load-test service did not become ready.' }
     Add-Lanes $true
-    for ($step = 1; $step -le 4; ++$step) {
+    for ($step = 1; $step -le $SwitchCount; ++$step) {
         $traffic = @($lanes | ForEach-Object Verified)
         $timer = [Diagnostics.Stopwatch]::StartNew()
         foreach ($lane in $lanes) { $lane.BeginSwitch() }
@@ -209,7 +216,7 @@ try {
     foreach ($lane in $lanes) { $lane.Dispose() }
     $lanes.Clear()
     [ordered]@{
-        schema_version = 1; workload = 'managed_policy_dual_stack_loopback'
+        schema_version = 1; workload = 'managed_policy_dual_stack_loopback'; rule_count = $RuleCount
         version = $original.ProductVersion; architecture = $manifest.architecture; activations = $records
     } | ConvertTo-Json -Depth 8
 } finally {

@@ -30,6 +30,7 @@ struct policy_rule {
 struct policy_set {
     struct app_config base;
     struct policy_rule rules[POLICY_LIMIT];
+    struct policy_index *index;
     size_t count;
     enum policy_mode unmatched;
     enum builtin_profile_id preset;
@@ -40,6 +41,7 @@ bool policy_valid_id(const char *s);
 const char *mode_name(enum policy_mode mode);
 int policy_load(struct policy_set *policy, const char *file);
 void policy_release(struct policy_set *policy);
+void policy_build_index(struct policy_set *policy);
 void policy_share_domains(struct policy_set *policy, struct domain_pool *pool);
 bool policy_reload_compatible(const struct policy_set *previous, const struct policy_set *candidate);
 enum policy_mode policy_select(const struct policy_set *policy, enum policy_protocol protocol, struct text_span host);

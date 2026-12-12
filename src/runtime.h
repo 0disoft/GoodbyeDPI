@@ -49,6 +49,13 @@ int runtime_open(struct runtime *runtime, const struct app_config *config);
 void runtime_close(struct runtime *runtime);
 BOOL runtime_recv(struct runtime *runtime, void *packet, UINT capacity, UINT *length,
                   WINDIVERT_ADDRESS *address);
+struct send_result {
+    BOOL complete;
+    DWORD error;
+};
+struct send_result runtime_transmit(struct runtime *runtime, const void *packet, UINT length,
+                                    const WINDIVERT_ADDRESS *address);
+BOOL runtime_record_send(struct runtime *runtime, struct send_result result);
 BOOL runtime_send(struct runtime *runtime, const void *packet, UINT length,
                   const WINDIVERT_ADDRESS *address);
 void flush_dns_cache(void);

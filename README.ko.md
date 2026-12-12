@@ -383,6 +383,16 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
   gh attestation verify ZIP -R 0disoft/GoodbyeDPI --signer-workflow 0disoft/GoodbyeDPI/.github/workflows/signed-release.yml --source-ref refs/tags/TAG --deny-self-hosted-runners
   ```
 
+### 정책 성능 측정 (v2.6)
+
+규칙이 4개 이상인 네이티브 정책은 첫 규칙을 바로 확인하고, 도메인 접미사 색인으로 나머지 후보를 좁힙니다. 색인 버킷에는 정책별로 최대 1MiB를 사용합니다. 기존 검사기가 우선순위와 제외 목록을 다시 확인합니다. 규칙이 적거나 메모리를 할당할 수 없으면 순차 검색을 사용합니다. 적용 완료는 정책 평가 기준입니다. 전환 전에 평가한 패킷은 전환 후에 송신이 끝날 수 있습니다.
+
+```powershell
+python tests/compare-policy-benchmark.py .\candidate\goodbyedpi-benchmark.exe --baseline .\baseline\goodbyedpi-benchmark.exe --repeats 7 --require-targets
+```
+
+두 버전의 같은 아키텍처로 패킷 벤치마크를 빌드하세요. 검색 시간 중앙값과 패킷 CPU 시간, 프로세스 전용 메모리, 전환 지연 p95를 비교하며 출력 서명이 다르면 실패합니다. `--baseline`을 생략하면 동일 빌드의 순차 검색과 비교합니다. CI에서는 `--require-scaling`으로 32개 규칙의 마지막 일치와 불일치 비용을 비교합니다. 절대 목표는 다른 부하가 적은 환경에서 확인하세요. 실제 서비스 비교는 일회용 VM에서 두 빌드에 각각 `tests/measure-live-reload.ps1`을 `-RuleCount 32 -SwitchCount 20`으로 실행한 뒤 비교 명령에 `--live before.json after.json`을 추가하세요.
+
 ## 알려진 문제
 
 - **Intel/Qualcomm Killer NIC**: Killer Control Center에서 `Advanced Stream Detect`를 비활성화하세요([자세히 보기](https://github.com/ValdikSS/GoodbyeDPI/issues/541#issuecomment-2296038239)).

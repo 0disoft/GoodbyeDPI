@@ -251,12 +251,15 @@ int policy_load(struct policy_set *policy, const char *file) {
 void policy_release(struct policy_set *policy) {
     for (size_t i = 0; i < policy->count; ++i)
         domain_policy_clear(&policy->rules[i].domains);
+    free(policy->index);
+    policy->index = NULL;
     config_release(&policy->base);
 }
 
 void policy_share_domains(struct policy_set *policy, struct domain_pool *pool) {
     for (size_t i = 0; i < policy->count; ++i)
         domain_policy_share(&policy->rules[i].domains, pool);
+    policy_build_index(policy);
 }
 
 enum reload_field {
@@ -282,6 +285,60 @@ bool policy_reload_compatible(const struct policy_set *previous, const struct po
     return true;
 }
 
+// Immutable snapshots keep rule bits, never pointers into shared domain storage.
+// Hash collisions only admit extra candidates. The original matcher verifies each hit.
+_Static_assert(POLICY_LIMIT <= 32, "The domain index uses one bit per rule");
+struct policy_index {
+    uint32_t mask;
+    uint32_t buckets[];
+};
+
+static inline uint32_t suffix_step(uint32_t hash, char ch) {
+    return (hash ^ (unsigned char)ch) * UINT32_C(16777619);
+}
+
+void policy_build_index(struct policy_set *policy) {
+    if (policy->index || policy->count < 4)
+        return;
+    size_t entries = 0;
+    for (size_t i = 1; i < policy->count; ++i) {
+        size_t count = policy->rules[i].domains.include.count;
+        if (!count)
+            return;
+        entries += count;
+    }
+    // Cap allocation at 1 MiB per snapshot, even with 32 maximum-size lists.
+    uint32_t slots = 64;
+    while (slots < entries * 2 && slots < (1u << 18))
+        slots *= 2;
+    struct policy_index *index = calloc(1, sizeof(*index) + slots * sizeof(uint32_t));
+    if (!index)
+        return;
+    index->mask = slots - 1;
+    for (size_t i = 1; i < policy->count; ++i) {
+        const struct domain_list *list = &policy->rules[i].domains.include;
+        for (size_t j = 0; j < list->count; ++j) {
+            const char *name = list->names[j];
+            uint32_t hash = UINT32_C(2166136261);
+            for (size_t k = strlen(name); k; --k)
+                hash = suffix_step(hash, name[k - 1]);
+            index->buckets[hash & index->mask] |= UINT32_C(1) << i;
+            index->buckets[(hash >> 14) & index->mask] |= UINT32_C(1) << i;
+        }
+    }
+    policy->index = index;
+}
+
+static uint32_t candidate_rules(const struct policy_index *index, const char *name) {
+    uint32_t hash = UINT32_C(2166136261), candidates = 0;
+    for (size_t k = strlen(name); k; --k) {
+        hash = suffix_step(hash, name[k - 1]);
+        if (k == 1 || name[k - 2] == '.')
+            candidates |= index->buckets[hash & index->mask] & index->buckets[(hash >> 14) & index->mask];
+    }
+    return candidates;
+}
+
 enum policy_host_status { POLICY_HOST_MISSING, POLICY_HOST_INVALID, POLICY_HOST_VALID };
 
 struct policy_match {
@@ -296,10 +353,23 @@ static struct policy_match match_policy(const struct policy_set *policy, enum po
     char name[HOST_MAXLEN + 1];
     if (!domain_normalize_host(host, protocol == POLICY_HTTP, name))
         return (struct policy_match){.host_status = POLICY_HOST_INVALID};
-    for (size_t i = 0; i < policy->count; ++i) {
-        const struct policy_rule *rule = &policy->rules[i];
-        if ((rule->protocol & protocol) && domain_policy_match_normalized(&rule->domains, name) == DOMAIN_ALLOWED)
-            return (struct policy_match){.rule = rule, .host_status = POLICY_HOST_VALID};
+    if (policy->index) {
+        const struct policy_rule *first = &policy->rules[0];
+        if ((first->protocol & protocol) && domain_policy_match_normalized(&first->domains, name) == DOMAIN_ALLOWED)
+            return (struct policy_match){.rule = first, .host_status = POLICY_HOST_VALID};
+        uint32_t candidates = candidate_rules(policy->index, name);
+        while (candidates) {
+            const struct policy_rule *rule = &policy->rules[__builtin_ctz(candidates)];
+            if ((rule->protocol & protocol) && domain_policy_match_normalized(&rule->domains, name) == DOMAIN_ALLOWED)
+                return (struct policy_match){.rule = rule, .host_status = POLICY_HOST_VALID};
+            candidates &= candidates - 1;
+        }
+    } else {
+        for (size_t i = 0; i < policy->count; ++i) {
+            const struct policy_rule *rule = &policy->rules[i];
+            if ((rule->protocol & protocol) && domain_policy_match_normalized(&rule->domains, name) == DOMAIN_ALLOWED)
+                return (struct policy_match){.rule = rule, .host_status = POLICY_HOST_VALID};
+        }
     }
     return (struct policy_match){.host_status = POLICY_HOST_VALID};
 }
@@ -417,9 +487,10 @@ int policy_check_command(int argc, char **argv) {
         return ERROR_CONFIG;
     int result = policy_load(policy, argv[2]);
     if (!result) {
-        if (explain)
+        if (explain) {
+            policy_build_index(policy);
             policy_write_explanation(policy, protocol, host);
-        else if (!strcmp(argv[1], POLICY_PREVIEW_OPTION))
+        } else if (!strcmp(argv[1], POLICY_PREVIEW_OPTION))
             policy_write_preview(policy);
         else
             puts("Policy is valid.");
