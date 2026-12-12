@@ -3,6 +3,7 @@
 #include <shellapi.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <wchar.h>
 #include <string.h>
 #include "control-status.h"
 #include "diagnostics.h"
@@ -31,6 +32,7 @@ enum {
     MENU_CONFIRM,
     MENU_EXTEND,
     MENU_ROLLBACK,
+    MENU_NETWORKS,
     MENU_EXIT,
     MENU_PROFILE_FIRST,
     PROFILE_SWITCH_TIMER = 1
@@ -38,6 +40,7 @@ enum {
 
 static UINT taskbar_created;
 static HANDLE profile_switch;
+static HANDLE network_show, network_monitor;
 static bool policy_operation;
 
 static void read_probe_context(struct probe_context *context) {
@@ -340,6 +343,33 @@ static void policy_from_tray(HWND window, const struct managed_policy *policy, e
     policy_operation = true;
 }
 
+// The tray can request that the elevated manager show its window, never apply a policy.
+static bool monitor_running(void) {
+    if (network_monitor && WaitForSingleObject(network_monitor, 0) != WAIT_TIMEOUT) {
+        CloseHandle(network_monitor);
+        network_monitor = NULL;
+    }
+    return network_monitor != NULL;
+}
+
+bool open_tray_networks(HWND window) {
+    if (!network_show)
+        return false;
+    if (monitor_running()) {
+        SetEvent(network_show);
+        return true;
+    }
+    struct managed_policy policy;
+    DWORD error = managed_policy_read(&policy);
+    if (error || !policy.supports_tray_network)
+        return false;
+    ResetEvent(network_show);
+    error = managed_policy_launch(window, &policy, POLICY_NETWORK_TRAY, NULL, &network_monitor);
+    if (error && error != ERROR_CANCELLED)
+        policy_error(window, error);
+    return true;
+}
+
 static void tray_menu(HWND window) {
     HMENU menu = CreatePopupMenu();
     if (!menu)
@@ -352,6 +382,8 @@ static void tray_menu(HWND window) {
     AppendMenuA(menu, MF_STRING, MENU_STOP, "Stop service");
     struct managed_policy policy;
     DWORD policy_status = profile_switch ? ERROR_BUSY : managed_policy_read(&policy);
+    if (network_show && (monitor_running() || (!policy_status && policy.supports_tray_network)))
+        AppendMenuA(menu, MF_STRING | (network_monitor ? MF_CHECKED : 0), MENU_NETWORKS, "Networks...");
     struct managed_profiles profiles;
     DWORD profile_status = !policy_status ? ERROR_NOT_SUPPORTED :
         profile_switch ? ERROR_BUSY : managed_profiles_read(&profiles);
@@ -388,6 +420,7 @@ static void tray_menu(HWND window) {
     DestroyMenu(menu);
     PostMessageA(window, WM_NULL, 0, 0);
     switch (command) {
+        case MENU_NETWORKS: open_tray_networks(window); break;
         case MENU_DASHBOARD: dashboard_show(window, read_probe_context); break;
         case MENU_STATUS: show_status(window); break;
         case MENU_SETUP: setup_show(window); break;
@@ -446,6 +479,10 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
             }
             return 0;
         case WM_DESTROY:
+            if (network_monitor)
+                CloseHandle(network_monitor);
+            if (network_show)
+                CloseHandle(network_show);
             if (profile_switch)
                 CloseHandle(profile_switch);
             set_icon(window, false);
@@ -624,6 +661,9 @@ int main(int argc, char **argv) {
         HWND window = CreateWindowExA(0, type.lpszClassName, "GoodbyeDPI Control", WS_OVERLAPPED,
                                       0, 0, 0, 0, NULL, NULL, instance, NULL);
         if (window && set_icon(window, true)) {
+            wchar_t event_name[80];
+            swprintf(event_name, _countof(event_name), L"Local\\GoodbyeDPI.ShowNetworks.%lu", GetCurrentProcessId());
+            network_show = CreateEventW(NULL, FALSE, FALSE, event_name);
             if (setup_first_run())
                 PostMessageW(window, SHOW_SETUP, 0, 0);
             MSG message;

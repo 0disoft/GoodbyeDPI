@@ -9,6 +9,12 @@ param(
     [ValidatePattern('^[a-f0-9]{32}$')]
     [string] $NetworkId,
     [switch] $Automatic,
+    [ValidatePattern('\A[^\p{Cc}]{1,64}\z')]
+    [string] $NetworkAlias,
+    [ValidatePattern('\A[^\p{Cc}]{1,64}\z')]
+    [string] $PolicyLabel,
+    [ValidateRange(1,2147483647)]
+    [int] $TrayProcessId,
     [string] $BundlePath,
     [string] $RecipePath,
     [string] $PackageDirectory,
@@ -65,6 +71,7 @@ $sealName = 'package-integrity.psd1'
 . "$PSScriptRoot\management\Repair.ps1"
 . "$PSScriptRoot\management\Maintenance.ps1"
 . "$PSScriptRoot\management\Networks.ps1"
+. "$PSScriptRoot\management\NetworkMonitor.ps1"
 . "$PSScriptRoot\management\Bundles.ps1"
 . "$PSScriptRoot\management\History.ps1"
 . "$PSScriptRoot\management\Actions.ps1"
@@ -143,7 +150,7 @@ function Invoke-ManagementCommand {
         }
         if ($contract.Group -eq 'Network') {
             if ($Action -eq 'WatchNetwork') { Show-NetworkMonitor }
-            else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview) }
+            else { Write-ManagementResult (Invoke-NetworkOperation $Action $NetworkId ([bool]$Automatic) $ExpectedReview $NetworkAlias $PolicyLabel) }
             return
         }
         $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')

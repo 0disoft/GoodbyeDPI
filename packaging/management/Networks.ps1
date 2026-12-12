@@ -16,6 +16,12 @@ function Get-NetworkBindings {
             $entry.Digest -cnotmatch '^[a-f0-9]{64}$' -or $entry.Automatic -isnot [bool]) {
             throw 'Invalid network binding.'
         }
+        foreach ($key in 'Alias','PolicyLabel') {
+            $value = $entry.$key
+            if ($null -ne $value -and ($value -isnot [string] -or $value -notmatch '\A[^\p{Cc}]{0,64}\z')) {
+                throw 'Invalid network binding label.'
+            }
+        }
         $entry
     }
 }
@@ -31,7 +37,8 @@ function Get-NetworkReview($Service, $Active, $Binding) {
     $review
 }
 
-function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [string] $Token) {
+function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [string] $Token,
+                                 [string] $Alias, [string] $Label, [string] $Arrival) {
     Assert-Directory $root
     Assert-ProtectedRoot $root
     $held = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -47,13 +54,16 @@ function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [st
             return [pscustomobject]@{ NetworkId = $Id; Result = 'unbound' }
         }
         $networks = @(Get-ConnectedNetworks)
-        if ($networks.Count -ne 1 -or ($Id -and $networks[0].Id -cne $Id)) {
-            throw 'Connect to exactly one network and wait for it to stabilize.'
+        if (!$Id -and $networks.Count -eq 1) { $Id = $networks[0].Id }
+        if (!$Id -or @($networks | Where-Object { $_.Id -ceq $Id }).Count -ne 1 -or (($Auto -or $Arrival) -and $networks.Count -ne 1)) {
+            throw 'Select one connected profile. Automatic switching requires a single connection.'
         }
-        $Id = $networks[0].Id
         $service = Get-ManagedService
         $active = Get-Deployment $service
         if ($active.Format -ne 3) { throw 'A managed v3 policy is required.' }
+        if ($Arrival -and (Convert-Activation $active) -cne $Arrival) {
+            Throw-ManagementError 'stale_generation' 'Policy changed since connection. Review manually.'
+        }
         if ($ExpectedGeneration -and $ExpectedGeneration -cne [Convert]::ToUInt64($active.Generation,16).ToString()) {
             Throw-ManagementError 'stale_generation' 'The active policy changed.'
         }
@@ -66,8 +76,13 @@ function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [st
             $policy = Read-PolicyPreview $build $active.PolicyId
             if ($policy.imported_profile) { throw 'Bind a native v3 policy.' }
             $entry = [pscustomobject]@{
+                Alias = ([string]$Alias).Trim(); PolicyLabel = ([string]$Label).Trim()
                 Schema = 1; NetworkId = $Id; PolicyId = $active.PolicyId; Automatic = $Auto
                 Digest = Get-ReviewDigest (Get-PolicyHashes $active.PolicyId); Phase = 'committed'
+            }
+            $latest = @(Get-ConnectedNetworks)
+            if (($Auto -and $latest.Count -ne 1) -or @($latest | Where-Object { $_.Id -ceq $Id }).Count -ne 1) {
+                throw 'Network changed during binding.'
             }
             $journal = Join-Path $root "network-$Id.json"
             Write-ChangeJournal $entry 'committed'
@@ -81,7 +96,7 @@ function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [st
         if ($Mode -eq 'CheckNetwork') {
             return [pscustomobject]@{
                 Result = 'suggested'; NetworkId = $Id; Review = $review
-                Automatic = $binding.Automatic -and $review.LiveActivation
+                Automatic = $networks.Count -eq 1 -and $binding.Automatic -and $review.LiveActivation
             }
         }
         if ($Mode -ne 'ApplyNetwork' -or !$Token -or $Token -cne $review.ReviewToken) {
@@ -91,7 +106,10 @@ function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [st
             throw 'Automatic switching requires explicit authorization and a live-compatible policy.'
         }
         $latest = @(Get-ConnectedNetworks)
-        if ($latest.Count -ne 1 -or $latest[0].Id -cne $Id) { throw 'Network changed during review.' }
+        if (($Auto -and $latest.Count -ne 1) -or @($latest | Where-Object { $_.Id -ceq $Id }).Count -ne 1) {
+            throw 'Network changed during review.'
+        }
+        if ($Auto -and $TrayProcessId -and $owner.HasExited) { throw 'Tray session ended.' }
         $candidate = [pscustomobject]@{ Format = 3; BuildId = $active.BuildId; PolicyId = $binding.PolicyId
                                         Generation = New-PolicyGeneration }
         $operation = [pscustomobject]@{ Result = $null; RequestedGeneration = $null; LiveActivation = $null; Recovery = "none" }
@@ -100,103 +118,54 @@ function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [st
     } finally { $held.Dispose() }
 }
 
-function Update-NetworkObservation($State, $Connected, [long] $Now) {
+function Update-NetworkObservation($State, $Connected, [long] $Now, [string] $Activation, [switch] $Changed) {
+    # A second adapter appearing and disappearing does not end the first profile's visit.
+    if ($State.Handled -and $State.Id) { $State.Hold = @($State.Id) }
+    $State.Hold = @($Connected | Where-Object { $_.Id -in $State.Hold } | ForEach-Object { $_.Id })
     $id = if ($Connected.Count -eq 1) { $Connected[0].Id }
-    if (!$id -or $id -cne $State.Id) {
+    if (!$id) {
+        $State.Id = $null
+        $State.Handled = $false
+        $State.Phase = if ($Connected.Count) { 'multiple' } else { 'disconnected' }
+        return $false
+    }
+    if ($id -cne $State.Id) {
         $State.Id = $id
+        $State.Arrival = $Activation
         $State.Since = $Now
         $State.Handled = $false
+        $State.Phase = 'stabilizing'
+        if ($id -in $State.Hold) {
+            $State.Handled = $true
+            $State.Phase = 'held'
+        }
+    } elseif ($Activation -cne $State.Arrival) {
+        $State.Handled = $true
+        $State.Phase = 'policy_changed'
+    } elseif ($Changed -and !$State.Handled) {
+        $State.Since = $Now
     }
-    return [bool]($id -and $Now - $State.Since -ge 5000 -and !$State.Handled)
+    return [bool](!$State.Handled -and $Now - $State.Since -ge 5000)
 }
 
-function Show-NetworkMonitor {
-    Add-Type -AssemblyName System.Windows.Forms
-    $form = New-Object Windows.Forms.Form
-    $timer = New-Object Windows.Forms.Timer
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $state = @{ Id = $null; Since = 0; Handled = $false; Ready = $false }
+function Invoke-NetworkVisit($State) {
+    # Consume a visit before doing I/O. A rejected or expired trial never triggers a delayed switch.
+    $State.Handled = $true
+    $State.Phase = 'checking'
     try {
-        $form.Text = 'GoodbyeDPI networks'
-        $form.StartPosition = 'CenterScreen'
-        $form.ClientSize = [Drawing.Size]::new(510,230)
-        $form.FormBorderStyle = 'FixedDialog'
-        $form.MaximizeBox = $false
-        $caption = New-Object Windows.Forms.Label
-        $caption.SetBounds(15,16,480,42)
-        $caption.UseMnemonic = $false
-        $detail = New-Object Windows.Forms.Label
-        $detail.SetBounds(15,62,480,45)
-        $detail.Text = 'Checking network...'
-        $automaticBox = New-Object Windows.Forms.CheckBox
-        $automaticBox.SetBounds(15,109,480,26)
-        $automaticBox.Text = 'Allow automatic live switching for this binding (optional)'
-        $hint = New-Object Windows.Forms.Label
-        $hint.SetBounds(15,188,480,32)
-        $hint.Text = 'Monitoring runs while this window is open. Closing it keeps your bindings.'
-        $form.Controls.AddRange(@($caption,$detail,$automaticBox,$hint))
-        $buttons = @()
-        foreach ($label in 'Bind active policy','Review switch...','Unbind') {
-            $button = New-Object Windows.Forms.Button
-            $button.SetBounds((15 + 162 * $buttons.Count),143,152,32)
-            $button.Text = $label
-            $button.Enabled = $false
-            $buttons += $button
-            $form.Controls.Add($button)
+        if (!$State.Arrival) { $State.Phase = 'unavailable'; return }
+        $proposal = Invoke-NetworkOperation CheckNetwork $State.Id $false '' -Arrival $State.Arrival
+        if (!$proposal.Automatic) { $State.Phase = $proposal.Result; return }
+        $State.Phase = 'applying'
+        $receipt = Invoke-NetworkOperation ApplyNetwork $State.Id $true $proposal.Review.ReviewToken -Arrival $State.Arrival
+        $State.Phase = $receipt.Result
+        if ($receipt.Generation) { $State.Arrival = Get-ActivationValue 'ActiveDeploymentV3' }
+    } catch {
+        $State.Phase = switch ([string]$_.Exception.Data['GoodbyeDPICode']) {
+            'trial_pending' { 'trial_pending' }
+            'stale_generation' { 'policy_changed' }
+            default { 'failed' }
         }
-        $timer.Interval = 2000
-        $timer.add_Tick({
-            try {
-                $connected = @()
-                $connected = @(Get-ConnectedNetworks)
-                $oldId = $state.Id
-                $due = Update-NetworkObservation $state $connected $clock.ElapsedMilliseconds
-                if ($oldId -cne $state.Id) { $automaticBox.Checked = $false }
-                $state.Ready = $due -or $state.Handled
-                foreach ($b in $buttons) { $b.Enabled = $state.Ready }
-                $caption.Text = if ($state.Id) { "$($connected[0].Name)   /   $($state.Id)" }
-                                else { 'No unique connected Windows network profile.' }
-                if (!$state.Ready) { $detail.Text = 'Waiting for one stable connection...' }
-                if ($due) {
-                    $proposal = Invoke-NetworkOperation CheckNetwork $state.Id $false ''
-                    if ($proposal.Automatic) {
-                        $proposal = Invoke-NetworkOperation ApplyNetwork $state.Id $true $proposal.Review.ReviewToken
-                    }
-                    $detail.Text = "Network policy: $($proposal.Result)"
-                    $state.Handled = $proposal.Result -ne 'stopped'
-                }
-            } catch {
-                $detail.Text = $_.Exception.Message
-                if (!$connected.Count) { $null = Update-NetworkObservation $state @() $clock.ElapsedMilliseconds }
-                foreach ($b in $buttons) { $b.Enabled = $false }
-                $buttons[2].Enabled = [bool]$state.Id
-            }
-        })
-        $buttons[0].add_Click({
-            try {
-                $entry = Invoke-NetworkOperation BindNetwork $state.Id $automaticBox.Checked ''
-                $detail.Text = "Bound the active policy. Automatic: $($entry.Automatic)"
-            } catch { $detail.Text = $_.Exception.Message }
-        })
-        $buttons[1].add_Click({
-            $timer.Stop()
-            try {
-                $proposal = Invoke-NetworkOperation CheckNetwork $state.Id $false ''
-                if ($proposal.Review -and (Confirm-PolicyChange $proposal.Review)) {
-                    $proposal = Invoke-NetworkOperation ApplyNetwork $state.Id $false $proposal.Review.ReviewToken
-                }
-                $detail.Text = "Network policy: $($proposal.Result)"
-            } catch { $detail.Text = $_.Exception.Message }
-            finally { $timer.Start() }
-        })
-        $buttons[2].add_Click({
-            try {
-                $null = Invoke-NetworkOperation UnbindNetwork $state.Id $false ''
-                $automaticBox.Checked = $false
-                $detail.Text = 'Network unbound.'
-            } catch { $detail.Text = $_.Exception.Message }
-        })
-        $timer.Start()
-        [void]$form.ShowDialog()
-    } finally { $timer.Dispose(); $form.Dispose() }
+        $State.Reason = $_.Exception.Message
+    }
 }

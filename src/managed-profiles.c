@@ -302,6 +302,7 @@ DWORD managed_policy_read(struct managed_policy *policy) {
     if (!protected_manager(root, revisions, directory, policy->manager))
         return ERROR_ACCESS_DENIED;
     policy->supports_maintenance = has_manager_version(directory, 2, 8);
+    policy->supports_tray_network = has_manager_version(directory, 2, 10);
     policy->supports_network = has_manager_version(directory, 2, 7);
     policy->supports_history = has_manager_version(directory, 2, 5);
     policy->supports_trial = has_manager_version(directory, 2, 1);
@@ -326,14 +327,19 @@ static DWORD choose_settings_folder(HWND window, wchar_t path[MAX_PATH]) {
 
 DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, const wchar_t *draft, HANDLE *process) {
     wchar_t settings[MAX_PATH] = L"", arguments[2 * MAX_PATH + 256];
-    if (action == POLICY_NETWORK || action == POLICY_MAINTAIN) {
+    if (action == POLICY_NETWORK || action == POLICY_NETWORK_TRAY || action == POLICY_MAINTAIN) {
         struct managed_policy current;
         DWORD error = managed_policy_read(&current);
-        if (error || !(action == POLICY_NETWORK ? current.supports_network : current.supports_maintenance) || wcscmp(current.manager, policy->manager))
+        bool supported = action == POLICY_NETWORK_TRAY ? current.supports_tray_network :
+            action == POLICY_NETWORK ? current.supports_network : current.supports_maintenance;
+        if (error || !supported || wcscmp(current.manager, policy->manager))
             return error ? error : ERROR_RETRY;
         if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
                 L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" -Action %ls", current.manager,
-                action == POLICY_NETWORK ? L"WatchNetwork" : L"Maintenance")))
+                action == POLICY_MAINTAIN ? L"Maintenance" : L"WatchNetwork")))
+            return ERROR_BUFFER_OVERFLOW;
+        if (action == POLICY_NETWORK_TRAY && FAILED(StringCchPrintfW(arguments + wcslen(arguments),
+                _countof(arguments) - wcslen(arguments), L" -TrayProcessId %lu", GetCurrentProcessId())))
             return ERROR_BUFFER_OVERFLOW;
         return launch_manager(window, arguments, SW_HIDE, process);
     }

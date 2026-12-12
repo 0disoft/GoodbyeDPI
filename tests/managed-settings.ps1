@@ -18,6 +18,30 @@ if ((Update-NetworkObservation $state @($a) 6000) -or
     !(Update-NetworkObservation $state @($b) 19000) -or
     (Update-NetworkObservation $state @() 20000)) { throw 'Incorrect profile transition.' }
 
+$visit = @{}
+if ((Update-NetworkObservation $visit @($a) 0 first) -or
+    (Update-NetworkObservation $visit @($a) 4500 first -Changed) -or
+    (Update-NetworkObservation $visit @($a) 6000 first) -or
+    (Update-NetworkObservation $visit @($a) 9500 manual) -or $visit.Phase -ne 'policy_changed' -or
+    (Update-NetworkObservation $visit @($a,$b) 10000 manual) -or
+    (Update-NetworkObservation $visit @($a) 11000 manual) -or
+    (Update-NetworkObservation $visit @($a) 17000 manual)) { throw 'Manual override was not preserved.' }
+if ((Update-NetworkObservation $visit @() 18000 manual) -or
+    (Update-NetworkObservation $visit @($a) 19000 manual) -or
+    !(Update-NetworkObservation $visit @($a) 24000 manual)) { throw 'A real reconnect did not reset the visit.' }
+
+& {
+    function Invoke-NetworkOperation($Mode,$Id,$Auto,$Token,$Arrival) {
+        if ($Arrival -ne 'manual') { throw 'Missing activation guard.' }
+        $failure = [InvalidOperationException]::new('Trial pending')
+        $failure.Data['GoodbyeDPICode'] = 'trial_pending'
+        throw $failure
+    }
+    Invoke-NetworkVisit $visit
+    if ($visit.Phase -ne 'trial_pending' -or !$visit.Handled -or
+        (Update-NetworkObservation $visit @($a) 36000 restored)) { throw 'Automatic switch was queued after a trial.' }
+}
+
 $temp = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString('N')))
 try {
     $doc = Join-Path $temp.FullName 'recipe.json'

@@ -434,6 +434,8 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
         case D_START: case D_STOP: control_from_tray(window, id == D_START, true); break;
         case D_CHECK: probe_show(window, ws->read_context); break;
         case D_NETWORK: {
+            if (open_tray_networks(window))
+                return TRUE;
             if (!ws->network && ws->managed && ws->installed.supports_network) {
                 DWORD result = managed_policy_launch(window, &ws->installed, POLICY_NETWORK, NULL, &ws->network);
                 if (result && result != ERROR_CANCELLED)

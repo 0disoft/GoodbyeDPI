@@ -264,11 +264,15 @@ Repair restores only missing or changed manifest members and can recreate a miss
 
 Starting with v2.8, `.verification.json` schema 2 records 15 checks, including trial extension, history restoration, network binding, settings transfer and repair. Earlier reports use schema 1. The build metadata schema stays at 1.
 
-### Networks and portable settings (v2.7)
+### Network monitoring and portable settings (v2.10)
 
-Open **Control center → Networks** or run `./manage.ps1 WatchNetwork` as administrator. Bind the active native v3 policy to one Windows network profile after five stable seconds. Matching uses its local ID. The window proposes a switch on arrival. Check the automatic option **before binding** to allow live switches on this network. Changes requiring a restart still need approval. Monitoring pauses during trials and ambiguous connections. Close the window to stop monitoring. Bindings persist locally and protect their snapshots from pruning.
+From the GoodbyeDPI tray menu, choose **Networks** and approve the installed manager. The list shows connected Windows profiles and offline bindings, their policy labels, switching mode and the most recent result in this session. Hover for IDs. Select a connected profile, enter optional labels and click **Bind active policy** to save the current native v3 snapshot. **Unbind** also works offline. Matching uses the local profile ID, even when display names are identical.
 
-For scripts, use `Networks -Json`, `BindNetwork` (optional `-Automatic`), `CheckNetwork -Json`, then `ApplyNetwork -NetworkId $p.NetworkId -ExpectedReview $p.Review.ReviewToken` for a reviewed suggestion stored in `$p`. Use `UnbindNetwork -NetworkId <id>` to remove a binding even when disconnected.
+**Keep monitoring when closed** is off by default. With this option enabled, the elevated monitor stays active after the window closes. Reopen it from the tray. **Stop monitoring** or exiting the tray ends the session. A standalone dashboard or `./manage.ps1 WatchNetwork` monitors only while its window is open. No startup task is installed.
+
+The monitor listens for address, availability and power changes and rechecks every minute. It waits five stable seconds before considering a switch. The default is a suggestion. Select **Allow automatic live switching** before binding to opt in. Automatic switching requires one connected profile, an unchanged deployment and a live-compatible policy. A temporary policy blocks the visit. A manual change is kept until a new visit. To switch with multiple networks, select one and review the proposed change manually. Service policy applies machine-wide.
+
+For scripts, use `Networks -Json`, then `BindNetwork -NetworkId <id> -NetworkAlias Home -PolicyLabel Primary` (optional `-Automatic`). Use `CheckNetwork -NetworkId <id> -Json` and review the returned proposal before calling `ApplyNetwork -NetworkId $p.NetworkId -ExpectedReview $p.Review.ReviewToken` for a proposal stored in `$p`. Use `UnbindNetwork -NetworkId <id>` to remove it. Labels are stored with the machine binding and excluded from exported bundles.
 
 Export creates a new JSON file (schema 1, up to 16 MiB) containing normalized policy files and domain lists. Network IDs, bindings and binaries stay on the machine. SHA-256 checks detect changes to individual files but cannot authenticate the sender.
 

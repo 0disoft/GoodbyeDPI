@@ -39,6 +39,7 @@
 #define D_DIAGNOSE 336
 #ifndef RC_INVOKED
 void dashboard_show(HWND parent, probe_read_context read_context);
+bool open_tray_networks(HWND window);
 void control_from_tray(HWND window, bool start, bool allow_elevation);
 #endif
 #endif

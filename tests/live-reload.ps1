@@ -427,9 +427,19 @@ function Test-NetworkPolicy($Initial) {
     $bundle = Join-Path $fixture.FullName 'settings.json'
     $export = & $manager ExportBundle -BundlePath $bundle -Json | ConvertFrom-Json
     if ($export.Files -ne 2) { throw 'Expected only the native policy and its list.' }
-    $binding = & $fake BindNetwork -Json | ConvertFrom-Json
+    $labels = @{}
+    if ($version -ge [version]'2.10') { $labels = @{ NetworkAlias = 'Lab A'; PolicyLabel = 'Primary' } }
+    $binding = & $fake BindNetwork -Json @labels | ConvertFrom-Json
     if ($binding.Automatic -or $binding.PolicyId -cne $Initial.configured_deployment.policy_id) { throw 'Unexpected binding.' }
     try {
+        if ($version -ge [version]'2.10') {
+            $inventory = & $fake Networks -Json | ConvertFrom-Json
+            $saved = $inventory.Bindings | Where-Object NetworkId -eq $binding.NetworkId
+            if ($saved.Alias -cne 'Lab A' -or $saved.PolicyLabel -cne 'Primary') { throw 'Binding labels missing.' }
+            $multi = Join-Path $fixture.FullName 'multiple.ps1'
+            $second = $stub.Replace('return [pscustomobject]', '[pscustomobject]@{Id="b"*32;Name="Lab"}; return [pscustomobject]')
+            [IO.File]::WriteAllText($multi, (Get-Content $fake -Raw).Replace($stub,$second))
+        }
         $null = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json
         $manual = & $fake CheckNetwork -Json | ConvertFrom-Json
         if ($manual.Automatic -or $manual.Result -cne 'suggested') { throw 'Expected manual proposal.' }
@@ -447,6 +457,17 @@ function Test-NetworkPolicy($Initial) {
             & $fake ApplyNetwork -NetworkId $binding.NetworkId -ExpectedReview $manual.Review.ReviewToken
             throw 'Accepted stale network review.'
         } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
+        if ($version -ge [version]'2.10') {
+            $choice = & $multi CheckNetwork -NetworkId $binding.NetworkId -Json | ConvertFrom-Json
+            if ($choice.Automatic -or $choice.Result -ne 'suggested') { throw 'Ambiguous network offered automatic switching.' }
+            $watch = Join-Path $fixture.FullName 'watch.ps1'
+            $visit = '$session = @{Id="a"*32;Arrival=(Get-ActivationValue "ActiveDeploymentV3")}; Invoke-NetworkVisit $session; $session.Phase'
+            [IO.File]::WriteAllText($watch, (Get-Content $fake -Raw).Replace('{ Show-NetworkMonitor }',"{ $visit }"))
+            if ((& $watch WatchNetwork) -ne 'applied' -or (Read-Status).configured_deployment.policy_id -cne $binding.PolicyId) {
+                throw 'Automatic visit did not activate the reviewed binding.'
+            }
+            $null = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json
+        }
         $CompletedChecks.Add('network_binding')
         $preview = & $manager PreviewImport -BundlePath $bundle -Json | ConvertFrom-Json
         if (!$preview.LiveActivation -or !$preview.ReviewToken) { throw 'Import preview failed.' }

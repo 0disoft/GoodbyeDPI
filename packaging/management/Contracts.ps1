@@ -36,11 +36,11 @@ function Get-ManagementContracts {
         PreviewPrune   = New-ManagementContract History Review Data $retention
         Prune          = New-ManagementContract History Guarded Data $retention 'ExpectedReview'
         Networks       = New-ManagementContract Network Independent Data
-        BindNetwork    = New-ManagementContract Network Independent Data ($network + 'Automatic')
+        BindNetwork    = New-ManagementContract Network Independent Data ($network + @('Automatic','NetworkAlias','PolicyLabel'))
         UnbindNetwork  = New-ManagementContract Network Independent Data @() 'NetworkId'
         CheckNetwork   = New-ManagementContract Network Independent Data $network
         ApplyNetwork   = New-ManagementContract Network Independent Data 'ExpectedGeneration' @('NetworkId','ExpectedReview')
-        WatchNetwork   = New-ManagementContract Network Independent Dialog
+        WatchNetwork   = New-ManagementContract Network Independent Dialog 'TrayProcessId'
         ExportBundle   = New-ManagementContract Bundle Review Data @() 'BundlePath'
         PreviewImport  = New-ManagementContract Bundle Review Data 'ExpectedGeneration' 'BundlePath'
         ImportBundle   = New-ManagementContract Bundle Guarded Receipt @() @('BundlePath','ExpectedGeneration','ExpectedReview')
