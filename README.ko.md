@@ -223,6 +223,43 @@ goodbyedpi.exe --config profiles.ini --profile default
 .\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
 ```
 
+### 네트워크별 정책과 설정 이동 (v2.7)
+
+**Control center → Networks**를 열거나 관리자 권한으로 `./manage.ps1 WatchNetwork`를 실행하세요. Windows 네트워크 프로필 하나가 5초 이상 유지되면 현재 네이티브 v3 정책을 연결할 수 있습니다. 프로필의 로컬 ID로 구분하며, 다시 접속하면 전환을 제안합니다. **연결을 저장하기 전에** 자동 적용을 선택하면 해당 환경에서 재시작 없이 적용할 수 있는 정책만 자동 전환합니다. 재시작이 필요하면 승인을 받습니다. 임시 정책 사용 중이거나 여러 네트워크가 연결되면 전환을 보류합니다. 창을 닫으면 감시가 끝나고 연결 정보와 해당 정책은 이력 정리 후에도 남습니다.
+
+스크립트에서는 `Networks -Json`으로 조회하고 `BindNetwork`로 연결하세요. 자동 적용에는 `-Automatic`을 추가합니다. `CheckNetwork -Json` 결과를 변환해 `$p`에 저장한 뒤 제안을 검토하고 `ApplyNetwork -NetworkId $p.NetworkId -ExpectedReview $p.Review.ReviewToken`으로 전환합니다. `UnbindNetwork -NetworkId <id>`로 연결을 해제할 수 있습니다.
+
+내보내기는 정규화한 정책과 도메인 목록을 새 JSON 파일에 저장합니다(스키마 1, 최대 16 MiB). 네트워크 ID와 연결 정보, 실행 파일은 제외합니다. 파일별 SHA-256으로 내용 변경을 확인할 수 있지만 배포자의 신원은 보장하지 않습니다.
+
+```powershell
+.\manage.ps1 ExportBundle -BundlePath .\home.json
+$r = .\manage.ps1 PreviewImport -BundlePath .\home.json -Json | ConvertFrom-Json
+$r | ConvertTo-Json -Depth 12
+```
+
+정책 내용과 해시, 재시작 여부를 확인한 후에만 다음 명령을 실행하세요. 세대나 검토 내용이 바뀌면 다시 미리 봐야 합니다.
+
+```powershell
+.\manage.ps1 ImportBundle -BundlePath .\home.json -ExpectedGeneration $r.ActiveGeneration -ExpectedReview $r.ReviewToken
+```
+
+공통 목록과 규칙을 재사용하려면 아래 내용을 `recipe.json`으로 저장하세요. 정책별로 `preset`, `unmatched`, `observe-tls`를 덮어쓸 수 있습니다. BuildPolicy는 선택한 규칙을 배열 순서대로 최대 32개까지 구성하고 동봉된 컨트롤러로 검증한 뒤 독립된 v3 폴더로 저장합니다. 원본 변경 사항을 반영하려면 새 폴더로 다시 생성하세요.
+
+```json
+{
+  "SchemaVersion": 1,
+  "Defaults": {"preset": "keep-http3", "unmatched": "pass"},
+  "Lists": {"sites": ["example.test"]},
+  "Rules": {"web": {"Protocol": "http", "Mode": "inherit", "Include": ["sites"]}},
+  "Policies": {"home": {"Rules": ["web"]}, "work": {"preset": "default", "Rules": ["web"]}}
+}
+```
+
+```powershell
+.\manage.ps1 BuildPolicy -RecipePath .\recipe.json -Profile home -SettingsDirectory .\home-policy
+.\manage.ps1 PreviewPolicy -SettingsDirectory .\home-policy -Json
+```
+
 ### 여러 주소 검사와 임시 정책 비교 (v2.4)
 
 `--probe-batch`에 HTTP(S) 주소를 1~12개 지정하세요. 목록 전체를 검증한 뒤 WinHTTP로 직접 GET 요청을 보냅니다. 최대 3개씩 검사하며 요청별 제한은 10초입니다. 리디렉션은 따라가지 않습니다. 개별 연결이 실패해도 일괄 검사 완료 시 종료 코드는 0입니다. 입력 순서대로 JSON의 outcome과 explanation을 확인하세요. 잘못된 입력은 87로 종료하며 콘솔에서 Ctrl+C로 취소할 수 있습니다.

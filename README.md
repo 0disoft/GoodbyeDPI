@@ -225,6 +225,43 @@ Offline controller commands (no driver activation):
 .\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
 ```
 
+### Networks and portable settings (v2.7)
+
+Open **Control center → Networks** or run `./manage.ps1 WatchNetwork` as administrator. Bind the active native v3 policy to one Windows network profile after five stable seconds. Matching uses its local ID. The window proposes a switch on arrival. Check the automatic option **before binding** to allow live switches on this network. Changes requiring a restart still need approval. Monitoring pauses during trials and ambiguous connections. Close the window to stop monitoring. Bindings persist locally and protect their snapshots from pruning.
+
+For scripts, use `Networks -Json`, `BindNetwork` (optional `-Automatic`), `CheckNetwork -Json`, then `ApplyNetwork -NetworkId $p.NetworkId -ExpectedReview $p.Review.ReviewToken` for a reviewed suggestion stored in `$p`. Use `UnbindNetwork -NetworkId <id>` to remove a binding even when disconnected.
+
+Export creates a new JSON file (schema 1, up to 16 MiB) containing normalized policy files and domain lists. Network IDs, bindings and binaries stay on the machine. SHA-256 checks detect changes to individual files but cannot authenticate the sender.
+
+```powershell
+.\manage.ps1 ExportBundle -BundlePath .\home.json
+$r = .\manage.ps1 PreviewImport -BundlePath .\home.json -Json | ConvertFrom-Json
+$r | ConvertTo-Json -Depth 12
+```
+
+Review the policy, file hashes and restart requirement before applying. A changed generation or review requires a new preview.
+
+```powershell
+.\manage.ps1 ImportBundle -BundlePath .\home.json -ExpectedGeneration $r.ActiveGeneration -ExpectedReview $r.ReviewToken
+```
+
+To reuse lists and ordered rules across variants, save this as `recipe.json`. A variant can override `preset`, `unmatched` or `observe-tls`. BuildPolicy validates the selected rules (up to 32) with the bundled controller and writes a standalone v3 directory. Rebuild into a new directory to pick up edits.
+
+```json
+{
+  "SchemaVersion": 1,
+  "Defaults": {"preset": "keep-http3", "unmatched": "pass"},
+  "Lists": {"sites": ["example.test"]},
+  "Rules": {"web": {"Protocol": "http", "Mode": "inherit", "Include": ["sites"]}},
+  "Policies": {"home": {"Rules": ["web"]}, "work": {"preset": "default", "Rules": ["web"]}}
+}
+```
+
+```powershell
+.\manage.ps1 BuildPolicy -RecipePath .\recipe.json -Profile home -SettingsDirectory .\home-policy
+.\manage.ps1 PreviewPolicy -SettingsDirectory .\home-policy -Json
+```
+
 ### Multi-target checks and trial comparison (v2.4)
 
 `--probe-batch` accepts 1–12 explicit HTTP(S) URLs. It validates the full list before making direct WinHTTP GET requests, with three concurrent checks and a ten-second request deadline. Redirects are not followed. A completed batch returns JSON in input order and exit code 0 even for failed targets. Inspect each outcome and explanation. Invalid input returns 87. Press Ctrl+C to cancel in a console.

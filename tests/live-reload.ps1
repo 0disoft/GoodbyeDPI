@@ -211,6 +211,12 @@ function Test-TemporaryPolicy {
         throw 'The temporary generation was not acknowledged.'
     }
     if ($version -ge [version]'2.2') {
+        if ($version -ge [version]'2.7') {
+            try {
+                & (Join-Path $fixture.FullName 'network.ps1') BindNetwork -Automatic
+                throw 'Binding a temporary policy was accepted.'
+            } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'trial_pending') { throw } }
+        }
         $generation = $receipt.AppliedGeneration
         $oldExpiry = $receipt.ExpiresAtUnixMs
         $extend = "-Action ExtendPolicy -ExpectedGeneration $generation -ExpectedExpiryMs $oldExpiry"
@@ -406,6 +412,13 @@ function Test-NetworkPolicy($Initial) {
     $stub = 'function Get-ConnectedNetworks { return [pscustomobject]@{ Id = "a" * 32; Name = "Lab" }'
     $source.Replace('function Get-ConnectedNetworks {', $stub + [Environment]::NewLine) |
         Set-Content -LiteralPath $fake -Encoding UTF8
+    $recipe = Join-Path $fixture.FullName 'recipe.json'
+    $destination = Join-Path $fixture.FullName 'home'
+    '{"SchemaVersion":1,"Defaults":{"preset":"keep-http3","unmatched":"pass"},"Lists":{"sites":["example.test"]},"Rules":{"web":{"Protocol":"http","Mode":"inherit","Include":["sites"]}},"Policies":{"home":{"Rules":["web"]}}}' |
+        Set-Content -LiteralPath $recipe -Encoding ASCII
+    $built = & $manager BuildPolicy -RecipePath $recipe -Profile home -SettingsDirectory $destination -Json | ConvertFrom-Json
+    $check = & $manager PreviewPolicy -SettingsDirectory $destination -Json | ConvertFrom-Json
+    if ($built.Result -cne 'built' -or $check.Policy.rules[0].id -cne 'web') { throw 'Recipe CLI validation failed.' }
     $bundle = Join-Path $fixture.FullName 'settings.json'
     $export = & $manager ExportBundle -BundlePath $bundle -Json | ConvertFrom-Json
     if ($export.Files -ne 2) { throw 'Expected only the native policy and its list.' }
