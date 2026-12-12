@@ -492,6 +492,15 @@ int main(int argc, char **argv) {
         return policy_check_command(argc, argv);
     }
     bool json = argc == 3 && !strcmp(argv[2], "--json");
+    if (argc > 1 && !strcmp(argv[1], "--probe-batch")) {
+        int count;
+        wchar_t **args = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (!args)
+            return (int)GetLastError();
+        int result = count == argc ? probe_batch(count - 2, args + 2, read_probe_context) : ERROR_INVALID_PARAMETER;
+        LocalFree(args);
+        return result;
+    }
     bool compatibility_report = argc > 1 && !strcmp(argv[1], "--compat-report");
     if (compatibility_report || (argc > 1 && !strcmp(argv[1], "--probe"))) {
         if (argc != 3 && (compatibility_report || argc != 4 || strcmp(argv[3], "--json"))) {

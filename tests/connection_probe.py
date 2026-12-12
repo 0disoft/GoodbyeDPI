@@ -22,7 +22,11 @@ def check_connection_probe(control):
             if self.path == "/stall":
                 release_stall.wait(timeout=13)
                 return
-            if self.path.startswith("/redirect?"):
+            if self.path == "/ok":
+                self.send_response(204)
+            elif self.path == "/failure":
+                self.send_response(503)
+            elif self.path.startswith("/redirect?"):
                 self.send_response(302)
                 self.send_header("Location", "/must-not-be-requested")
             else:
@@ -60,6 +64,26 @@ def check_connection_probe(control):
                 rejected = run(url, expected=87)
                 assert rejected.returncode == 87 and not rejected.stdout, (url, rejected)
             assert len(paths) == 2, paths
+            def batch(*targets):
+                return subprocess.run([str(control), "--probe-batch", *targets], cwd=control.parent,
+                                      text=True, capture_output=True, timeout=15)
+
+            for args in ((), (base, "ftp://localhost"), (base,) * 13):
+                rejected = batch(*args)
+                assert rejected.returncode == 87 and not rejected.stdout, rejected
+            assert len(paths) == 2, paths
+            targets = [base + path for path in ("/denied", "/ok", "/redirect?private=1", "/failure")] * 3
+            group = batch(*targets)
+            assert group.returncode == 0, group
+            assert all(secret not in group.stdout for secret in
+                       ("127.0.0.1", "private", "/denied", "run_id", "profile", "pid")), group.stdout
+            result = json.loads(group.stdout)
+            assert result["stable"] and result["generation"] is None, result
+            rows = result["results"]
+            assert [row["index"] for row in rows] == list(range(1, 13)), rows
+            assert [row["outcome"] for row in rows] == ["http_4xx", "success", "redirect", "http_5xx"] * 3, rows
+            assert all(row["explanation"] and row["stages"]["http"] == "ok" for row in rows)
+            assert len(paths) == 14, paths
             stalled = run(base + "/stall", expected=1)
             report = json.loads(stalled.stdout)
             assert stalled.returncode == 1 and report["windows_error"] == 12002 and report["http_status"] is None, report
@@ -133,6 +157,7 @@ def check_saved_comparison(fixture):
         report = json.loads(stable)
         assert report["schema_version"] == 1 and report["comparable"] is True, report
         assert report["baseline"]["http_status"] == 204 and report["latest"]["http_status"] == 403, report
+        assert report["baseline"]["outcome"] == "success" and report["latest"]["outcome"] == "http_4xx"
         assert report["baseline"]["before"]["driver"] == "ready", report
         assert report["baseline"]["before"]["policy_activation"] == "applied", report
         assert report["latest"]["after"]["applied_generation"] == "18446744073709551615", report

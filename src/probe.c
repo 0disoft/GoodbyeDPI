@@ -274,6 +274,36 @@ const char *probe_result_name(enum probe_stage_result result) {
     return names[result];
 }
 
+enum outcome { SUCCESS_2XX, REDIRECT, CLIENT_ERROR, SERVER_ERROR, DNS_FAILURE, TCP_FAILURE,
+               TLS_FAILURE, HTTP_FAILURE, INDETERMINATE };
+
+static enum outcome classify_outcome(const enum probe_stage_result *stages, DWORD status, DWORD error) {
+    if (!error && status >= 200 && status < 600)
+        return (enum outcome)(status / 100 - 2);
+    for (int i = 0; i < PROBE_STAGE_COUNT; ++i)
+        if (stages[i] == PROBE_FAILED)
+            return (enum outcome)(DNS_FAILURE + i);
+    return INDETERMINATE;
+}
+
+const char *probe_outcome(const enum probe_stage_result *stages, DWORD status, DWORD error) {
+    static const char *const codes[] = {"success", "redirect", "http_4xx", "http_5xx", "dns_failed",
+        "tcp_failed", "tls_failed", "http_failed", "unconfirmed"};
+    return codes[classify_outcome(stages, status, error)];
+}
+
+const char *probe_explanation(const enum probe_stage_result *stages, DWORD status, DWORD error) {
+    static const char *const descriptions[] = {
+        "HTTP 2xx response. Content was not checked.", "HTTP redirect. The destination was not followed.",
+        "HTTP 4xx response. Check the URL and access requirements.", "HTTP 5xx response. Check server availability.",
+        "Name resolution failed. Check the hostname and DNS settings.",
+        "TCP connection failed. Check the address, port and network.",
+        "TLS negotiation failed. Check the certificate and system time.",
+        "HTTP request failed before response headers arrived.", "The failure stage could not be verified."
+    };
+    return descriptions[classify_outcome(stages, status, error)];
+}
+
 static void print_context(const struct probe_context *context) {
     fputs("{\"service_state\":", stdout);
     json_write_string(service_state_name(context->service_state));
@@ -328,6 +358,7 @@ int probe_print(const wchar_t *url, bool json, probe_read_context read_context) 
         puts("}");
     } else {
         puts("Direct TCP via WinHTTP. This connection check does not identify censorship.");
+        puts(probe_explanation(report.stages, report.http_status, report.error));
         for (enum probe_stage i = PROBE_DNS; i < PROBE_STAGE_COUNT; ++i)
             printf("%s: %s\n", probe_stage_name(i), probe_result_name(report.stages[i]));
         if (report.http_status)

@@ -283,7 +283,9 @@ static void write_sample_json(struct report_text *text, const struct probe_sampl
     append(text, ",\"stages\":{");
     for (enum probe_stage stage = PROBE_DNS; stage < PROBE_STAGE_COUNT; ++stage)
         append(text, "%s\"%s\":\"%s\"", stage ? "," : "", probe_stage_name(stage), probe_result_name(sample->stages[stage]));
-    append(text, "},\"http_status\":");
+    append(text, "},\"outcome\":\"%s\",\"explanation\":\"%s\",\"http_status\":",
+        probe_outcome(sample->stages, sample->http_status, sample->error),
+        probe_explanation(sample->stages, sample->http_status, sample->error));
     if (sample->http_status)
         append(text, "%lu", (unsigned long)sample->http_status);
     else

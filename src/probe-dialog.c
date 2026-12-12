@@ -47,12 +47,12 @@ static void format_report(wchar_t *text, size_t size, const wchar_t *label, cons
     StringCchPrintfW(text, size,
         L"%ls%ls%hs%ls\r\n"
         L"DNS: %hs   TCP: %hs   TLS: %hs   HTTP: %hs\r\n"
-        L"HTTP status: %lu   Windows error: %lu   Time: %llu ms\r\n%ls%ls",
+        L"HTTP status: %lu   Windows error: %lu   Time: %llu ms\r\n%hs\r\n%ls%ls",
         label, sample->profile[0] ? L" (profile " : L"", sample->profile, sample->profile[0] ? L")" : L"",
         probe_result_name(sample->stages[PROBE_DNS]), probe_result_name(sample->stages[PROBE_TCP]),
         probe_result_name(sample->stages[PROBE_TLS]), probe_result_name(sample->stages[PROBE_HTTP]),
         (unsigned long)sample->http_status, (unsigned long)sample->error,
-        (unsigned long long)sample->elapsed_ms, before, after);
+        (unsigned long long)sample->elapsed_ms, probe_explanation(sample->stages, sample->http_status, sample->error), before, after);
 }
 
 static bool same_target(HWND window) {

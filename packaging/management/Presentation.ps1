@@ -97,3 +97,17 @@ function Write-OperationResult([string] $Result, [string] $Code, [string] $Messa
     if ($policyDialog) { Show-PolicyResult $receipt $Message }
     else { Write-ManagementResult $receipt }
 }
+
+function Show-Comparison($Comparison) {
+    $number = $Comparison.AppliedGeneration
+    $expires = [DateTimeOffset]::FromUnixTimeMilliseconds($Comparison.ExpiresAtUnixMs).LocalDateTime
+    Write-Output "Generation $($Comparison.BaselineGeneration) -> $number. Trial expires at $expires."
+    foreach ($row in $Comparison.Results) {
+        Write-Output ("#{0}  {1} {2} -> {3} {4}  ({5})" -f $row.Index,$row.Baseline.outcome,
+            $row.Baseline.http_status,$row.Trial.outcome,$row.Trial.http_status,$row.Change)
+        Write-Output "    $($row.Trial.explanation)"
+    }
+    Write-Output "Keep: -Action ConfirmPolicy -ExpectedGeneration $number"
+    Write-Output "Extend: -Action ExtendPolicy -ExpectedGeneration $number -ExpectedExpiryMs $($Comparison.ExpiresAtUnixMs) -TemporarySeconds 300"
+    Write-Output "Revert: -Action Rollback -ExpectedGeneration $number"
+}

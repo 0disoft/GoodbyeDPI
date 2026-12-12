@@ -208,6 +208,21 @@ goodbyedpi.exe --config profiles.ini --profile default
 결과를 공유하려면 **Export report**를 사용하세요. 이 JSON은 전후 결과와 비교 가능 여부를
 담으며 URL, 주소, 경로, 프로필 이름, 프로세스 식별자를 제외합니다.
 
+### 여러 주소 검사와 임시 정책 비교 (v2.4)
+
+`--probe-batch`에 HTTP(S) 주소를 1~12개 지정하세요. 목록 전체를 검증한 뒤 WinHTTP로 직접 GET 요청을 보냅니다. 최대 3개씩 검사하며 요청별 제한은 10초입니다. 리디렉션은 따라가지 않습니다. 개별 연결이 실패해도 일괄 검사 완료 시 종료 코드는 0입니다. 입력 순서대로 JSON의 outcome과 explanation을 확인하세요. 잘못된 입력은 87로 종료하며 콘솔에서 Ctrl+C로 취소할 수 있습니다.
+
+```powershell
+$urls = @('https://example.org/', 'https://example.com/')
+.\goodbyedpi-control.exe --probe-batch @urls
+$review = .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -TemporarySeconds 300 -Json | ConvertFrom-Json
+.\manage.ps1 -Action ComparePolicy -SettingsDirectory PATH -TemporarySeconds 300 -Targets $urls -ExpectedGeneration $review.ActiveGeneration -ExpectedReview $review.ReviewToken -Json | Set-Content -Encoding UTF8 comparison.json
+```
+
+비교에는 관리자 PowerShell과 실행 중인 v2.4 이상 관리형 서비스, 실시간 변경이 가능한 정책이 필요합니다. PATH를 설정 폴더로 바꾸고 미리보기를 검토한 다음 진행하세요. 임시 적용 전후에 같은 주소로 각각 GET 요청을 보내므로 반복 조회해도 안전한 대상만 지정하세요. 보고서에는 URL, 주소, 경로, 프로필 이름, 프로세스 ID가 포함되지 않습니다. 명령줄과 셸 기록에는 주소가 남을 수 있으니 비밀값을 넣지 마세요.
+
+기본 기대 응답은 HTTP 2xx입니다. 전체에 `-ExpectedStatus 204`를 적용하거나 `-ExpectedStatus 204,403`처럼 입력 순서대로 지정할 수 있습니다. 응답 변화만으로 원인을 단정할 수 없습니다. 마지막 명령에서 `-Json`과 출력 파이프를 빼면 결과 요약과 유지·연장·복귀 명령을 볼 수 있습니다. 검사 중 서비스나 정책 세대가 바뀌면 비교가 무효화됩니다. 자동으로 확정하지 않으며 적용 후 취소하거나 검사에 실패해도 복귀 기한이 유지됩니다.
+
 ### 관리형 정책 (`policy.ini`)
 
 `-SettingsDirectory PATH`로 `policy.ini`와 상대 경로 `.txt` 목록이 들어 있는 정책 디렉터리를 지정하고, `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`로 오프라인 검증을 수행하세요.

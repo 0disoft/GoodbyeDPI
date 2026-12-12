@@ -210,6 +210,21 @@ request. Use **Export report** for a redacted JSON with both results and their
 comparison status. It omits the URL, addresses, paths, profile names, and
 process identifiers.
 
+### Multi-target checks and trial comparison (v2.4)
+
+`--probe-batch` accepts 1–12 explicit HTTP(S) URLs. It validates the full list before making direct WinHTTP GET requests, with three concurrent checks and a ten-second request deadline. Redirects are not followed. A completed batch returns JSON in input order and exit code 0 even for failed targets. Inspect each outcome and explanation. Invalid input returns 87. Press Ctrl+C to cancel in a console.
+
+```powershell
+$urls = @('https://example.org/', 'https://example.com/')
+.\goodbyedpi-control.exe --probe-batch @urls
+$review = .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -TemporarySeconds 300 -Json | ConvertFrom-Json
+.\manage.ps1 -Action ComparePolicy -SettingsDirectory PATH -TemporarySeconds 300 -Targets $urls -ExpectedGeneration $review.ActiveGeneration -ExpectedReview $review.ReviewToken -Json | Set-Content -Encoding UTF8 comparison.json
+```
+
+For comparison, use an elevated PowerShell session with a running managed v2.4+ service and a live-compatible policy. Inspect the preview before continuing. Each URL is checked before and after temporary activation. Use only safe, repeatable GET targets. The report omits URLs, addresses, paths, profile names and process IDs. Command lines and shell history can still contain URLs, so omit secrets.
+
+By default a match means HTTP 2xx. Use `-ExpectedStatus 204` for all targets or `-ExpectedStatus 204,403` in input order. Changes indicate observed responses, not their cause. Omit `-Json` and the output pipe to see the summary and commands to keep, extend or revert the trial. A service or generation change during a check invalidates the comparison. Cancellation or failure after activation leaves the original expiry in force. The manager never auto-confirms a trial.
+
 ### Managed policies (`policy.ini`)
 
 Supply a policy directory containing `policy.ini` and relative `.txt` lists via `-SettingsDirectory PATH`, and validate it offline with `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`:

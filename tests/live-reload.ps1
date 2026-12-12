@@ -63,6 +63,62 @@ function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $Expect
     } finally { $process.Dispose() }
 }
 
+function Test-Comparison {
+    $initial = Read-Status
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $server = [PowerShell]::Create()
+    try {
+        $listener.Start()
+        $url = 'http://' + $listener.LocalEndpoint.ToString()
+        $null = $server.AddScript({
+            param($Listener)
+            $ErrorActionPreference = 'Stop'
+            foreach ($index in 0..3) {
+                $accept = $Listener.AcceptTcpClientAsync()
+                if (!$accept.Wait(45000)) { throw 'Timed out waiting for comparison request.' }
+                $client = $accept.Result
+                try {
+                    $client.ReceiveTimeout = 5000
+                    $stream = $client.GetStream()
+                    $reader = [IO.StreamReader]::new($stream)
+                    $line = $reader.ReadLine()
+                    if ($line -notmatch '^GET /private-(a|b) HTTP/1\.1$') { throw 'Unexpected target.' }
+                    $code = if ($Matches[1] -eq 'a') { if ($index -lt 2) { 503 } else { 204 } }
+                            else { if ($index -lt 2) { 403 } else { 503 } }
+                    while ($reader.ReadLine()) {}
+                    $bytes = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $code Test" + [Environment]::NewLine +
+                        'Content-Length: 0' + [Environment]::NewLine + 'Connection: close' + [Environment]::NewLine + [Environment]::NewLine)
+                    $stream.Write($bytes,0,$bytes.Length)
+                } finally { $client.Dispose() }
+            }
+        }).AddArgument($listener)
+        $pending = $server.BeginInvoke()
+        $settings = $after.FullName
+        $preview = & $manager PreviewPolicy -SettingsDirectory $settings -TemporarySeconds 90 -Json | ConvertFrom-Json
+        $raw = & $manager ComparePolicy -SettingsDirectory $settings -TemporarySeconds 90 -Targets "$url/private-a","$url/private-b" -ExpectedStatus 204,403 -ExpectedReview $preview.ReviewToken -ExpectedGeneration $preview.ActiveGeneration -Json
+        $null = $server.EndInvoke($pending)
+        if ($server.HadErrors) { throw ($server.Streams.Error | Out-String) }
+        if (($raw -join '') -match 'private-|127\.0\.0\.1|run_id|profile|pid') { throw 'Comparison exposed private fields.' }
+        $comparison = $raw | ConvertFrom-Json
+        $trial = Read-Status
+        Assert-SameProcess $initial $trial
+        if (!$comparison.Comparable -or $comparison.Results.Count -ne 2 -or
+            $comparison.Results[0].Change -cne 'now_expected' -or $comparison.Results[1].Change -cne 'lost_expected' -or
+            $comparison.BaselineGeneration -cne $initial.engine.policy_generation -or
+            $comparison.AppliedGeneration -ceq $comparison.BaselineGeneration -or !$comparison.ExpiresAtUnixMs -or
+            $comparison.AppliedGeneration -cne $trial.engine.policy_generation -or
+            $comparison.ExpiresAtUnixMs -ne $trial.policy.expires_at_unix_ms) { throw 'Incorrect policy comparison.' }
+        $null = & $manager Rollback -ExpectedGeneration $comparison.AppliedGeneration -WaitForConvergence -Json
+        if ((Read-Status).configured_deployment.policy_id -cne $initial.configured_deployment.policy_id) {
+            throw 'Comparison trial did not preserve rollback.'
+        }
+        Write-Output 'Paired multi-target policy comparison, status expectations, redaction and rollback passed.'
+    } finally {
+        $listener.Stop()
+        $server.Dispose()
+    }
+}
+
 function Test-History {
     $original = Read-Status
     $source = $original.engine.policy_generation
@@ -325,6 +381,10 @@ try {
     }
     if ($version -ge [version]'2.1') {
         Test-TemporaryPolicy
+        $baseline = Read-Status
+    }
+    if ($version -ge [version]'2.4') {
+        Test-Comparison
         $baseline = Read-Status
     }
     if ($reviewedRollback) { Test-PolicyConfirmation $baseline }

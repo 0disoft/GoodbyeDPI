@@ -37,6 +37,9 @@ void probe_run(const wchar_t *url, HANDLE cancel, probe_read_context read_contex
 bool probe_context_stable(const struct probe_report *report);
 const char *probe_stage_name(enum probe_stage stage);
 const char *probe_result_name(enum probe_stage_result result);
+const char *probe_outcome(const enum probe_stage_result *stages, DWORD status, DWORD error);
+const char *probe_explanation(const enum probe_stage_result *stages, DWORD status, DWORD error);
+int probe_batch(int count, wchar_t **urls, probe_read_context read_context);
 int probe_print(const wchar_t *url, bool json, probe_read_context read_context);
 void probe_write_result_json(const struct probe_report *report);
 void probe_show(HWND parent, probe_read_context read_context);

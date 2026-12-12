@@ -14,11 +14,17 @@ function Invoke-ProfileCommand($Paths, [string] $Arguments, [string] $Context, [
     $launch.RedirectStandardError = $true
     $process = New-Object Diagnostics.Process
     $process.StartInfo = $launch
+    $started = $false
     try {
         if (!$process.Start()) { throw "Could not run $Context." }
+        $started = $true
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit($TimeoutMs)) {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (($left = $TimeoutMs - $timer.ElapsedMilliseconds) -gt 0 -and !$process.WaitForExit([Math]::Min(150, [int]$left))) {
+            # Return to PowerShell between waits so a pipeline stop reaches finally.
+        }
+        if (!$process.HasExited) {
             $process.Kill()
             throw [TimeoutException]::new("$Context timed out.")
         }
@@ -29,6 +35,9 @@ function Invoke-ProfileCommand($Paths, [string] $Arguments, [string] $Context, [
         }
         return $result
     } finally {
+        try {
+            if ($started -and !$process.HasExited) { $process.Kill() }
+        } catch [InvalidOperationException] { }
         $process.Dispose()
     }
 }

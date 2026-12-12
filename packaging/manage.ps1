@@ -2,10 +2,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'History', 'PreviewRestore', 'Restore', 'PreviewPrune', 'Prune', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ComparePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'History', 'PreviewRestore', 'Restore', 'PreviewPrune', 'Prune', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory,
     [string] $SettingsDirectory,
+    [ValidateCount(1,12)]
+    [string[]] $Targets,
+    [ValidateRange(200,599)]
+    [int[]] $ExpectedStatus,
     [ValidatePattern('^[a-zA-Z0-9_-]{1,63}$')]
     [string] $Profile,
     [ValidatePattern('^[a-f0-9]{32}$')]
@@ -51,6 +55,7 @@ $sealName = 'package-integrity.psd1'
 . "$PSScriptRoot\management\Deployment.ps1"
 . "$PSScriptRoot\management\History.ps1"
 . "$PSScriptRoot\management\Actions.ps1"
+. "$PSScriptRoot\management\Comparison.ps1"
 . "$PSScriptRoot\management\Presentation.ps1"
 
 $modulePath = $env:PSModulePath
@@ -64,18 +69,22 @@ try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
     $historyAction = $Action -in 'History','PreviewRestore','Restore','PreviewPrune','Prune'
-    if ((($Action -in 'PreviewRestore','Restore') -ne [bool]$Generation) -or
+    $compare = $Action -eq 'ComparePolicy'
+    if (($PSBoundParameters.ContainsKey('ExpectedStatus') -and (!$compare -or $ExpectedStatus.Count -notin 1,$Targets.Count)) -or
+        ($compare -ne $PSBoundParameters.ContainsKey('Targets')) -or
+        ($compare -and (!$TemporarySeconds -or !$SettingsDirectory -or $Profile -or $ExpectedRevision)) -or
+        (($Action -in 'PreviewRestore','Restore') -ne [bool]$Generation) -or
         (($KeepGeneration -or $PSBoundParameters.ContainsKey('KeepLast')) -and $Action -notin 'PreviewPrune','Prune') -or
         ($Action -eq 'Prune' -and !$ExpectedReview) -or
         ($Action -in 'ConfirmPolicy','ExtendPolicy' -and !$ExpectedGeneration) -or
         ($Action -eq 'ExtendPolicy' -and (!$TemporarySeconds -or !$ExpectedExpiryMs)) -or
         ($ExpectedExpiryMs -and $Action -ne 'ExtendPolicy') -or
-        ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy','ExtendPolicy' -or $Restart)) -or
+        ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy','ExtendPolicy','ComparePolicy' -or $Restart)) -or
         ($WaitForConvergence -and $Action -notin 'ActivatePolicy','Rollback') -or
-        ($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback','Restore','Prune') -or
+        ($ExpectedReview -and !$compare -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback','Restore','Prune') -or
         ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','ConfirmPolicy','ExtendPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
-        ($Json -and !$operation -and !$historyAction -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
-        ($ExpectedGeneration -and ($ExpectedRevision -or !$historyAction -and $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy','ExtendPolicy')) -or
+        ($Json -and !$compare -and !$operation -and !$historyAction -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
+        ($ExpectedGeneration -and ($ExpectedRevision -or !$compare -and !$historyAction -and $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy','ExtendPolicy')) -or
         ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','PreviewRestore','Restore')) {
         Throw-ManagementError 'invalid_options' 'Invalid review options for this action.'
     }
@@ -110,7 +119,7 @@ try {
     if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
     Assert-Directory $revisions
     $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    $preview = $Action -in 'History','PreviewRestore','PreviewPrune','PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback'
+    $preview = $compare -or $Action -in 'History','PreviewRestore','PreviewPrune','PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback'
     if (($preview -or $policyDialog -or $historyAction) -and (Test-Path -LiteralPath $journal)) {
         throw 'A service change is pending recovery. Run Recover before reviewing another change.'
     }
@@ -150,7 +159,7 @@ try {
         if (Test-Path -LiteralPath $journal) { throw 'A service change is pending recovery.' }
     }
     $service = Get-ManagedService
-    $deploymentAction = $historyAction -or ($service -and $service.PathName -clike '* --managed-service-v[23]') -or
+    $deploymentAction = $compare -or $historyAction -or ($service -and $service.PathName -clike '* --managed-service-v[23]') -or
         $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback','ConfirmPolicy','ExtendPolicy' -or $policyDialog -or
         ($Action -eq 'Rollback' -and ($ExpectedGeneration -or $ExpectedReview))
     if (!$deploymentAction -and $Action -in 'Install','PreviewUpdate','Update') {
@@ -163,6 +172,12 @@ try {
         foreach ($directory in $policies,$history) {
             if (!(Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
             Assert-Directory $directory
+        }
+        if ($compare) {
+            $comparison = Invoke-PolicyComparison $service
+            if ($Json) { Write-ManagementResult $comparison }
+            else { Show-Comparison $comparison }
+            return
         }
         if ($policyDialog -and $Action -notin 'ConfirmPolicy','ExtendPolicy') {
             $previewAction = if ($Action -eq 'Rollback') { 'PreviewRollback' } else { 'PreviewPolicy' }
