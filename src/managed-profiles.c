@@ -197,6 +197,33 @@ static DWORD launch_manager(HWND window, const wchar_t *arguments, int show, HAN
     return 0;
 }
 
+DWORD launch_package_diagnostics(HWND window, HANDLE *process) {
+    wchar_t directory[MAX_PATH], manager[MAX_PATH], manifest[MAX_PATH], prompt[2 * MAX_PATH + 256];
+    DWORD length = GetModuleFileNameW(NULL, directory, MAX_PATH);
+    if (!length || length >= MAX_PATH)
+        return ERROR_INSUFFICIENT_BUFFER;
+    wchar_t *leaf = wcsrchr(directory, L'\\');
+    if (!leaf)
+        return ERROR_PATH_NOT_FOUND;
+    leaf[1] = 0;
+    if (FAILED(StringCchPrintfW(manager, MAX_PATH, L"%lsmanage.ps1", directory)) ||
+        FAILED(StringCchPrintfW(manifest, MAX_PATH, L"%lspackage-manifest.json", directory)) ||
+        !ordinary_path(directory, true) || !ordinary_path(manager, false) ||
+        !ordinary_path(manifest, false) || !has_manager_version(directory, 2, 9))
+        return ERROR_FILE_NOT_FOUND;
+    if (FAILED(StringCchPrintfW(prompt, _countof(prompt),
+        L"Run this script as administrator to inspect the installation?\r\n\r\n%ls\r\n\r\n"
+        L"Continue only from a trusted, fully extracted release. Repairs require separate approval.", manager)))
+        return ERROR_BUFFER_OVERFLOW;
+    if (MessageBoxW(window, prompt, L"Installation diagnostics", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES)
+        return ERROR_CANCELLED;
+    wchar_t arguments[MAX_PATH + 128];
+    if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
+            L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" -Action Diagnose -ReviewInDialog", manager)))
+        return ERROR_BUFFER_OVERFLOW;
+    return launch_manager(window, arguments, SW_HIDE, process);
+}
+
 static bool trusted_sid(PSID sid) {
     return IsWellKnownSid(sid, WinLocalSystemSid) || IsWellKnownSid(sid, WinBuiltinAdministratorsSid);
 }

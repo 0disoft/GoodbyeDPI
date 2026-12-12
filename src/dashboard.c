@@ -359,6 +359,7 @@ static void refresh(HWND window, struct workspace *ws) {
             MessageBoxA(window, "Network monitoring stopped. Check the service installation.", "Networks", MB_ICONWARNING);
     }
     bool available = !ws->operation && ws->managed;
+    enable(window, D_DIAGNOSE, !ws->operation);
     enable(window, D_MAINTAIN, available && !trial && ws->installed.supports_maintenance);
     enable(window, D_NETWORK, available && !ws->network && ws->installed.supports_network);
     bool saved = available && !trial && !ws->dirty && ws->folder[0];
@@ -420,6 +421,15 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
             break;
         case D_NEW: case D_OPEN: case D_SAVE: file_action(window, ws, id); break;
         case D_ADD: case D_EDIT: case D_REMOVE: case D_UP: case D_DOWN: change_rule(window, ws, id); break;
+        case D_DIAGNOSE: {
+            if (ws->operation)
+                return TRUE;
+            DWORD result = launch_package_diagnostics(window, &ws->operation);
+            if (result && result != ERROR_CANCELLED)
+                MessageBoxW(window, L"Open the controller from a complete, trusted v2.9 or newer ZIP.",
+                            L"Installation diagnostics", MB_ICONERROR);
+            break;
+        }
         case D_SETUP: setup_show(window); break;
         case D_START: case D_STOP: control_from_tray(window, id == D_START, true); break;
         case D_CHECK: probe_show(window, ws->read_context); break;

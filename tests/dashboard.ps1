@@ -84,6 +84,10 @@ try {
     Wait-Condition { $app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero }
     $main = $app.MainWindowHandle
     Wait-Condition { (Read-Field $main 324) -like 'No rules*' }
+    if ([version](Get-Item -LiteralPath $Control).VersionInfo.ProductVersion -ge [version]'2.9' -and
+        ![DashboardTest]::IsWindowEnabled([DashboardTest]::GetDlgItem($main,336))) {
+        throw 'Installation diagnostics should be available without an installed service.'
+    }
     foreach ($name in 'general','narrow') {
         Send-Command $main 319
         Wait-Condition {

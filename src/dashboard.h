@@ -36,6 +36,7 @@
 #define R_ERROR 333
 #define D_NETWORK 334
 #define D_MAINTAIN 335
+#define D_DIAGNOSE 336
 #ifndef RC_INVOKED
 void dashboard_show(HWND parent, probe_read_context read_context);
 void control_from_tray(HWND window, bool start, bool allow_elevation);

@@ -9,7 +9,8 @@ BEGIN
     EDITTEXT D_STATUS, 18, 46, 148, 79, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON "&Start", D_START, 17, 132, 72, 17
     PUSHBUTTON "Sto&p", D_STOP, 94, 132, 72, 17
-    PUSHBUTTON "Setup and installation...", D_SETUP, 17, 153, 149, 17
+    PUSHBUTTON "Setup...", D_SETUP, 17, 153, 72, 17
+    PUSHBUTTON "&Diagnose...", D_DIAGNOSE, 94, 153, 72, 17
     GROUPBOX "Connection and recovery", -1, 9, 181, 166, 111
     PUSHBUTTON "&Check connection...", D_CHECK, 17, 194, 149, 17
     PUSHBUTTON "Deployment &history...", D_HISTORY, 17, 215, 149, 17

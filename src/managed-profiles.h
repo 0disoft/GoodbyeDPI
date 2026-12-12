@@ -31,6 +31,7 @@ struct managed_policy {
     struct deployment deployment;
 };
 
+DWORD launch_package_diagnostics(HWND window, HANDLE *process);
 DWORD managed_policy_read(struct managed_policy *policy);
 DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, const wchar_t *draft, HANDLE *process);
 

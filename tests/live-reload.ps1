@@ -46,8 +46,8 @@ function Read-Status {
     } finally { $process.Dispose() }
 }
 
-function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $ExpectedExit = 0, [switch] $Dialog) {
-    $outputMode = if ($Dialog) { '-ReviewInDialog' } else { '-Json' }
+function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $ExpectedExit = 0, [switch] $Dialog, [switch] $V2) {
+    $outputMode = if ($Dialog) { '-ReviewInDialog' } elseif ($V2) { '-JsonV2' } else { '-Json' }
     $command = '-NoProfile -ExecutionPolicy RemoteSigned -File "{0}" {1} {2}' -f $Script,$Arguments,$outputMode
     $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'), $command)
     $info.UseShellExecute = $false
@@ -460,14 +460,34 @@ function Test-NetworkPolicy($Initial) {
     Write-Output 'Network binding, reviewed switch and settings bundle round trip passed.'
 }
 
+function Assert-Diagnosis([string] $State) {
+    $envelope = & $manager Diagnose -JsonV2 | ConvertFrom-Json
+    if ($envelope.schema_version -ne 2 -or $envelope.action -ne 'Diagnose' -or $envelope.code -ne 'ok' -or
+        $envelope.data.State -ne $State) { throw "Expected $State, got $($envelope.data.State)." }
+    if ($State -in 'registration_missing','damaged' -and $envelope.next_action -ne 'PreviewRepair') {
+        throw 'Missing repair guidance.'
+    }
+}
+
 function Test-InstallationRepair($Initial) {
+    if ($version -ge [version]'2.9') {
+        Assert-Diagnosis 'running'
+        $invalid = (Invoke-JsonManager $manager '-Action Repair' 1 -V2).Result
+        if ($invalid.code -ne 'invalid_options' -or $invalid.stage -ne 'validation') { throw 'Missing CLI failure envelope.' }
+    }
     $installed = Split-Path -Parent ((Read-Service).PathName.Split('"')[1])
     $file = Join-Path $installed 'README.md'
     $expected = (Get-FileHash -LiteralPath $file).Hash
     [IO.File]::AppendAllText($file, 'damage')
+    if ($version -ge [version]'2.9') { Assert-Diagnosis 'damaged' }
     $plan = & $manager PreviewRepair -Json | ConvertFrom-Json
     if (!$plan.Files.'README.md' -or $plan.RegisterService) { throw 'Incorrect repair plan.' }
     [IO.File]::Delete($file)
+    if ($version -ge [version]'2.9') {
+        $failure = (Invoke-JsonManager $manager "-Action Repair -ExpectedReview $($plan.ReviewToken)" 1 -V2).Result
+        if ($failure.code -ne 'stale_review' -or !$failure.retryable -or $failure.next_action -ne 'PreviewRepair' -or
+            (Test-Path -LiteralPath $file)) { throw 'Stale repair guidance failed.' }
+    }
     try {
         & $manager Repair -ExpectedReview $plan.ReviewToken
         throw 'Accepted a stale repair plan.'
@@ -671,9 +691,14 @@ try {
     }
     if ((Read-Service).State -cne 'Stopped') { throw 'Policy activation started a stopped service.' }
     if ($version -ge [version]'2.8') {
+        if ($version -ge [version]'2.9') { Assert-Diagnosis 'stopped' }
         $originalImage = (Read-Service).PathName
         & sc.exe delete GoodbyeDPI | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not simulate a missing registration.' }
+        if ($version -ge [version]'2.9') {
+            Assert-Diagnosis 'registration_missing'
+            if (Read-Service) { throw 'Diagnosis recreated the service.' }
+        }
         $registration = & $manager PreviewRepair -Json | ConvertFrom-Json
         if (!$registration.RegisterService) { throw 'Missing service registration was not detected.' }
         $null = & $manager Repair -PackageDirectory $CurrentPackage -ExpectedReview $registration.ReviewToken -Json

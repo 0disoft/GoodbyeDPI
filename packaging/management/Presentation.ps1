@@ -154,3 +154,39 @@ function Select-HistorySnapshot($HistoryView) {
         if ($form.ShowDialog() -eq 'OK') { $list.SelectedItems[0].Tag }
     } finally { $form.Dispose() }
 }
+
+function Write-ManagementEnvelope($Name, $State, $Data, [Management.Automation.ErrorRecord] $Failure) {
+    $code = 'ok'
+    $stage = 'complete'
+    $next = $null
+    $message = $null
+    $result = if ($Data.Result) { $Data.Result } else { 'completed' }
+    if ($Name -eq 'Diagnose') { $next = $Data.NextAction }
+    if ($Failure) {
+        $result = 'failed'
+        $stage = $State.Stage
+        $message = $Failure.Exception.Message
+        $code = $Failure.Exception.Data['GoodbyeDPICode']
+        if (!$code) {
+            $code = if ($Failure.Exception -is [TimeoutException]) { 'timeout' }
+                elseif ($Failure.Exception -is [UnauthorizedAccessException]) { 'access_denied' }
+                elseif (($Failure.Exception.HResult -band 65535) -in 32,33) { 'busy' }
+                else { 'operation_failed' }
+        }
+        if ($code -in 'stale_review','stale_generation','stale_revision','stale_expiry') {
+            $stage = 'validation'
+            $review = @{ Repair = 'PreviewRepair'; ApplyNetwork = 'CheckNetwork'; ImportBundle = 'PreviewImport'
+                Update = 'PreviewUpdate'; SwitchProfile = 'PreviewProfile'; Rollback = 'PreviewRollback'
+                ActivatePolicy = 'PreviewPolicy'; ComparePolicy = 'PreviewPolicy'; Restore = 'PreviewRestore'
+                Prune = 'PreviewPrune' }
+            $next = if ($review[$Name]) { $review[$Name] } else { 'Diagnose' }
+        } elseif ($code -in 'recovery_pending','recovery_failed' -or $Data.Recovery -eq 'failed') {
+            $next = 'Recover'
+        } elseif ($code -ne 'invalid_options') { $next = 'Diagnose' }
+    }
+    [ordered]@{
+        schema_version = 2; action = $Name; result = $result; code = $code; stage = $stage
+        retryable = $code -in 'busy','stale_review','stale_generation','stale_revision','stale_expiry','service_changed'
+        next_action = $next; message = $message; data = $Data
+    } | ConvertTo-Json -Depth 16
+}
