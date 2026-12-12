@@ -17,16 +17,43 @@ static bool allows(const struct policy_rule *rule, const char *name) {
     return domain_policy_match_normalized(&rule->domains, name) == DOMAIN_ALLOWED;
 }
 
-struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index, volatile LONG *cancel) {
+static bool under_suffix(const char *name, const char *suffix) {
+    size_t n = strlen(name), s = strlen(suffix);
+    return n >= s && (n == s || name[n - s - 1] == '.') && !strcmp(name + n - s, suffix);
+}
+
+// Every allowed host must lie under the common suffix of the include list.
+// A list spanning unrelated roots has no bound and uses the full matcher.
+static const char *common_suffix(const struct domain_list *list, volatile LONG *cancel) {
+    const char *suffix = list->count ? list->names[0] : NULL;
+    for (size_t i = 1; i < list->count; ++i) {
+        if (cancelled(cancel, i)) return NULL;
+        while (!under_suffix(list->names[i], suffix)) {
+            const char *dot = strchr(suffix, '.');
+            if (!dot) return NULL;
+            suffix = dot + 1;
+        }
+    }
+    return suffix;
+}
+
+struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index,
+                                  const struct rule_analysis *previous, volatile LONG *cancel) {
     const struct policy_rule *rule = &policy->rules[index];
     const struct domain_policy *scope = &rule->domains;
     struct rule_analysis result = {.empty = true, .shadowed = true,
         .duplicates = scope->include.duplicates + scope->exclude.duplicates};
+    result.suffix = common_suffix(&scope->include, cancel);
+    size_t candidates[POLICY_LIMIT], count = 0;
     size_t first = index;
     for (size_t j = 0; j < index; ++j) {
         const struct policy_rule *prior = &policy->rules[j];
         if (!(prior->protocol & rule->protocol))
             continue;
+        const char *suffix = previous[j].suffix;
+        if (suffix && result.suffix && !under_suffix(suffix, result.suffix) && !under_suffix(result.suffix, suffix))
+            continue;
+        candidates[count++] = j;
         for (size_t k = 0; j < first && k < prior->domains.include.count; ++k) {
             if (cancelled(cancel, k)) return result;
             const char *name = prior->domains.include.names[k];
@@ -41,10 +68,11 @@ struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index,
             continue;
         result.empty = false;
         unsigned covered = 0;
-        for (size_t j = 0; j < index; ++j) {
-            if (cancelled(cancel, j)) return result;
+        for (size_t c = 0; c < count; ++c) {
+            if (cancelled(cancel, c)) return result;
+            size_t j = candidates[c];
             const struct policy_rule *prior = &policy->rules[j];
-            if ((rule->protocol & prior->protocol) && allows(prior, name)) {
+            if (allows(prior, name)) {
                 if (j < first)
                     first = j;
                 covered |= (unsigned)prior->protocol;
@@ -57,11 +85,9 @@ struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index,
     }
     // Below an included suffix, coverage can only be lost at a prior exclusion.
     // Another earlier rule can fill that hole for some or all protocols.
-    for (size_t j = 0; !result.empty && result.shadowed && j < index; ++j) {
-        const struct policy_rule *prior = &policy->rules[j];
+    for (size_t c = 0; !result.empty && result.shadowed && c < count; ++c) {
+        const struct policy_rule *prior = &policy->rules[candidates[c]];
         unsigned needed = (unsigned)(prior->protocol & rule->protocol);
-        if (!needed)
-            continue;
         const struct domain_list *holes = &prior->domains.exclude;
         for (size_t k = 0; k < holes->count; ++k) {
             if (cancelled(cancel, k)) return result;
@@ -69,9 +95,9 @@ struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index,
             if (!allows(rule, name))
                 continue;
             unsigned missing = needed;
-            for (size_t n = 0; missing && n < index; ++n) {
+            for (size_t n = 0; missing && n < count; ++n) {
                 if (cancelled(cancel, n)) return result;
-                const struct policy_rule *other = &policy->rules[n];
+                const struct policy_rule *other = &policy->rules[candidates[n]];
                 if ((missing & (unsigned)other->protocol) && allows(other, name))
                     missing &= ~(unsigned)other->protocol;
             }
@@ -198,8 +224,10 @@ int editor_command(int argc, char **argv) {
         }
     } else if (!result) {
         printf("{\"schema_version\":1,\"editable\":%s,\"rules\":[", json_bool(!policy->imported_profile[0]));
+        struct rule_analysis analysis[POLICY_LIMIT];
         for (size_t i = 0; i < policy->count; ++i) {
-            struct rule_analysis a = analyze_rule(policy, i, NULL);
+            struct rule_analysis a = analyze_rule(policy, i, analysis, NULL);
+            analysis[i] = a;
             printf("%s{\"id\":\"%s\",\"duplicates\":%u,\"empty\":%s,\"shadowed\":%s,"
                    "\"overlap\":%s,\"first_overlap\":", i ? "," : "", policy->rules[i].id,
                    (unsigned)a.duplicates, json_bool(a.empty), json_bool(a.shadowed), json_bool(a.overlap));

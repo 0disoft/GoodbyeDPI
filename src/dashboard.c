@@ -42,7 +42,7 @@ static DWORD WINAPI analyze_remaining(void *data) {
     struct workspace *ws = data;
     while (ws->analyzed < ws->draft.count) {
         size_t i = ws->analyzed;
-        struct rule_analysis result = analyze_rule(&ws->draft, i, &ws->cancel);
+        struct rule_analysis result = analyze_rule(&ws->draft, i, ws->analysis, &ws->cancel);
         if (InterlockedCompareExchange(&ws->cancel, 0, 0))
             break;
         ws->analysis[i] = result;
