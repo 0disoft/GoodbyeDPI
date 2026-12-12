@@ -240,7 +240,20 @@ mode = pass
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-실시간 변경은 기존 연결을 포함해 다음 정책 평가부터 적용됩니다. 이미 처리된 패킷은 소급 변경되지 않습니다. 강제로 재시작하려면 -Restart를 사용하세요. v2.0 관리자로 PreviewUpdate와 Update를 실행하세요. 기존 v2 정책의 복사본을 변환하고 유효 설정과 규칙 순서를 대조한 뒤 실행 중인 서비스를 재시작합니다. Rollback은 이전 빌드와 원본 정책을 복원합니다. 가져온 프로필은 변경 시 재시작이 필요합니다.
+실시간 변경은 기존 연결을 포함해 다음 정책 평가부터 적용됩니다. 이미 처리된 패킷은 소급 변경되지 않습니다. 강제로 재시작하려면 -Restart를 사용하세요. v2.1 관리자로 PreviewUpdate와 Update를 실행하세요. 기존 v2 정책의 복사본을 변환하고 유효 설정과 규칙 순서를 대조한 뒤 실행 중인 서비스를 재시작합니다. Rollback은 이전 빌드와 원본 정책을 복원합니다. 가져온 프로필은 변경 시 재시작이 필요합니다.
+
+### 임시 정책과 적용 완료 확인 (v2.1)
+
+실행 중인 v2.1 이상 관리형 서비스에서 트레이의 **Try policy for 5 minutes**를 선택하거나 CLI로 10~86,400초를 지정하세요. 실시간으로 교체할 수 있는 정책만 지원합니다. 적용 시간을 바꾸면 다시 검토해야 합니다.
+
+```powershell
+$review = .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -TemporarySeconds 300 -Json | ConvertFrom-Json
+$trial = .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -TemporarySeconds 300 -ExpectedReview $review.ReviewToken -ExpectedGeneration $review.ActiveGeneration -WaitForConvergence -Json | ConvertFrom-Json
+```
+
+결과를 확인한 뒤 만료 전에 **Keep temporary policy**를 선택하거나 `.\manage.ps1 -Action ConfirmPolicy -ExpectedGeneration $trial.AppliedGeneration`을 실행하면 정책이 유지됩니다. 즉시 복귀하려면 `Rollback`을 사용하세요. 확정 또는 복귀 전에는 다른 배포가 제한됩니다. 서비스는 재시작해도 UTC 만료 시각을 유지하고, 만료 후 관리 잠금을 확보하면 새 세대 번호로 이전 정책을 복원합니다. 서비스가 꺼진 동안 만료되면 다음 시작 시 복원합니다.
+
+`ActivatePolicy`와 같은 빌드 내 정책 `Rollback`에 `-WaitForConvergence`를 추가하면 실행 중인 엔진이 설정된 세대를 적용할 때까지 기다립니다. 임시 적용은 항상 기다립니다. JSON 결과의 `Converged`, `ExpiresAtUnixMs` 또는 컨트롤러 상태의 `policy.state`, `policy.converged`, `policy.expires_at_unix_ms`로 확인하세요. 적용 완료는 로컬 엔진 기준이며 실제 접속 여부는 별도로 확인해야 합니다.
 
 v1.4.0부터 네이티브 정책 미리보기에 `reload_contract.comparison_key`가 포함됩니다.
 관리 스크립트와 엔진은 프리셋, TLS 관찰 설정, 캡처 필터를 같은 기준으로 비교합니다.

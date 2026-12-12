@@ -242,7 +242,20 @@ mode = pass
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-A live change takes effect at the next policy evaluation, including on existing connections. It cannot change packets already processed. Use `-Restart` to force a restart. Use the v2.0 manager for PreviewUpdate and Update. It converts a copy of the installed v2 policy, compares effective settings and ordered rules, and restarts a running service. Rollback restores the previous build and original policy. Imported profiles still require a restart.
+A live change takes effect at the next policy evaluation, including on existing connections. It cannot change packets already processed. Use `-Restart` to force a restart. Use the v2.1 manager for PreviewUpdate and Update. It converts a copy of the installed v2 policy, compares effective settings and ordered rules, and restarts a running service. Rollback restores the previous build and original policy. Imported profiles still require a restart.
+
+### Temporary policies and convergence (v2.1)
+
+On a running managed v2.1+ service, choose **Try policy for 5 minutes** in the tray or specify 10–86400 seconds for a live-compatible policy. The review token binds the duration. Changing settings that require a restart is unsupported during a trial.
+
+```powershell
+$review = .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -TemporarySeconds 300 -Json | ConvertFrom-Json
+$trial = .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -TemporarySeconds 300 -ExpectedReview $review.ReviewToken -ExpectedGeneration $review.ActiveGeneration -WaitForConvergence -Json | ConvertFrom-Json
+```
+
+After checking the result, choose **Keep temporary policy** or run `.\manage.ps1 -Action ConfirmPolicy -ExpectedGeneration $trial.AppliedGeneration` before expiry. Use `Rollback` to end the trial early. Other deployments must wait for confirmation or restoration. The service retains the UTC deadline across restarts and restores the previous policy under a new generation when the management lock is available, including at startup if the deadline passed while stopped.
+
+`-WaitForConvergence` on activation or same-build policy rollback waits for the running engine to acknowledge the configured generation. Temporary activation always waits. Check `Converged` and `ExpiresAtUnixMs` in the JSON receipt or `policy.state`, `policy.converged` and `policy.expires_at_unix_ms` in controller status. Convergence confirms local activation only. Check connectivity separately.
 
 In v1.4.0, the native policy preview includes `reload_contract.comparison_key`.
 The manager and running engine compare the same preset, TLS observer setting
