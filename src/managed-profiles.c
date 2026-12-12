@@ -275,7 +275,8 @@ DWORD managed_policy_read(struct managed_policy *policy) {
     if (!protected_manager(root, revisions, directory, policy->manager))
         return ERROR_ACCESS_DENIED;
     policy->supports_trial = has_manager_version(directory, 2, 1);
-    policy->temporary = policy->supports_trial && deployment_trial_deadline(&policy->deployment) != 0;
+    policy->expiry_ms = policy->supports_trial ? deployment_expiry_ms(&policy->deployment) : 0;
+    policy->supports_extension = policy->expiry_ms && has_manager_version(directory, 2, 2);
     return has_manager_version(directory, 1, 5) ? 0 : ERROR_REVISION_MISMATCH;
 }
 
@@ -308,8 +309,11 @@ DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, en
             L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" "
             L"-Action %ls -ReviewInDialog -ExpectedGeneration %llu",
             policy->manager, action == POLICY_ROLLBACK ? L"Rollback" :
-                action == POLICY_CONFIRM ? L"ConfirmPolicy" : L"ActivatePolicy",
+                action == POLICY_CONFIRM ? L"ConfirmPolicy" : action == POLICY_EXTEND ? L"ExtendPolicy" : L"ActivatePolicy",
             (unsigned long long)policy->deployment.generation)) ||
+        (action == POLICY_EXTEND && FAILED(StringCchPrintfW(arguments + wcslen(arguments),
+            _countof(arguments) - wcslen(arguments), L" -TemporarySeconds 300 -ExpectedExpiryMs %llu",
+            (unsigned long long)policy->expiry_ms))) ||
         (action == POLICY_TRY && FAILED(StringCchCatW(arguments, _countof(arguments),
             L" -TemporarySeconds 300 -WaitForConvergence"))) ||
         (select_folder && FAILED(StringCchPrintfW(arguments + wcslen(arguments),

@@ -83,6 +83,28 @@ function Test-TemporaryPolicy {
         $trial.configured_deployment.policy_id -ceq $initial.configured_deployment.policy_id) {
         throw 'The temporary generation was not acknowledged.'
     }
+    if ($version -ge [version]'2.2') {
+        $generation = $receipt.AppliedGeneration
+        $oldExpiry = $receipt.ExpiresAtUnixMs
+        $extend = "-Action ExtendPolicy -ExpectedGeneration $generation -ExpectedExpiryMs $oldExpiry"
+        $extended = & $manager ExtendPolicy -ExpectedGeneration $generation -ExpectedExpiryMs $oldExpiry -TemporarySeconds 15 -Json |
+            ConvertFrom-Json
+        if ($extended.Result -cne 'extended' -or !$extended.Converged -or $extended.AppliedGeneration -cne $generation -or
+            $extended.ExpiresAtUnixMs -ne $oldExpiry + 15000) { throw 'Extension changed generation or deadline incorrectly.' }
+        $duplicate = Invoke-JsonManager $manager "$extend -TemporarySeconds 15" 1
+        if ($duplicate.Result.Code -cne 'stale_expiry') { throw 'Duplicate extension was accepted.' }
+        $limit = Invoke-JsonManager $manager ("-Action ExtendPolicy -ExpectedGeneration $generation " +
+            "-ExpectedExpiryMs $($extended.ExpiresAtUnixMs) -TemporarySeconds 86400") 1
+        if ($limit.Result.Code -cne 'trial_limit') { throw 'Extension exceeded the remaining time limit.' }
+        while ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -le $oldExpiry + 500) { Start-Sleep -Milliseconds 200 }
+        $stillActive = Read-Status
+        Assert-SameProcess $trial $stillActive
+        if ($stillActive.policy.active_generation -cne $generation -or
+            $stillActive.policy.expires_at_unix_ms -ne $extended.ExpiresAtUnixMs) {
+            throw 'The original deadline overrode a successful extension.'
+        }
+        Write-Output 'In-place extension, duplicate rejection and remaining time limit passed.'
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
     do {
         Start-Sleep -Milliseconds 350

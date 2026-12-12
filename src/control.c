@@ -26,6 +26,7 @@ enum {
     MENU_POLICY,
     MENU_TRY,
     MENU_CONFIRM,
+    MENU_EXTEND,
     MENU_ROLLBACK,
     MENU_EXIT,
     MENU_PROFILE_FIRST,
@@ -359,7 +360,9 @@ static void tray_menu(HWND window) {
         if (!AppendMenuA(menu, MF_POPUP, (UINT_PTR)choices, "Profiles"))
             DestroyMenu(choices);
     } else if (!policy_status) {
-        if (policy.temporary) {
+        if (policy.expiry_ms) {
+            if (policy.supports_extension)
+                AppendMenuA(menu, MF_STRING, MENU_EXTEND, "Extend trial by 5 minutes...");
             AppendMenuA(menu, MF_STRING, MENU_CONFIRM, "Keep temporary policy...");
         } else {
             AppendMenuA(menu, MF_STRING, MENU_POLICY, "Review and apply policy...");
@@ -388,11 +391,13 @@ static void tray_menu(HWND window) {
         case MENU_STOP: control_from_tray(window, false, true); break;
         case MENU_POLICY:
         case MENU_TRY:
+        case MENU_EXTEND:
         case MENU_CONFIRM:
         case MENU_ROLLBACK:
             if (!policy_status && !profile_switch)
                 policy_from_tray(window, &policy, command == MENU_ROLLBACK ? POLICY_ROLLBACK :
-                    command == MENU_TRY ? POLICY_TRY : command == MENU_CONFIRM ? POLICY_CONFIRM : POLICY_APPLY);
+                    command == MENU_TRY ? POLICY_TRY : command == MENU_EXTEND ? POLICY_EXTEND :
+                    command == MENU_CONFIRM ? POLICY_CONFIRM : POLICY_APPLY);
             break;
         case MENU_EXIT: DestroyWindow(window); break;
         default:

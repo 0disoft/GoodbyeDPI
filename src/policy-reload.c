@@ -40,9 +40,27 @@ static unsigned __stdcall monitor_deployment(void *context) {
     uint64_t observed = runtime->deployment.generation;
     LARGE_INTEGER frequency = {0};
     QueryPerformanceFrequency(&frequency);
-    while (WaitForSingleObject(reload->stop, 250) == WAIT_TIMEOUT) {
+    HANDLE events[] = {reload->stop, CreateEventW(NULL, FALSE, FALSE, NULL)};
+    HKEY watch = NULL;
+    DWORD delay = 0;
+    for (;;) {
+        DWORD wake = WaitForMultipleObjects(watch ? 2 : 1, events, FALSE, delay);
+        if (wake == WAIT_OBJECT_0 || wake == WAIT_FAILED)
+            break;
+        // Re-arm before reading. A change during preparation wakes the next iteration.
+        if (wake == WAIT_OBJECT_0 + 1) {
+            RegCloseKey(watch);
+            watch = NULL;
+        }
+        if (!watch)
+            watch = deployment_watch(events[1]);
+        delay = watch ? 5000 : 250;
         struct deployment proposed;
-        if (!deployment_read_service(&proposed) || proposed.generation <= observed ||
+        if (!deployment_read_service(&proposed, &delay)) {
+            delay = 250;
+            continue;
+        }
+        if (proposed.generation <= observed ||
             strcmp(proposed.build, runtime->deployment.build))
             continue;
         observed = proposed.generation;
@@ -83,6 +101,10 @@ static unsigned __stdcall monitor_deployment(void *context) {
         }
         release_policy(release);
     }
+    if (watch)
+        RegCloseKey(watch);
+    if (events[1])
+        CloseHandle(events[1]);
     release_policy(owned);
     return 0;
 }

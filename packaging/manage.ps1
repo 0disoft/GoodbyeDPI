@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ConfirmPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'Uninstall')]
+    [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'Uninstall')]
     [string] $Action,
     [string] $PackageDirectory,
     [string] $SettingsDirectory,
@@ -12,6 +12,8 @@ param(
     [string] $ExpectedRevision,
     [ValidatePattern('^[1-9][0-9]{0,19}$')]
     [string] $ExpectedGeneration,
+    [ValidatePattern('^[1-9][0-9]{0,18}$')]
+    [string] $ExpectedExpiryMs,
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string] $ExpectedReview,
     [switch] $ReviewInDialog,
@@ -1383,7 +1385,7 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
         Throw-ManagementError 'service_changed' 'Wait for the service transition to finish, then review the change again.'
     }
     $trial = Get-TemporaryPolicy $active
-    if ($trial -and $Mode -notin 'ConfirmPolicy','PreviewRollback','Rollback','Uninstall') {
+    if ($trial -and $Mode -notin 'ConfirmPolicy','ExtendPolicy','PreviewRollback','Rollback','Uninstall') {
         Throw-ManagementError 'trial_pending' 'Confirm or roll back the temporary policy before replacing it.'
     }
     if ($WaitForConvergence -or $TemporarySeconds) {
@@ -1393,9 +1395,26 @@ function Invoke-DeploymentAction($Service, [string] $Mode = $Action) {
         }
     }
     switch ($Mode) {
-        'ConfirmPolicy' {
+        { $_ -in 'ConfirmPolicy','ExtendPolicy' } {
             if (!$trial -or [DateTime]::UtcNow -ge $trial.Deadline) {
                 Throw-ManagementError 'no_trial' 'This generation has no unexpired temporary policy.'
+            }
+            if ($Mode -eq 'ExtendPolicy') {
+                $expiry = [DateTimeOffset]::new($trial.Deadline).ToUnixTimeMilliseconds()
+                if ($ExpectedExpiryMs -cne $expiry.ToString()) {
+                    Throw-ManagementError 'stale_expiry' 'The trial deadline changed. Refresh the service status.'
+                }
+                $deadline = $trial.Deadline.AddSeconds($TemporarySeconds)
+                if ($deadline -gt [DateTime]::UtcNow.AddDays(1)) {
+                    Throw-ManagementError 'trial_limit' 'A trial cannot have more than 24 hours remaining.'
+                }
+                $record = '{0}|{1:x16}|{2}' -f (Convert-Activation $active),$deadline.ToFileTimeUtc(),$trial.Restore
+                Set-ActivationValue 'TemporaryPolicyV3' $record
+                if ($operation) {
+                    $operation.RequestedGeneration = $ExpectedGeneration
+                    $operation.Result = 'extended'
+                } else { Write-Output "Temporary policy extended until $($deadline.ToString('u'))." }
+                return
             }
             Set-ActivationValue 'TemporaryPolicyV3' $null
             if ($operation) {
@@ -1537,6 +1556,10 @@ function Show-PolicyResult($Receipt, [string] $Message) {
         $value = if ($Receipt.$field) { $Receipt.$field } else { 'Unavailable' }
         $lines += "$($field -creplace 'Generation$', ' generation'): $value"
     }
+    if ($Receipt.ExpiresAtUnixMs) {
+        $expires = [DateTimeOffset]::FromUnixTimeMilliseconds($Receipt.ExpiresAtUnixMs).LocalDateTime
+        $lines += "Trial expires: $($expires.ToString('G'))"
+    }
     if ($Receipt.Recovery -ne 'none') { $lines += "Recovery: $($Receipt.Recovery)" }
     $icon = if ($Receipt.Result -eq 'failed') { 'Error' } else { 'Information' }
     [Windows.Forms.MessageBox]::Show(($lines -join [Environment]::NewLine), 'GoodbyeDPI policy result',
@@ -1586,20 +1609,22 @@ function Write-OperationResult([string] $Result, [string] $Code, [string] $Messa
 $modulePath = $env:PSModulePath
 $registry = $null
 $lock = $null
-$policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback','ConfirmPolicy'
-$operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','ConfirmPolicy','Install','Update','Rollback','Recover') {
+$policyDialog = $ReviewInDialog -and $Action -in 'ActivatePolicy','Rollback','ConfirmPolicy','ExtendPolicy'
+$operation = if (($Json -or $policyDialog) -and $Action -in 'ActivatePolicy','ConfirmPolicy','ExtendPolicy','Install','Update','Rollback','Recover') {
     [pscustomobject]@{ Result = $null; RequestedGeneration = $null; LiveActivation = $null; Recovery = 'none' }
 }
 try {
     # The controller can launch management across an elevation boundary.
     $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
-    if (($Action -eq 'ConfirmPolicy' -and !$ExpectedGeneration) -or
-        ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy' -or $Restart)) -or
+    if (($Action -in 'ConfirmPolicy','ExtendPolicy' -and !$ExpectedGeneration) -or
+        ($Action -eq 'ExtendPolicy' -and (!$TemporarySeconds -or !$ExpectedExpiryMs)) -or
+        ($ExpectedExpiryMs -and $Action -ne 'ExtendPolicy') -or
+        ($TemporarySeconds -and ($Action -notin 'PreviewPolicy','ActivatePolicy','ExtendPolicy' -or $Restart)) -or
         ($WaitForConvergence -and $Action -notin 'ActivatePolicy','Rollback') -or
         ($ExpectedReview -and $Action -notin 'Update','SwitchProfile','ActivatePolicy','Rollback') -or
-        ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','ConfirmPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
+        ($ReviewInDialog -and ($Action -notin 'SwitchProfile','ActivatePolicy','Rollback','ConfirmPolicy','ExtendPolicy' -or $ExpectedReview -or ($policyDialog -and $Json))) -or
         ($Json -and !$operation -and $Action -notin 'PreviewUpdate','PreviewProfile','PreviewPolicy','PreviewRollback') -or
-        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy')) -or
+        ($ExpectedGeneration -and ($ExpectedRevision -or $Action -notin 'PreviewUpdate','Update','PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback','ConfirmPolicy','ExtendPolicy')) -or
         ($Restart -and $Action -notin 'PreviewPolicy','ActivatePolicy','PreviewRollback','Rollback')) {
         Throw-ManagementError 'invalid_options' 'Invalid review options for this action.'
     }
@@ -1660,11 +1685,14 @@ try {
         }
         if (!$operation -and $recovery -ne 'none') { Write-Warning "Previous service change recovery: $recovery." }
     }
-    if ($policyDialog -and $Action -eq 'ConfirmPolicy') {
+    if ($policyDialog -and $Action -in 'ConfirmPolicy','ExtendPolicy') {
         $lock.Dispose()
         $lock = $null
         Add-Type -AssemblyName System.Windows.Forms
-        if ([Windows.Forms.MessageBox]::Show("Keep policy generation $ExpectedGeneration permanently?",
+        $question = if ($Action -eq 'ExtendPolicy') {
+            "Extend the trial for generation $ExpectedGeneration by $TemporarySeconds seconds?"
+        } else { "Keep policy generation $ExpectedGeneration permanently?" }
+        if ([Windows.Forms.MessageBox]::Show($question,
             'GoodbyeDPI', 'OKCancel', 'Question', 'Button2') -ne 'OK') { return }
         Assert-ProtectedRoot $root
         $lock = [IO.File]::Open((Join-Path $root 'manage.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -1672,7 +1700,7 @@ try {
     }
     $service = Get-ManagedService
     $deploymentAction = ($service -and $service.PathName -clike '* --managed-service-v[23]') -or
-        $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback','ConfirmPolicy' -or $policyDialog -or
+        $Action -in 'PreviewPolicy','ActivatePolicy','PreviewRollback','ConfirmPolicy','ExtendPolicy' -or $policyDialog -or
         ($Action -eq 'Rollback' -and ($ExpectedGeneration -or $ExpectedReview))
     if (!$deploymentAction -and $Action -in 'Install','PreviewUpdate','Update') {
         $file = Join-Path $PackageDirectory 'goodbyedpi.exe'
@@ -1685,7 +1713,7 @@ try {
             if (!(Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
             Assert-Directory $directory
         }
-        if ($policyDialog -and $Action -ne 'ConfirmPolicy') {
+        if ($policyDialog -and $Action -notin 'ConfirmPolicy','ExtendPolicy') {
             $previewAction = if ($Action -eq 'Rollback') { 'PreviewRollback' } else { 'PreviewPolicy' }
             $review = Invoke-DeploymentAction $service $previewAction
             $lock.Dispose()

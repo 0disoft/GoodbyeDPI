@@ -14,7 +14,9 @@ struct deployment {
 };
 
 uint64_t deployment_trial_deadline(const struct deployment *state);
-bool deployment_read_service(struct deployment *state);
+HKEY deployment_watch(HANDLE changed);
+bool deployment_read_service(struct deployment *state, DWORD *next_check_ms);
+uint64_t deployment_expiry_ms(const struct deployment *state);
 bool deployment_read(struct deployment *state);
 bool deployment_matches(const struct deployment *left, const struct deployment *right);
 bool deployment_policy_path(const struct deployment *state, char *path, size_t size);

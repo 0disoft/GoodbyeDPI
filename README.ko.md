@@ -255,6 +255,16 @@ $trial = .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -TemporaryS
 
 `ActivatePolicy`와 같은 빌드 내 정책 `Rollback`에 `-WaitForConvergence`를 추가하면 실행 중인 엔진이 설정된 세대를 적용할 때까지 기다립니다. 임시 적용은 항상 기다립니다. JSON 결과의 `Converged`, `ExpiresAtUnixMs` 또는 컨트롤러 상태의 `policy.state`, `policy.converged`, `policy.expires_at_unix_ms`로 확인하세요. 적용 완료는 로컬 엔진 기준이며 실제 접속 여부는 별도로 확인해야 합니다.
 
+#### 임시 정책 시간 연장 (v2.2)
+
+트레이에서 **Extend trial by 5 minutes**를 선택하거나 최근 임시 적용 결과를 사용하세요. 기존 UTC 만료 시각에 시간을 더하며 서비스 프로세스, 정책 세대, 복귀 대상은 유지됩니다. 연장 후 남은 시간은 최대 24시간입니다. 같은 요청을 다시 보내면 이전 만료 시각이 일치하지 않아 `stale_expiry`로 거부됩니다. 다시 연장하려면 최신 세대와 만료 시각을 확인하세요.
+
+```powershell
+$trial = .\manage.ps1 -Action ExtendPolicy -ExpectedGeneration $trial.AppliedGeneration -ExpectedExpiryMs $trial.ExpiresAtUnixMs -TemporarySeconds 300 -Json | ConvertFrom-Json
+```
+
+서비스는 레지스트리 변경 알림과 임시 정책의 만료 시각을 기준으로 설정을 확인합니다. 유휴 상태에서는 5초마다 재확인하며 알림을 사용할 수 없을 때는 250ms 간격으로 확인합니다.
+
 v1.4.0부터 네이티브 정책 미리보기에 `reload_contract.comparison_key`가 포함됩니다.
 관리 스크립트와 엔진은 프리셋, TLS 관찰 설정, 캡처 필터를 같은 기준으로 비교합니다.
 실행 중인 구형 엔진이 비교 키를 제공하지 않으면 서비스를 재시작해 정책을 적용합니다.

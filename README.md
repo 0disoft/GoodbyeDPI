@@ -257,6 +257,16 @@ After checking the result, choose **Keep temporary policy** or run `.\manage.ps1
 
 `-WaitForConvergence` on activation or same-build policy rollback waits for the running engine to acknowledge the configured generation. Temporary activation always waits. Check `Converged` and `ExpiresAtUnixMs` in the JSON receipt or `policy.state`, `policy.converged` and `policy.expires_at_unix_ms` in controller status. Convergence confirms local activation only. Check connectivity separately.
 
+#### Extend an active trial (v2.2)
+
+Choose **Extend trial by 5 minutes** in the tray or use the latest trial receipt. The service adds time to the existing UTC deadline without restarting, publishing a new generation or changing the rollback target. No more than 24 hours may remain. The manager rejects a repeated request with an outdated deadline (`stale_expiry`). Refresh the generation and expiry from controller status before trying again.
+
+```powershell
+$trial = .\manage.ps1 -Action ExtendPolicy -ExpectedGeneration $trial.AppliedGeneration -ExpectedExpiryMs $trial.ExpiresAtUnixMs -TemporarySeconds 300 -Json | ConvertFrom-Json
+```
+
+The service watches the deployment registry key and schedules a check for the trial deadline. It rechecks at least every five seconds while idle and falls back to 250 ms polling when notifications are unavailable.
+
 In v1.4.0, the native policy preview includes `reload_contract.comparison_key`.
 The manager and running engine compare the same preset, TLS observer setting
 and compiled capture filters. A running engine whose preview omits the

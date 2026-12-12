@@ -240,9 +240,9 @@ static void write_status_json(const struct control_status *view, bool managed) {
             view->activation ? "rejected" : ready ? "pending" : "unconfirmed";
         printf(",\"state\":\"%s\",\"converged\":%s,\"expires_at_unix_ms\":",
                state_name, json_bool(converged));
-        uint64_t deadline = deployment_trial_deadline(&view->configured);
-        if (deadline >= UINT64_C(116444736000000000))
-            printf("%llu", (unsigned long long)((deadline - UINT64_C(116444736000000000)) / 10000));
+        uint64_t deadline = deployment_expiry_ms(&view->configured);
+        if (deadline)
+            printf("%llu", (unsigned long long)deadline);
         else
             fputs("null", stdout);
         printf("},\"configured_deployment\":{\"generation\":\"%llu\",\"build_id\":",

@@ -71,7 +71,7 @@ int app_run(int argc, char *argv[], struct runtime *runtime, void (*ready)(void 
     bool managed = argc == 2 && !strcmp(argv[1], MANAGED_SERVICE_OPTION);
     char policy_file[MAX_PATH];
     int code = 0;
-    if (managed && (!runtime->publish_status || !deployment_read_service(&runtime->deployment) ||
+    if (managed && (!runtime->publish_status || !deployment_read_service(&runtime->deployment, NULL) ||
                     !deployment_policy_path(&runtime->deployment, policy_file, sizeof(policy_file)))) {
         fputs("The managed service activation does not match this executable.\n", stderr);
         return ERROR_CONFIG;

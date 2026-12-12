@@ -83,7 +83,25 @@ static bool installation_root(const struct deployment *state, char root[MAX_PATH
     return true;
 }
 
-bool deployment_read_service(struct deployment *state) {
+uint64_t deployment_expiry_ms(const struct deployment *state) {
+    uint64_t deadline = deployment_trial_deadline(state);
+    const uint64_t epoch = UINT64_C(116444736000000000);
+    return deadline > epoch ? (deadline - epoch) / 10000 : 0;
+}
+
+HKEY deployment_watch(HANDLE changed) {
+    HKEY key;
+    if (!changed || RegOpenKeyExA(HKEY_LOCAL_MACHINE, DEPLOYMENT_KEY, 0,
+                                  KEY_NOTIFY | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS)
+        return NULL;
+    if (RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET, changed, TRUE) != ERROR_SUCCESS) {
+        RegCloseKey(key);
+        return NULL;
+    }
+    return key;
+}
+
+bool deployment_read_service(struct deployment *state, DWORD *next_check_ms) {
     if (!deployment_read(state))
         return false;
     char restore[85];
@@ -92,8 +110,13 @@ bool deployment_read_service(struct deployment *state) {
         return true;
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
-    if ((((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime) < deadline)
+    uint64_t ticks = ((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime;
+    if (ticks < deadline) {
+        uint64_t remaining_ms = (deadline - ticks - 1) / 10000 + 1;
+        if (next_check_ms && remaining_ms < *next_check_ms)
+            *next_check_ms = (DWORD)remaining_ms;
         return true;
+    }
 
     char root[MAX_PATH], path[MAX_PATH];
     if (!installation_root(state, root))
