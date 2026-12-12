@@ -22,20 +22,10 @@ struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index,
     struct rule_analysis result = {.empty = true, .shadowed = true,
         .duplicates = scope->include.duplicates + scope->exclude.duplicates};
     size_t first = index;
-    bool covers[POLICY_LIMIT] = {0};
     for (size_t j = 0; j < index; ++j) {
         const struct policy_rule *prior = &policy->rules[j];
         if (!(prior->protocol & rule->protocol))
             continue;
-        // A hole in the earlier rule can admit a descendant of a covered suffix.
-        covers[j] = true;
-        for (size_t k = 0; k < prior->domains.exclude.count; ++k) {
-            if (cancelled(cancel, k)) return result;
-            if (allows(rule, prior->domains.exclude.names[k])) {
-                covers[j] = false;
-                break;
-            }
-        }
         for (size_t k = 0; j < first && k < prior->domains.include.count; ++k) {
             if (cancelled(cancel, k)) return result;
             const char *name = prior->domains.include.names[k];
@@ -56,14 +46,39 @@ struct rule_analysis analyze_rule(const struct policy_set *policy, size_t index,
             if ((rule->protocol & prior->protocol) && allows(prior, name)) {
                 if (j < first)
                     first = j;
-                if (covers[j])
-                    covered |= (unsigned)prior->protocol;
+                covered |= (unsigned)prior->protocol;
                 if ((covered & (unsigned)rule->protocol) == (unsigned)rule->protocol)
                     break;
             }
         }
         if ((covered & (unsigned)rule->protocol) != (unsigned)rule->protocol)
             result.shadowed = false;
+    }
+    // Below an included suffix, coverage can only be lost at a prior exclusion.
+    // Another earlier rule can fill that hole for some or all protocols.
+    for (size_t j = 0; !result.empty && result.shadowed && j < index; ++j) {
+        const struct policy_rule *prior = &policy->rules[j];
+        unsigned needed = (unsigned)(prior->protocol & rule->protocol);
+        if (!needed)
+            continue;
+        const struct domain_list *holes = &prior->domains.exclude;
+        for (size_t k = 0; k < holes->count; ++k) {
+            if (cancelled(cancel, k)) return result;
+            const char *name = holes->names[k];
+            if (!allows(rule, name))
+                continue;
+            unsigned missing = needed;
+            for (size_t n = 0; missing && n < index; ++n) {
+                if (cancelled(cancel, n)) return result;
+                const struct policy_rule *other = &policy->rules[n];
+                if ((missing & (unsigned)other->protocol) && allows(other, name))
+                    missing &= ~(unsigned)other->protocol;
+            }
+            if (missing) {
+                result.shadowed = false;
+                break;
+            }
+        }
     }
     result.shadowed = !result.empty && result.shadowed;
     if (first < index)

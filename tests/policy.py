@@ -218,6 +218,19 @@ include = pass.txt
         assert not conflicts("both", "both", "exclude = pass.txt\n")["first_overlap"]
         (directory / "hole.txt").write_text("child.pass.example.test\n", encoding="ascii")
         assert conflicts("both", "both", "exclude = hole.txt\n")["overlap"]
+        for protocol, shadowed in (("http", False), ("both", True)):
+            path.write_text(header +
+                            "[policy root]\npriority = 1\nmode = pass\nprotocol = both\n"
+                            "include = include.txt\nexclude = pass.txt\n"
+                            f"[policy fill]\npriority = 2\nmode = pass\nprotocol = {protocol}\ninclude = pass.txt\n"
+                            "[policy last]\npriority = 3\nmode = inherit\nprotocol = both\ninclude = include.txt\n",
+                            encoding="ascii")
+            last = json.loads(run(control, "--analyze-policy-json", path))["rules"][2]
+            assert last["shadowed"] is shadowed and last["overlap"] is not shadowed, last
+            assert last["first_overlap"] == "root"
+            for proto in ("http", "tls"):
+                selected = json.loads(run(control, "--explain-policy-json", path, proto, "child.pass.example.test"))
+                assert selected["rule"]["id"] == ("fill" if shadowed or proto == "http" else "last")
         path.write_text(native + "exclude = pass.txt\n", encoding="ascii")
         assert json.loads(run(control, "--analyze-policy-json", path))["rules"][0]["empty"]
         for candidate in (first, second):
