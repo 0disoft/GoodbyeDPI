@@ -1209,7 +1209,10 @@ function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId, [switch
     if ($migration) {
         $oldView = Read-PolicyPreview (Get-Paths $Active.BuildId) $Active.PolicyId
         foreach ($field in 'imported_profile','unmatched','base_settings','rules') {
-            if ((Get-ReviewDigest $oldView.$field) -cne (Get-ReviewDigest $view.$field)) {
+            # Windows PowerShell 5.1 emits no JSON for a standalone null profile.
+            $beforeField = Get-ReviewDigest ([ordered]@{ Value = $oldView.$field })
+            $afterField = Get-ReviewDigest ([ordered]@{ Value = $view.$field })
+            if ($beforeField -cne $afterField) {
                 throw "Policy migration changed $field. Review and supply explicit settings."
             }
         }
