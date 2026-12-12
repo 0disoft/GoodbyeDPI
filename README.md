@@ -225,6 +225,21 @@ Offline controller commands (no driver activation):
 .\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
 ```
 
+### Installation diagnostics and management JSON (v2.9)
+
+Open **Control center → Diagnose** from a trusted, fully extracted v2.9+ package. Check the displayed script path before granting administrator rights. This entry point works even if the installed service registration or engine is missing. Inspection reads service, deployment and file information without creating installation files, starting the engine or applying recovery. A separate review and approval are required to repair a damaged installation using the original matching package.
+
+```powershell
+$r = .\manage.ps1 Diagnose -JsonV2 | ConvertFrom-Json
+$r.data.State
+$r.data.Files
+$r.next_action
+```
+
+A successful inspection can report `damaged`, `registration_missing`, `not_installed`, `stopped` or `running`. The running state describes the service and package files. Use the connection checks to test network behavior. A pending deployment recommends `Recover`. Finish any temporary policy before requesting repair. An inspection failure or a busy lock does not authorize changes.
+
+Existing `-Json` output is unchanged. For noninteractive actions, use `-JsonV2` alone to receive one envelope with `schema_version`, `action`, `result`, `code`, `stage`, `retryable`, `next_action`, `message` and `data`. Operation receipts and preview details are nested in `data`. For process automation, read stdout separately from stderr and check the exit code. A rejected review requires a new preview and approval. Never replay a write solely because `retryable` is true. PowerShell startup, elevation and parameter binding errors occur before the manager can emit JSON.
+
 ### Updates and installation repair (v2.8)
 
 Open **Control center → Update / repair** or run `.\manage.ps1 Maintenance` from an elevated PowerShell window. **Check for updates** reads the latest stable release from `0disoft/GoodbyeDPI`. Review the notes before downloading. The manager checks the ZIP checksum, GitHub asset digests when supplied, build identity, architecture, manifest and file hashes. A published verification report must match the ZIP. GitHub Latest, Authenticode publisher and reported service checks are separate signals. Unsigned packages require explicit permission before candidate validation runs code. A signed installation cannot switch to an unsigned package.

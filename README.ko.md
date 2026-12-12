@@ -223,6 +223,21 @@ goodbyedpi.exe --config profiles.ini --profile default
 .\goodbyedpi-control.exe --copy-policy .\source\policy.ini .\new-folder
 ```
 
+### 설치 진단과 관리 결과 JSON (v2.9)
+
+신뢰할 수 있는 v2.9 이상 패키지를 모두 풀고 **Control center → Diagnose**를 여세요. 관리자 권한을 허용하기 전에 표시된 스크립트 경로를 확인하세요. 설치된 서비스 등록이나 엔진이 사라져도 원본 패키지에서 진단할 수 있습니다. 진단은 설치 파일을 만들거나 엔진을 실행하지 않으며, 중단된 배포를 자동 복구하지 않습니다. 복구에는 별도 검토와 승인, 설치 당시와 동일한 원본 패키지가 필요합니다.
+
+```powershell
+$r = .\manage.ps1 Diagnose -JsonV2 | ConvertFrom-Json
+$r.data.State
+$r.data.Files
+$r.next_action
+```
+
+진단에 성공해도 설치 상태는 손상(`damaged`), 등록 누락(`registration_missing`), 미설치(`not_installed`), 중지(`stopped`), 실행 중(`running`) 등으로 나뉩니다. 실행 중이라는 결과는 서비스와 패키지 상태를 나타냅니다. 실제 통신은 연결 검사로 확인하세요. 배포가 중단된 경우 `Recover`를 먼저 검토하고, 임시 정책이 진행 중이면 정책을 확정하거나 복귀한 후 복구를 요청하세요.
+
+기존 `-Json` 출력은 유지됩니다. 대화창을 사용하지 않는 명령에 `-JsonV2`를 단독으로 지정하면 `schema_version`, `action`, `result`, `code`, `stage`, `retryable`, `next_action`, `message`, `data`를 반환합니다. 기존 작업 결과와 미리보기 세부 정보는 `data`에 담깁니다. 자동화할 때는 표준 출력과 오류를 분리하고 종료 코드를 확인하세요. `retryable`이 참이어도 쓰기 작업을 무조건 반복하지 마세요. 검토값이 만료되면 새 미리보기와 승인이 필요합니다. PowerShell 시작, 권한 및 매개변수 바인딩 단계에서 발생한 오류는 JSON으로 반환되지 않을 수 있습니다.
+
 ### 업데이트와 설치 복구 (v2.8)
 
 **Control center → Update / repair**를 열거나 관리자 PowerShell에서 `.\manage.ps1 Maintenance`를 실행하세요. **Check for updates**는 `0disoft/GoodbyeDPI`의 최신 정식 릴리스를 조회합니다. 변경 내용을 확인하고 다운로드를 승인하면 ZIP 체크섬, GitHub가 제공한 자산 해시, 빌드 정보, 아키텍처, 매니페스트와 파일 해시를 검사합니다. 공개된 검증 보고서가 있다면 해당 ZIP과 일치해야 합니다.

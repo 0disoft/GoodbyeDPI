@@ -88,6 +88,22 @@ try {
         ![DashboardTest]::IsWindowEnabled([DashboardTest]::GetDlgItem($main,336))) {
         throw 'Installation diagnostics should be available without an installed service.'
     }
+    $folder = Split-Path -Parent (Resolve-Path -LiteralPath $Control).Path
+    if ([version](Get-Item -LiteralPath $Control).VersionInfo.ProductVersion -ge [version]'2.9' -and
+        (Test-Path -LiteralPath (Join-Path $folder 'package-manifest.json'))) {
+        Send-Command $main 336
+        Wait-Condition {
+            $child = [DashboardTest]::GetLastActivePopup($main)
+            $child -ne $main -and [DashboardTest]::IsWindowVisible($child) -and ![DashboardTest]::IsWindowEnabled($main)
+        }
+        $prompt = [DashboardTest]::GetLastActivePopup($main)
+        if ([DashboardTest]::Read($prompt) -ne 'Installation diagnostics' -or
+            ![DashboardTest]::IsWindowEnabled([DashboardTest]::GetDlgItem($prompt,7))) {
+            throw 'Expected a cancellable diagnostic confirmation.'
+        }
+        Send-Command $prompt 7
+        Wait-Condition { ![DashboardTest]::IsWindow($prompt) -and [DashboardTest]::IsWindowEnabled($main) }
+    }
     foreach ($name in 'general','narrow') {
         Send-Command $main 319
         Wait-Condition {

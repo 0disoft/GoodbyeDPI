@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-foreach ($part in 'Contracts','Recovery','Presentation','Diagnostics') {
+foreach ($part in 'Service','Package','Contracts','Recovery','Presentation','Diagnostics') {
     . "$PSScriptRoot\..\packaging\management\$part.ps1"
 }
 $manager = Get-Command "$PSScriptRoot\..\packaging\manage.ps1"
@@ -61,5 +61,28 @@ function Get-ActivationValue {}
 $root = Join-Path $env:TEMP ([guid]::NewGuid().ToString('N'))
 if ((Get-InstallationDiagnosis).State -ne 'not_installed' -or (Test-Path -LiteralPath $root)) {
     throw 'Diagnosis created installation state or failed to identify a clean machine.'
+}
+
+# An outstanding journal and lock are observations, never permission to recover.
+function Assert-ProtectedRoot {}
+$journal = Join-Path $root 'service-change.json'
+$lockPath = Join-Path $root 'manage.lock'
+New-Item -ItemType Directory -Path $root | Out-Null
+try {
+    [IO.File]::WriteAllText($journal,'pending')
+    $pending = Get-InstallationDiagnosis
+    if ($pending.State -ne 'recovery_pending' -or $pending.NextAction -ne 'Recover' -or
+        [IO.File]::ReadAllText($journal) -ne 'pending' -or (Test-Path -LiteralPath $lockPath)) {
+        throw 'Diagnosis changed the journal or created a lock.'
+    }
+    $held = [IO.File]::Open($lockPath,'CreateNew','ReadWrite','None')
+    try {
+        $busy = Get-InstallationDiagnosis
+        if ($busy.State -ne 'busy' -or $busy.NextAction -ne 'Diagnose') { throw "Unexpected lock handling: $($busy.Detail)" }
+    } finally { $held.Dispose() }
+} finally {
+    [IO.File]::Delete($lockPath)
+    [IO.File]::Delete($journal)
+    [IO.Directory]::Delete($root)
 }
 Write-Output "Validated $($actions.Count) management contracts, JSON guidance and read-only diagnosis."
