@@ -101,6 +101,20 @@ function Get-RestoreTarget($Active, [uint64] $Number) {
     $candidate
 }
 
+function Get-DriverBuilds {
+    # WinDivert can remain registered against a previous revision after a service switch.
+    foreach ($key in Get-ChildItem -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services' -Name) {
+        if ($key -notlike 'WinDivert*') { continue }
+        $serviceKey = Get-Item -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$key"
+        try {
+            $path = [string]$serviceKey.GetValue('ImagePath')
+            if ($path -match '\\revisions\\([a-f0-9]{32})\\WinDivert(32|64)\.sys"?$') {
+                $Matches[1].ToLowerInvariant()
+            }
+        } finally { $serviceKey.Dispose() }
+    }
+}
+
 function Get-PrunePlan($Active) {
     $records = @(Get-HistoryRecords $Active)
     $keep = @{}
@@ -110,6 +124,13 @@ function Get-PrunePlan($Active) {
         $keep[$key] = $true
     }
     $protectedBuilds = @{}
+    $driverBuilds = @(Get-DriverBuilds | Sort-Object -Unique)
+    foreach ($id in $driverBuilds) {
+        $protectedBuilds[$id] = $true
+        # Keep one history reference so the build can be reclaimed after the driver moves.
+        $anchor = $records | Where-Object { $_.Candidate.BuildId -eq $id } | Select-Object -First 1
+        if ($anchor) { $keep[$anchor.Candidate.Generation] = $true }
+    }
     $protectedPolicies = @{}
     $oldBuilds = @{}
     $oldPolicies = @{}
@@ -135,7 +156,7 @@ function Get-PrunePlan($Active) {
     }
     $plan = [ordered]@{
         SchemaVersion = 1; Action = 'Prune'; ActiveGeneration = [Convert]::ToUInt64($Active.Generation,16).ToString()
-        Generations = $remove
+        Generations = $remove; DriverBuilds = $driverBuilds
         Builds = @($oldBuilds.Keys | Where-Object { !$protectedBuilds[$_] } | Sort-Object)
         Policies = @($oldPolicies.Keys | Where-Object { !$protectedPolicies[$_] } | Sort-Object)
     }

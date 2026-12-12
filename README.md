@@ -297,7 +297,7 @@ $plan = .\manage.ps1 -Action PreviewPrune -KeepLast 10 -KeepGeneration 42 -Json 
 .\manage.ps1 -Action Prune -KeepLast 10 -KeepGeneration 42 -ExpectedReview $plan.ReviewToken -Json
 ```
 
-Cleanup is manual and irreversible. It requires a matching preview token, retains the newest ten snapshots by default, and protects the active deployment, its rollback target and files referenced by retained snapshots. Repeat any additional pins (`-KeepGeneration 42,53`) on each preview and cleanup. Finish a trial or recover a pending change before restoring or pruning. Older profile-only installs do not support history.
+Cleanup is manual and irreversible. It requires a matching preview token, retains the newest ten snapshots by default, and protects the active deployment, its rollback target, revisions hosting registered WinDivert drivers and files referenced by retained snapshots. Repeat any additional pins (`-KeepGeneration 42,53`) on each preview and cleanup. Finish a trial or recover a pending change before restoring or pruning. Older profile-only installs do not support history.
 
 Development uses private scripts in `packaging/management`. Packaging inlines them into one `manage.ps1` before hashing and signing.
 
