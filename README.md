@@ -210,6 +210,23 @@ request. Use **Export report** for a redacted JSON with both results and their
 comparison status. It omits the URL, addresses, paths, profile names, and
 process identifiers.
 
+### Control center and selective backups (v2.13)
+
+**Overview** shows deployment status, trial controls, connection checks, networks and recent activity for this window. Closed means a dialog or process ended. Check the receipt and current status for the outcome. **Policy editor** preserves the draft while you navigate. **Tools and recovery** groups history, rollback, backups, updates and repair.
+
+Choose **Policy backups and restore** with a managed v2.13+ installation or run `.\manage.ps1 Backups` as administrator. Select 1–32 native v3 generations, up to 16 MiB together. Keep the file private. It contains normalized policies and referenced domain lists without binaries, binding IDs or registry data. To restore, select one generation and review changes against the current policy. Existing single bundles still work without a generation.
+
+```powershell
+.\manage.ps1 History
+.\manage.ps1 ExportBundle -BackupGeneration 3,5 -BundlePath .\backup.json
+$plan = .\manage.ps1 PreviewImport -BundlePath .\backup.json -Generation 3
+$plan | ConvertTo-Json -Depth 12
+```
+
+Replace the example numbers with generations from History. After review, apply with `.\manage.ps1 ImportBundle -BundlePath .\backup.json -Generation 3 -ExpectedGeneration $plan.ActiveGeneration -ExpectedReview $plan.ReviewToken`. The manager rechecks the selected generation, content and current deployment. A restore creates a new deployment using the installed build. No other snapshots are imported.
+
+The versioned requirements in `packaging/release-checks.json` are bundled into the manager. Optional results in `optional_checks` cannot replace required checks. The update dialog distinguishes GitHub Latest, SHA-256, Authenticode and provenance. It does not automatically verify GitHub attestations. To verify a published ZIP from the source tree using an authenticated GitHub CLI, run `python tools/release.py verify-origin ARCHIVE.zip v2.13.0 COMMIT_SHA` with the actual archive path and independently reviewed full tag commit. For the signed workflow add `--workflow signed-release`. Missing attestations or verification errors leave the origin unconfirmed.
+
 ### Control center and rule editor (v2.5)
 
 Choose **Control center** on the tray menu or run `goodbyedpi-control.exe --dashboard`. Check service readiness, start or stop the service, open setup or run a connection check. **Deployment history** opens the installed v2.5+ manager. Select a saved generation and review the restore before accepting it.
@@ -242,7 +259,7 @@ Existing `-Json` output is unchanged. For noninteractive actions, use `-JsonV2` 
 
 ### Updates and installation repair (v2.8)
 
-Open **Control center → Update / repair** or run `.\manage.ps1 Maintenance` from an elevated PowerShell window. **Check for updates** reads the latest stable release from `0disoft/GoodbyeDPI`. Review the notes before downloading. The manager checks the ZIP checksum, GitHub asset digests when supplied, build identity, architecture, manifest and file hashes. A published verification report must match the ZIP. GitHub Latest, Authenticode publisher and reported service checks are separate signals. Unsigned packages require explicit permission before candidate validation runs code. A signed installation cannot switch to an unsigned package.
+Open **Control center → Tools and recovery → Update and repair** or run `.\manage.ps1 Maintenance` from an elevated PowerShell window. **Check for updates** reads the latest stable release from `0disoft/GoodbyeDPI`. Review the notes before downloading. The manager checks the ZIP checksum, GitHub asset digests when supplied, build identity, architecture, manifest and file hashes. A published verification report must match the ZIP. GitHub Latest, Authenticode publisher and reported service checks are separate signals. Unsigned packages require explicit permission before candidate validation runs code. A signed installation cannot switch to an unsigned package.
 
 Review policy compatibility and the restart requirement before confirming installation. A running service must report readiness or the manager attempts recovery. A stopped service stays stopped. Close and reopen the controller from the updated revision. Use `CheckUpdate -Json` for automated polling. It never downloads a package or starts an installation. There is no background timer by default.
 

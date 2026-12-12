@@ -115,12 +115,9 @@ function Receive-OfficialRelease($Offer, [string] $Directory) {
         foreach ($key in 'archive','sha256','source_commit','version','architecture') {
             if ($proof.$key -cne $metadata.$key) { throw 'Verification report does not match the ZIP.' }
         }
-        $required = @('driver_open_close','service_start_stop','managed_upgrade_rollback','standard_user_status',
-                      'ipv4_loopback_http','ipv6_loopback_http','live_policy_reload','temporary_policy','trial_extension',
-                      'history_restore_prune','policy_comparison','network_binding','settings_transfer','reviewed_update','installation_repair')
-        if ($proof.schema_version -ne 2 -or $proof.checks -isnot [array] -or $proof.checks.Count -ne $required.Count -or
-            ($required | Where-Object { $_ -cnotin $proof.checks })) { throw 'Incomplete release evidence.' }
-        $evidence = '15 checks reported for this ZIP'
+        $spec = Get-ReleaseChecks $Offer.Latest
+        Assert-ReleaseChecks $spec $proof
+        $evidence = "$($spec.Required.Count) required checks reported for this ZIP"
     }
     $destination = Join-Path $Directory 'package'
     New-Item -ItemType Directory -Path $destination | Out-Null
@@ -131,5 +128,6 @@ function Receive-OfficialRelease($Offer, [string] $Directory) {
     foreach ($key in 'source_commit','version','architecture') {
         if ($manifest.$key -cne $metadata.$key) { throw 'Package manifest does not match the release.' }
     }
-    [pscustomobject]@{ Directory = $destination; Publisher = Get-ReleasePublisher $paths; Evidence = $evidence; SHA256 = $hash }
+    [pscustomobject]@{ Directory = $destination; Publisher = Get-ReleasePublisher $paths; Evidence = $evidence; SHA256 = $hash
+        SourceCommit = $metadata.source_commit; Provenance = 'Not verified locally' }
 }

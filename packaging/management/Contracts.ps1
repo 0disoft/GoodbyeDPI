@@ -41,9 +41,10 @@ function Get-ManagementContracts {
         CheckNetwork   = New-ManagementContract Network Independent Data $network
         ApplyNetwork   = New-ManagementContract Network Independent Data 'ExpectedGeneration' @('NetworkId','ExpectedReview')
         WatchNetwork   = New-ManagementContract Network Independent Dialog 'TrayProcessId'
-        ExportBundle   = New-ManagementContract Bundle Review Data @() 'BundlePath'
-        PreviewImport  = New-ManagementContract Bundle Review Data 'ExpectedGeneration' 'BundlePath'
-        ImportBundle   = New-ManagementContract Bundle Guarded Receipt @() @('BundlePath','ExpectedGeneration','ExpectedReview')
+        Backups        = New-ManagementContract Maintenance Independent Dialog
+        ExportBundle   = New-ManagementContract Bundle Review Data 'BackupGeneration' 'BundlePath'
+        PreviewImport  = New-ManagementContract Bundle Review Data @('Generation','ExpectedGeneration') 'BundlePath'
+        ImportBundle   = New-ManagementContract Bundle Guarded Receipt 'Generation' @('BundlePath','ExpectedGeneration','ExpectedReview')
         BuildPolicy    = New-ManagementContract Build Independent Data @() @('RecipePath','Profile','SettingsDirectory')
         Maintenance    = New-ManagementContract Maintenance Independent Dialog
         CheckUpdate    = New-ManagementContract Maintenance Independent Data

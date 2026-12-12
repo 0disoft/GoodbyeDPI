@@ -301,6 +301,7 @@ DWORD managed_policy_read(struct managed_policy *policy) {
         return result;
     if (!protected_manager(root, revisions, directory, policy->manager))
         return ERROR_ACCESS_DENIED;
+    policy->supports_backups = has_manager_version(directory, 2, 13);
     policy->supports_maintenance = has_manager_version(directory, 2, 8);
     policy->supports_tray_network = has_manager_version(directory, 2, 10);
     policy->supports_network = has_manager_version(directory, 2, 7);
@@ -327,16 +328,17 @@ static DWORD choose_settings_folder(HWND window, wchar_t path[MAX_PATH]) {
 
 DWORD managed_policy_launch(HWND window, const struct managed_policy *policy, enum policy_action action, const wchar_t *draft, HANDLE *process) {
     wchar_t settings[MAX_PATH] = L"", arguments[2 * MAX_PATH + 256];
-    if (action == POLICY_NETWORK || action == POLICY_NETWORK_TRAY || action == POLICY_MAINTAIN) {
+    if (action == POLICY_NETWORK || action == POLICY_NETWORK_TRAY || action == POLICY_MAINTAIN || action == POLICY_BACKUPS) {
         struct managed_policy current;
         DWORD error = managed_policy_read(&current);
         bool supported = action == POLICY_NETWORK_TRAY ? current.supports_tray_network :
-            action == POLICY_NETWORK ? current.supports_network : current.supports_maintenance;
+            action == POLICY_NETWORK ? current.supports_network :
+            action == POLICY_BACKUPS ? current.supports_backups : current.supports_maintenance;
         if (error || !supported || wcscmp(current.manager, policy->manager))
             return error ? error : ERROR_RETRY;
         if (FAILED(StringCchPrintfW(arguments, _countof(arguments),
                 L"-NoProfile -STA -ExecutionPolicy RemoteSigned -File \"%ls\" -Action %ls", current.manager,
-                action == POLICY_MAINTAIN ? L"Maintenance" : L"WatchNetwork")))
+                action == POLICY_BACKUPS ? L"Backups" : action == POLICY_MAINTAIN ? L"Maintenance" : L"WatchNetwork")))
             return ERROR_BUFFER_OVERFLOW;
         if (action == POLICY_NETWORK_TRAY && FAILED(StringCchPrintfW(arguments + wcslen(arguments),
                 _countof(arguments) - wcslen(arguments), L" -TrayProcessId %lu", GetCurrentProcessId())))

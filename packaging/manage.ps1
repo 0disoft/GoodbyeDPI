@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ComparePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'History', 'PreviewRestore', 'Restore', 'PreviewPrune', 'Prune', 'Uninstall',
         'Networks','BindNetwork','UnbindNetwork','WatchNetwork','CheckNetwork','ApplyNetwork','ExportBundle','PreviewImport','ImportBundle','BuildPolicy',
-        'Maintenance','CheckUpdate','PreviewRepair','Repair','Diagnose','SupportReport')]
+        'Backups','Maintenance','CheckUpdate','PreviewRepair','Repair','Diagnose','SupportReport')]
     [string] $Action,
     [ValidatePattern('^[a-f0-9]{32}$')]
     [string] $NetworkId,
@@ -54,7 +54,10 @@ param(
     [string] $ReportPath,
     [string] $ComparisonPath,
     [string] $ReceiptPath,
-    [switch] $IncludeRuntime
+    [switch] $IncludeRuntime,
+    [ValidateCount(1,32)]
+    [ValidatePattern('^[1-9][0-9]{0,19}$')]
+    [string[]] $BackupGeneration
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,12 +76,14 @@ $sealName = 'package-integrity.psd1'
 . "$PSScriptRoot\management\Recovery.ps1"
 . "$PSScriptRoot\management\Policy.ps1"
 . "$PSScriptRoot\management\Deployment.ps1"
+. "$PSScriptRoot\management\ReleaseChecks.ps1"
 . "$PSScriptRoot\management\Updates.ps1"
 . "$PSScriptRoot\management\Repair.ps1"
 . "$PSScriptRoot\management\Maintenance.ps1"
 . "$PSScriptRoot\management\Networks.ps1"
 . "$PSScriptRoot\management\NetworkMonitor.ps1"
 . "$PSScriptRoot\management\Bundles.ps1"
+. "$PSScriptRoot\management\Backups.ps1"
 . "$PSScriptRoot\management\History.ps1"
 . "$PSScriptRoot\management\Actions.ps1"
 . "$PSScriptRoot\management\Comparison.ps1"
@@ -154,6 +159,7 @@ function Invoke-ManagementCommand {
         if (!(Test-Path -LiteralPath $revisions)) { New-Item -ItemType Directory -Path $revisions | Out-Null }
         Assert-Directory $revisions
         $commandState.Stage = $contract.Group.ToLowerInvariant()
+        if ($Action -eq 'Backups') { Show-Backups $PSCommandPath; return }
         if ($Action -eq 'Maintenance') { Show-Maintenance $PSCommandPath; return }
         if ($Action -eq 'CheckUpdate') {
             Write-ManagementResult (Invoke-OfficialUpdate $PSCommandPath -CheckOnly)

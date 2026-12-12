@@ -42,6 +42,22 @@
 #define T_HOST 339
 #define T_PROTOCOL 340
 #define T_RESULT 341
+#define D_OVERVIEW 342
+#define D_POLICY 343
+#define D_TOOLS 344
+#define D_NOTICE 345
+#define D_BACKUPS 346
+#define D_SUMMARY 347
+#define D_RECENT 348
+#define D_SUMMARY_BOX 349
+#define D_ACTIVITY_BOX 350
+#define D_TOOLS_BOX 351
+#define D_TOOLS_INFO 352
+#define D_POLICY_BOX 353
+#define D_PRESET_LABEL 354
+#define D_DEFAULT_LABEL 355
+#define D_RULES_LABEL 356
+#define D_ISSUES_LABEL 357
 #ifndef RC_INVOKED
 void dashboard_show(HWND parent, probe_read_context read_context);
 bool open_tray_networks(HWND window);

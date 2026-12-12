@@ -36,7 +36,9 @@ $after = Join-Path $workspace.FullName 'current'
 [IO.Compression.ZipFile]::ExtractToDirectory($current.FullName, $after)
 
 $completed = [Collections.Generic.List[string]]::new()
-$schema = 1
+. "$PSScriptRoot\..\packaging\management\ReleaseChecks.ps1"
+$spec = Get-ReleaseChecks $build.version
+$optional = @()
 $checks = @('driver_open_close', 'service_start_stop')
 & "$PSScriptRoot\live-service.ps1" -Executable (Join-Path $after 'goodbyedpi.exe')
 $allowUnsigned = !$SignerThumbprint -and [version]$build.version.Substring(1) -ge [version]'0.15'
@@ -46,10 +48,9 @@ if ([version]$build.version.Substring(1) -ge [version]'1.0') {
     if ([version]$build.version.Substring(1) -ge [version]'1.1') {
         & "$PSScriptRoot\live-reload.ps1" -CurrentPackage $after -AllowUnsignedCandidate:$allowUnsigned -CompletedChecks $completed
         $checks += 'live_policy_reload'
-        if ([version]$build.version.Substring(1) -ge [version]'2.8') {
-            $schema = 2
-            if ($completed.Count -ne 8) { throw "Incomplete extended verification: $completed" }
-            $checks += $completed.ToArray()
+        if ($spec.Schema -ge 2) {
+            $optional = @($completed | Where-Object { $_ -cin $spec.Optional })
+            $checks += @($completed | Where-Object { $_ -cnotin $spec.Optional })
         }
     }
 } else {
@@ -61,11 +62,12 @@ if ((Get-FileHash -LiteralPath $current.FullName -Algorithm SHA256).Hash -ne $bu
     (Get-FileHash -LiteralPath $previous.FullName -Algorithm SHA256).Hash -ne $oldDigest) {
     throw 'A package changed during live verification.'
 }
+Assert-ReleaseChecks $spec ([pscustomobject]@{ schema_version = $spec.Schema; checks = $checks; optional_checks = $optional })
 if ($EvidencePath) {
     $windows = Get-CimInstance -ClassName Win32_OperatingSystem
     $registryVersion = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     [ordered]@{
-        schema_version = $schema
+        schema_version = $spec.Schema
         version = $build.version
         architecture = $Architecture
         source_commit = $SourceCommit
@@ -79,6 +81,7 @@ if ($EvidencePath) {
             architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
         }
         checks = $checks
+        optional_checks = $optional
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $EvidencePath -Encoding ASCII
 }
 Write-Output "Release compatibility checks passed for $($build.archive)."

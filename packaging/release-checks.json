@@ -1,0 +1,7 @@
+[
+  {"since":"0.0.0","schema":1,"required":["driver_open_close","service_start_stop","managed_upgrade_rollback"]},
+  {"since":"1.0.0","schema":1,"required":["standard_user_status","ipv4_loopback_http","ipv6_loopback_http"]},
+  {"since":"1.1.0","schema":1,"required":["live_policy_reload"]},
+  {"since":"2.8.0","schema":2,"required":["temporary_policy","trial_extension","history_restore_prune","policy_comparison","network_binding","settings_transfer","reviewed_update","installation_repair"]},
+  {"since":"2.13.0","schema":2,"required":[],"optional":["backup_restore"]}
+]

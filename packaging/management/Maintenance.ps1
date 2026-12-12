@@ -58,6 +58,7 @@ function Invoke-OfficialUpdate([string] $Manager, [switch] $CheckOnly) {
         }
         $review = & $Manager PreviewUpdate @options
         $summary = @($heading,"Authenticode: $publisher","Live verification: $($package.Evidence)","SHA-256: $($package.SHA256)",
+                     "Source commit: $($package.SourceCommit)","Build provenance: $($package.Provenance)",
                      "Policy generation: $generation","Restart required: $($review.RestartRequired)",'Install this reviewed update?')
         if ([Windows.Forms.MessageBox]::Show(($summary -join [Environment]::NewLine),'Install update?','YesNo','Question','Button2') -ne 'Yes') { return }
         $receipt = & $Manager Update @options -ExpectedReview $review.ReviewToken -Json | ConvertFrom-Json

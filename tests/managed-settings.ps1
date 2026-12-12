@@ -82,6 +82,22 @@ try {
     Expand-PolicyBundle $doc $full.FullName
     if (@(Get-ChildItem $full.FullName).Count -ne 513) { throw 'Incomplete policy bundle.' }
     $bundle = @{ SchemaVersion = 1; PolicyVersion = 3; Files = @($entry) }
+    $backup = @{ SchemaVersion = 1; Type = 'PolicySet'; Policies = @(
+        @{ SchemaVersion=1; PolicyVersion=3; Generation='10'; Files=@($entry) },
+        @{ SchemaVersion=1; PolicyVersion=3; Generation='20'; Files=@($entry) }
+    ) }
+    $backup | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $doc -Encoding UTF8
+    $partial = New-Item -ItemType Directory -Path (Join-Path $temp.FullName 'partial')
+    foreach ($number in '','12') {
+        try { Expand-PolicyBundle $doc $partial.FullName $number; throw 'Missing generation accepted.' }
+        catch { if ($_.Exception.Message -notmatch 'Select one backup') { throw } }
+    }
+    Expand-PolicyBundle $doc $partial.FullName '20'
+    if ((Get-FileHash "$partial\policy.ini").Hash -ine $entry.SHA256) { throw 'Wrong restored content.' }
+    $backup.Policies[0].Generation = '20'
+    $backup | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $doc -Encoding UTF8
+    try { Expand-PolicyBundle $doc $partial.FullName '20'; throw 'Accepted duplicate generations.' }
+    catch { if ($_.Exception.Message -notmatch 'duplicate backup') { throw } }
     foreach ($case in 'valid','duplicate','path','checksum','overflow') {
         $stage = New-Item -ItemType Directory -Path (Join-Path $temp.FullName $case)
         $bundle.Files = @($entry.Clone())

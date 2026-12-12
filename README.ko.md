@@ -208,6 +208,23 @@ goodbyedpi.exe --config profiles.ini --profile default
 결과를 공유하려면 **Export report**를 사용하세요. 이 JSON은 전후 결과와 비교 가능 여부를
 담으며 URL, 주소, 경로, 프로필 이름, 프로세스 식별자를 제외합니다.
 
+### 통합 관리 창과 선택 백업 (v2.13)
+
+**Overview**에서 배포 상태, 임시 정책, 연결 검사, 네트워크와 이 창의 최근 작업을 확인합니다. Closed는 창이나 프로세스가 종료됐다는 뜻입니다. 적용 결과는 영수증과 현재 상태에서 확인하세요. **Policy editor**에서 작성 중인 초안은 화면을 전환해도 유지됩니다. **Tools and recovery**에서 이력·롤백·백업·업데이트·복구를 실행할 수 있습니다.
+
+관리형 v2.13 이상에서 **Policy backups and restore**를 선택하거나 관리자 권한으로 `.\manage.ps1 Backups`를 실행하세요. 네이티브 v3 정책을 1~32개 세대까지 선택할 수 있고 전체 파일은 최대 16MiB입니다. 정규화한 정책과 참조 도메인 목록이 포함되므로 비공개로 보관하세요. 바이너리·네트워크 연결 ID·레지스트리 원본은 제외합니다. 복원할 때는 한 세대를 선택해 현재 정책과 비교합니다. 기존 단일 번들은 세대 번호를 생략하면 됩니다.
+
+```powershell
+.\manage.ps1 History
+.\manage.ps1 ExportBundle -BackupGeneration 3,5 -BundlePath .\backup.json
+$plan = .\manage.ps1 PreviewImport -BundlePath .\backup.json -Generation 3
+$plan | ConvertTo-Json -Depth 12
+```
+
+예시의 번호를 History에서 확인한 세대로 바꾸세요. 검토 후 `.\manage.ps1 ImportBundle -BundlePath .\backup.json -Generation 3 -ExpectedGeneration $plan.ActiveGeneration -ExpectedReview $plan.ReviewToken` 명령으로 적용합니다. 관리자는 선택한 세대와 내용, 현재 배포 상태를 다시 확인합니다. 설치된 빌드에 새 배포 세대를 생성하며 다른 스냅샷은 가져오지 않습니다.
+
+관리자에는 `packaging/release-checks.json`의 버전별 검증 명세가 내장됩니다. `optional_checks`의 선택 검사는 필수 검사를 대신할 수 없습니다. 업데이트 창에서는 GitHub Latest, SHA-256, Authenticode, 빌드 출처를 따로 표시합니다. GitHub 증명은 자동 검증하지 않습니다. 공개된 ZIP의 출처를 확인하려면 로그인된 GitHub CLI가 있는 환경에서 소스 저장소의 `python tools/release.py verify-origin ARCHIVE.zip v2.13.0 COMMIT_SHA` 명령에 실제 ZIP 경로와 별도로 확인한 태그의 전체 커밋 해시를 넣으세요. 서명 워크플로로 만든 ZIP에는 `--workflow signed-release`를 추가하세요. 증명이 없거나 검증에 실패하면 출처는 미확인 상태입니다.
+
 ### 통합 관리 창과 규칙 편집기 (v2.5)
 
 트레이에서 **Control center**를 선택하거나 `goodbyedpi-control.exe --dashboard`를 실행하세요. 서비스와 드라이버 상태 확인, 시작·중지, 설치, 연결 검사를 한 창에서 이용할 수 있습니다. **Deployment history**는 설치된 v2.5 이상 관리자를 엽니다. 저장된 세대를 선택하고 복원 내용을 검토한 뒤 승인하세요.
@@ -240,7 +257,7 @@ $r.next_action
 
 ### 업데이트와 설치 복구 (v2.8)
 
-**Control center → Update / repair**를 열거나 관리자 PowerShell에서 `.\manage.ps1 Maintenance`를 실행하세요. **Check for updates**는 `0disoft/GoodbyeDPI`의 최신 정식 릴리스를 조회합니다. 변경 내용을 확인하고 다운로드를 승인하면 ZIP 체크섬, GitHub가 제공한 자산 해시, 빌드 정보, 아키텍처, 매니페스트와 파일 해시를 검사합니다. 공개된 검증 보고서가 있다면 해당 ZIP과 일치해야 합니다.
+**Control center → Tools and recovery → Update and repair**를 열거나 관리자 PowerShell에서 `.\manage.ps1 Maintenance`를 실행하세요. **Check for updates**는 `0disoft/GoodbyeDPI`의 최신 정식 릴리스를 조회합니다. 변경 내용을 확인하고 다운로드를 승인하면 ZIP 체크섬, GitHub가 제공한 자산 해시, 빌드 정보, 아키텍처, 매니페스트와 파일 해시를 검사합니다. 공개된 검증 보고서가 있다면 해당 ZIP과 일치해야 합니다.
 
 GitHub Latest, Authenticode 서명, 실서비스 검사 기록은 별도로 표시합니다. 미서명 패키지는 후보 코드 실행을 수반하는 검증 전에 별도 동의가 필요합니다. 서명된 설치본에서 미서명 패키지로 바꿀 수 없습니다. 정책 호환성과 재시작 여부를 검토한 후 설치를 승인하세요. 실행 중인 서비스가 준비 상태에 도달하지 못하면 복구를 시도하며, 중지 상태였던 서비스는 중지 상태를 유지합니다. 업데이트 후 새 버전의 컨트롤러를 다시 여세요.
 

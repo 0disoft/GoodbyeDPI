@@ -104,6 +104,12 @@ try {
         Send-Command $prompt 7
         Wait-Condition { ![DashboardTest]::IsWindow($prompt) -and [DashboardTest]::IsWindowEnabled($main) }
     }
+    function Visible-Control($Id) { [DashboardTest]::IsWindowVisible([DashboardTest]::GetDlgItem($main,$Id)) }
+    Wait-Condition { (Visible-Control 347) -and !(Visible-Control 319) -and (Read-Field $main 348) -like '*Ready*' }
+    Send-Command $main 344
+    Wait-Condition { (Visible-Control 346) -and (Visible-Control 335) -and !(Visible-Control 347) }
+    Send-Command $main 343
+    Wait-Condition { (Visible-Control 319) -and !(Visible-Control 346) }
     foreach ($name in 'general','narrow') {
         Send-Command $main 319
         Wait-Condition {
@@ -137,6 +143,10 @@ try {
         Send-Command $trace 2
         Wait-Condition { ![DashboardTest]::IsWindow($trace) }
     }
+    Send-Command $main 342
+    Wait-Condition { (Read-Field $main 347) -like '*unsaved changes*' -and (Visible-Control 347) }
+    Send-Command $main 343
+    Wait-Condition { (Visible-Control 319) -and (Read-Field $main 324) -like '*narrow: fully shadowed*' }
     Send-Command $main 322
     Wait-Condition { (Read-Field $main 324) -like '*general: overlaps narrow*' }
     if ([DashboardTest]::IsWindowEnabled([DashboardTest]::GetDlgItem($main,326))) { throw 'Unsaved draft may be applied.' }

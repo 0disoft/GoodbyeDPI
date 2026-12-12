@@ -35,7 +35,7 @@ foreach ($name in $actions) {
     }
     $batch = $minimum.Clone()
     $batch.JsonV2 = $true
-    if ($name -in 'WatchNetwork','Maintenance') { Assert-Rejected $name $batch; continue }
+    if ($name -in 'WatchNetwork','Maintenance','Backups') { Assert-Rejected $name $batch; continue }
     Assert-ManagementOptions $name $spec $batch
     foreach ($option in $manager.ScriptBlock.Ast.ParamBlock.Parameters.Name.VariablePath.UserPath) {
         if ($option -eq 'Action' -or $option -in $spec.Allowed) { continue }

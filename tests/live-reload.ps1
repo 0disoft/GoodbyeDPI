@@ -491,6 +491,32 @@ function Test-NetworkPolicy($Initial) {
             $null = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json
         }
         $CompletedChecks.Add('network_binding')
+        if ($version -ge [version]'2.13') {
+            $set = Join-Path $fixture.FullName 'backup.json'
+            $old = $Initial.engine.policy_generation
+            $now = (Read-Status).engine.policy_generation
+            $saved = & $manager ExportBundle -BackupGeneration $old,$now -BundlePath $set -Json | ConvertFrom-Json
+            $raw = Get-Content -LiteralPath $set -Raw
+            $doc = $raw | ConvertFrom-Json
+            if ($saved.Result -ne 'exported' -or $doc.Policies.Count -ne 2 -or
+                $raw -match 'BuildId|PolicyId|NetworkId|Lab A|\.exe|\.sys|\.dll') { throw 'Invalid backup set.' }
+            $plan = & $manager PreviewImport -BundlePath $set -Generation $old -Json | ConvertFrom-Json
+            if ($plan.BackupGeneration -cne $old -or !$plan.PolicyChangesAvailable -or !$plan.PolicyChanges.Count) {
+                throw 'Backup preview missed policy changes.'
+            }
+            try {
+                & $manager ImportBundle -BundlePath $set -Generation $now -ExpectedGeneration $now -ExpectedReview $plan.ReviewToken
+                throw 'Accepted a different generation with the same review.'
+            } catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
+            if ((Read-Status).engine.policy_generation -cne $now) { throw 'Failed import changed active policy.' }
+            $restoration = & $manager ImportBundle -BundlePath $set -Generation $old -ExpectedGeneration $now -ExpectedReview $plan.ReviewToken -Json | ConvertFrom-Json
+            if ($restoration.Result -ne 'applied' -or (Read-Status).engine.policy_generation -cne $restoration.AppliedGeneration) {
+                throw 'Selected backup did not apply.'
+            }
+            $null = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json
+            $CompletedChecks.Add('backup_restore')
+            Write-Output 'Selected backup, change review, stale rejection and partial restore passed.'
+        }
         $preview = & $manager PreviewImport -BundlePath $bundle -Json | ConvertFrom-Json
         if (!$preview.LiveActivation -or !$preview.ReviewToken) { throw 'Import preview failed.' }
         $result = & $manager ImportBundle -BundlePath $bundle -ExpectedReview $preview.ReviewToken -ExpectedGeneration $preview.ActiveGeneration -Json |

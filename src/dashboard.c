@@ -20,6 +20,7 @@ struct workspace {
     struct managed_policy installed;
     probe_read_context read_context;
     HANDLE operation, network;
+    char task[80];
     char folder[MAX_PATH];
     bool dirty, managed;
 };
@@ -416,12 +417,37 @@ static void change_rule(HWND window, struct workspace *ws, int action) {
     render(window, ws, row);
 }
 
+static void navigate(HWND window, int page) {
+    static const int overview[] = {D_SUMMARY_BOX,D_SUMMARY,D_CHECK,D_NETWORK,D_KEEP,D_EXTEND,D_ACTIVITY_BOX,D_RECENT,0};
+    static const int policy[] = {D_POLICY_BOX,D_PRESET_LABEL,D_DEFAULT_LABEL,D_RULES_LABEL,D_ISSUES_LABEL,
+        D_NEW,D_OPEN,D_TRACE,D_SAVE,D_PATH,D_PRESET,D_DEFAULT,D_OBSERVE,D_RULES,D_ADD,D_EDIT,D_REMOVE,
+        D_UP,D_DOWN,D_ISSUES,D_TRY,D_APPLY,0};
+    static const int tools[] = {D_TOOLS_BOX,D_TOOLS_INFO,D_HISTORY,D_ROLLBACK,D_BACKUPS,D_MAINTAIN,0};
+    const int *groups[] = {overview,policy,tools};
+    CheckRadioButton(window, D_OVERVIEW, D_TOOLS, page);
+    for (int i = 0; i < 3; ++i)
+        for (const int *id = groups[i]; *id; ++id)
+            ShowWindow(GetDlgItem(window, *id), page == D_OVERVIEW + i ? SW_SHOWNA : SW_HIDE);
+}
+
+static void activity(HWND window, const char *task, const char *result) {
+    char previous[2048], line[160], log[2240];
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    snprintf(line, sizeof(line), "%s  /  %s", task, result);
+    SetDlgItemTextA(window, D_NOTICE, line);
+    GetDlgItemTextA(window, D_RECENT, previous, sizeof(previous));
+    snprintf(log, sizeof(log), "%02u:%02u   %s\r\n%s", (unsigned)now.wHour, (unsigned)now.wMinute, line, previous);
+    SetDlgItemTextA(window, D_RECENT, log);
+}
+
 static void refresh(HWND window, struct workspace *ws) {
     if (ws->operation && WaitForSingleObject(ws->operation, 0) == WAIT_OBJECT_0) {
         DWORD exit_code = 0;
         GetExitCodeProcess(ws->operation, &exit_code);
         CloseHandle(ws->operation);
         ws->operation = NULL;
+        activity(window, ws->task, exit_code ? "Failed" : "Closed");
         if (exit_code && exit_code != 2)
             MessageBoxA(window, "The service manager could not complete this operation.", "Policy", MB_ICONERROR);
     }
@@ -453,16 +479,28 @@ static void refresh(HWND window, struct workspace *ws) {
             (unsigned long long)(left % 60));
     }
     SetDlgItemTextA(window, D_STATE, heading);
+    char summary[384];
+    if (active)
+        snprintf(summary, sizeof(summary), "Generation %llu    /    %u rules\r\n%s\r\n%s",
+            (unsigned long long)view.managed.deployment.generation, (unsigned)view.managed.rule_count,
+            trial ? "Temporary policy" : "Managed policy", ws->dirty ? "Draft has unsaved changes" : "No unsaved changes");
+    else
+        snprintf(summary, sizeof(summary), "%s\r\n%s",
+            ws->managed ? "No confirmed active policy. Check service status." : "Use Setup to install a managed service.",
+            ws->dirty ? "Draft has unsaved changes" : "You can edit a policy offline.");
+    SetDlgItemTextA(window, D_SUMMARY, summary);
     if (ws->network && WaitForSingleObject(ws->network, 0) == WAIT_OBJECT_0) {
         DWORD code = 0;
         GetExitCodeProcess(ws->network, &code);
         CloseHandle(ws->network);
         ws->network = NULL;
+        activity(window, "Networks", code ? "Failed" : "Closed");
         if (code)
             MessageBoxA(window, "Network monitoring stopped. Check the service installation.", "Networks", MB_ICONWARNING);
     }
     bool available = !ws->operation && ws->managed;
     enable(window, D_DIAGNOSE, !ws->operation);
+    enable(window, D_BACKUPS, available && !trial && ws->installed.supports_backups);
     enable(window, D_MAINTAIN, available && !trial && ws->installed.supports_maintenance);
     enable(window, D_NETWORK, available && !ws->network && ws->installed.supports_network);
     bool saved = available && !trial && !ws->dirty && ws->folder[0];
@@ -486,6 +524,8 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
         const char *defaults[] = {"inherit", "pass"};
         combo(window, D_PRESET, presets, 2, 0);
         combo(window, D_DEFAULT, defaults, 2, 0);
+        navigate(window, D_OVERVIEW);
+        activity(window, "Control center", "Ready");
         render(window, ws, -1);
         refresh(window, ws);
         SetTimer(window, 1, 1500, NULL);
@@ -507,6 +547,9 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
         return FALSE;
     int id = LOWORD(wp);
     switch (id) {
+        case D_OVERVIEW: case D_POLICY: case D_TOOLS:
+            navigate(window, id);
+            break;
         case D_RULES:
             update_selection(window, ws);
             if (HIWORD(wp) == LBN_DBLCLK)
@@ -539,21 +582,24 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
             break;
         case D_SETUP: setup_show(window); break;
         case D_START: case D_STOP: control_from_tray(window, id == D_START, true); break;
-        case D_CHECK: probe_show(window, ws->read_context); break;
+        case D_CHECK: probe_show(window, ws->read_context); activity(window, "Connection check", "Closed"); break;
         case D_NETWORK: {
-            if (open_tray_networks(window))
+            if (open_tray_networks(window)) {
+                activity(window, "Networks", "Sent to tray");
                 return TRUE;
+            }
             if (!ws->network && ws->managed && ws->installed.supports_network) {
                 DWORD result = managed_policy_launch(window, &ws->installed, POLICY_NETWORK, NULL, &ws->network);
+                if (!result) activity(window, "Networks", "Opened");
                 if (result && result != ERROR_CANCELLED)
                     MessageBoxA(window, "Could not open network settings.", "Networks", MB_ICONERROR);
             }
             break;
         }
-        case D_MAINTAIN: case D_HISTORY: case D_APPLY: case D_TRY: case D_ROLLBACK: case D_KEEP: case D_EXTEND: {
+        case D_BACKUPS: case D_MAINTAIN: case D_HISTORY: case D_APPLY: case D_TRY: case D_ROLLBACK: case D_KEEP: case D_EXTEND: {
             if (!IsWindowEnabled(GetDlgItem(window, id)) || ws->operation)
                 return TRUE;
-            enum policy_action action = id == D_MAINTAIN ? POLICY_MAINTAIN : id == D_HISTORY ? POLICY_HISTORY : id == D_TRY ? POLICY_TRY :
+            enum policy_action action = id == D_BACKUPS ? POLICY_BACKUPS : id == D_MAINTAIN ? POLICY_MAINTAIN : id == D_HISTORY ? POLICY_HISTORY : id == D_TRY ? POLICY_TRY :
                 id == D_KEEP ? POLICY_CONFIRM : id == D_EXTEND ? POLICY_EXTEND :
                 id == D_ROLLBACK ? POLICY_ROLLBACK : POLICY_APPLY;
             wchar_t folder[MAX_PATH];
@@ -565,6 +611,13 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
             break;
         }
         default: return FALSE;
+    }
+    if (ws->operation && (id == D_DIAGNOSE || id == D_MAINTAIN || id == D_BACKUPS || id == D_HISTORY ||
+                          id == D_APPLY || id == D_TRY || id == D_KEEP || id == D_EXTEND || id == D_ROLLBACK)) {
+        GetDlgItemTextA(window, id, ws->task, sizeof(ws->task));
+        char *key = strchr(ws->task, '&');
+        if (key) memmove(key, key + 1, strlen(key));
+        activity(window, ws->task, "In progress");
     }
     refresh(window, ws);
     return TRUE;

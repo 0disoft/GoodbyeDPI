@@ -9,6 +9,7 @@ function Confirm-PolicyChange($Review) {
               elseif ($Review.RestartRequired) { 'The service will restart to apply this change.' }
               else { 'The service will remain stopped.' }
     $lines = @("Current generation: $($Review.ActiveGeneration)", "Current build: $($Review.CurrentBuild)", $effect)
+    if ($Review.BackupGeneration) { $lines += "Selected backup generation: $($Review.BackupGeneration)" }
     if ($Review.TemporarySeconds) {
         $lines += "Revert automatically after $($Review.TemporarySeconds) seconds unless you choose Keep temporary policy."
     }

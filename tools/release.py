@@ -32,16 +32,19 @@ DEPENDENCIES = {
 }
 MACHINES = {"x86": 0x14C, "x64": 0x8664}
 DRIVERS = ("WinDivert32.sys", "WinDivert64.sys")
-LIVE_RELEASE_CHECKS = {
-    "driver_open_close", "service_start_stop", "managed_upgrade_rollback", "standard_user_status",
-    "ipv4_loopback_http", "ipv6_loopback_http", "live_policy_reload",
-}
+CHECK_SPEC = ROOT / "packaging" / "release-checks.json"
 
 
-EXTENDED_LIVE_CHECKS = LIVE_RELEASE_CHECKS | {
-    "temporary_policy", "trial_extension", "history_restore_prune", "policy_comparison",
-    "network_binding", "settings_transfer", "reviewed_update", "installation_repair",
-}
+def release_checks(version):
+    target = tuple(map(int, version[1:].split(".")))
+    required = set()
+    schema = None
+    for rule in json.loads(CHECK_SPEC.read_text(encoding="ascii")):
+        if target < tuple(map(int, rule["since"].split("."))):
+            break
+        schema = rule["schema"]
+        required.update(rule["required"])
+    return schema, required
 
 
 def retryable_download_error(error):
@@ -143,6 +146,11 @@ def bundled_manager():
     if not names or sorted(names) != sorted(p.name for p in (root / "management").glob("*.ps1")):
         raise ValueError("Missing or duplicate management script include")
     script = includes.sub(lambda m: (root / "management" / m[1]).read_text(encoding="utf-8"), source)
+    marker = r'Get-Content -LiteralPath "$PSScriptRoot\..\release-checks.json" -Raw'
+    if script.count(marker) != 1:
+        raise ValueError("Missing release check specification")
+    embedded = json.dumps(json.loads(CHECK_SPEC.read_text(encoding="ascii")), separators=(",", ":"))
+    script = script.replace(marker, "'" + embedded.replace("'", "''") + "'")
     return script.replace("\n", "\r\n").encode("utf-8")
 
 
@@ -255,8 +263,7 @@ def verify_evidence(archive, arch, version, source_commit, previous):
     if checksum != f"{digest}  {archive.name}" or metadata != identity:
         raise ValueError(f"Build metadata or checksum does not identify {archive.name}")
     report = json.loads(archive.with_suffix(".verification.json").read_text(encoding="ascii"))
-    extended = tuple(map(int, version[1:].split("."))) >= (2, 8, 0)
-    identity["schema_version"] = 2 if extended else 1
+    identity["schema_version"], required = release_checks(version)
     if any(report.get(key) != value for key, value in identity.items()):
         raise ValueError(f"Live verification does not identify {archive.name}")
     prior = report.get("previous", {})
@@ -271,11 +278,24 @@ def verify_evidence(archive, arch, version, source_commit, previous):
             or (arch == "x64" and windows["architecture"] == "x86")):
         raise ValueError(f"Live verification did not identify the Windows environment for {archive.name}")
     checks = report.get("checks", [])
-    required = EXTENDED_LIVE_CHECKS if extended else LIVE_RELEASE_CHECKS
-    if (not isinstance(checks, list) or not all(isinstance(item, str) for item in checks)
-            or set(checks) != required or len(checks) != len(required)):
+    optional = report.get("optional_checks", [])
+    if (not isinstance(checks, list) or not isinstance(optional, list)
+            or not all(isinstance(item, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", item) for item in checks + optional)
+            or set(checks) != required or len(set(checks + optional)) != len(checks + optional)):
         raise ValueError(f"Required live checks are missing or invalid for {archive.name}")
     print(f"Verified live evidence for {archive.name} ({digest}).")
+
+
+def verify_origin(archive, version, commit, workflow):
+    if (not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            or archive.name not in {f"goodbyedpi-{version}-windows-{arch}.zip" for arch in MACHINES}
+            or workflow not in ("release", "signed-release")):
+        raise ValueError("Expected release archive, tag, commit and workflow")
+    repo = "0disoft/GoodbyeDPI"
+    subprocess.run(["gh", "attestation", "verify", str(archive.resolve(strict=True)), "--repo", repo,
+                    "--signer-workflow", f"{repo}/.github/workflows/{workflow}.yml",
+                    "--source-ref", f"refs/tags/{version}", "--source-digest", commit,
+                    "--deny-self-hosted-runners"], check=True, timeout=90)
 
 
 def main():
@@ -297,9 +317,19 @@ def main():
     verify.add_argument("version")
     verify.add_argument("source_commit")
     verify.add_argument("previous")
+    origin = tasks.add_parser("verify-origin", help="Verify a published GitHub build attestation using gh")
+    origin.add_argument("archive", type=Path)
+    origin.add_argument("version")
+    origin.add_argument("source_commit")
+    origin.add_argument("--workflow", choices=("release", "signed-release"), default="release")
     args = parser.parse_args()
     if args.task == "prepare":
         prepare(args.cache)
+    elif args.task == "verify-origin":
+        try:
+            verify_origin(args.archive, args.version, args.source_commit, args.workflow)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
     elif args.task == "verify-evidence":
         try:
             verify_evidence(args.archive, args.arch, args.version, args.source_commit, args.previous)

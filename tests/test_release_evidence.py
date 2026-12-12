@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from tools import release
 
@@ -61,6 +62,29 @@ class ReleaseEvidenceTests(unittest.TestCase):
         path.write_text(json.dumps({**report, "schema_version": 1}), encoding="ascii")
         with self.assertRaisesRegex(ValueError, "does not identify"):
             release.verify_evidence(*args)
+
+    def test_optional_checks_never_replace_required_checks(self):
+        report = {**self.report, "optional_checks": ["future_check"]}
+        self.evidence.write_text(json.dumps(report), encoding="ascii")
+        release.verify_evidence(*self.args)
+        for items in (["a", "a"], [None], "future_check", [report["checks"][0]]):
+            self.evidence.write_text(json.dumps({**report, "optional_checks": items}), encoding="ascii")
+            with self.assertRaises(ValueError):
+                release.verify_evidence(*self.args)
+
+    def test_provenance_binds_repository_workflow_tag_and_commit(self):
+        with patch.object(release.subprocess, "run") as run:
+            release.verify_origin(self.archive, "v1.9.0", "a" * 40, "release")
+            args = run.call_args.args[0]
+            for flag, value in (("--source-ref", "refs/tags/v1.9.0"), ("--source-digest", "a" * 40),
+                                ("--repo", "0disoft/GoodbyeDPI"),
+                                ("--signer-workflow", "0disoft/GoodbyeDPI/.github/workflows/release.yml")):
+                self.assertEqual(args[args.index(flag) + 1], value)
+            self.assertIn("--deny-self-hosted-runners", args)
+            self.assertTrue(run.call_args.kwargs["check"])
+            with self.assertRaises(ValueError):
+                release.verify_origin(self.archive, "v2.13.0", "a" * 40, "release")
+            run.assert_called_once()
 
     def test_rejects_repacked_zip_with_new_checksum(self):
         release.write_zip(self.archive, {"fixture.txt": b"different release payload"})

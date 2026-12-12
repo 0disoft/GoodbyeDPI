@@ -12,10 +12,10 @@ function Write-NewSettingsFile([string] $Path, [byte[]] $Bytes) {
     try { $stream.Write($Bytes,0,$Bytes.Length) } finally { $stream.Dispose() }
 }
 
-function Export-PolicyBundle($Active, [string] $Path) {
+function New-PolicyBundle($Active, [string] $PolicyId) {
     $build = Get-Paths $Active.BuildId
     Test-ReleasePayload $build -RequireManifest
-    $source = Get-PolicyDirectory $Active.PolicyId
+    $source = Get-PolicyDirectory $PolicyId
     $null = Assert-PolicyDirectory $source
     $controller = $build.Clone()
     $controller.Engine = Join-Path $build.Directory 'goodbyedpi-control.exe'
@@ -34,18 +34,63 @@ function Export-PolicyBundle($Active, [string] $Path) {
                 Content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName))
             }
         }
-        $bundle = [ordered]@{ SchemaVersion = 1; PolicyVersion = 3; Files = @($entries) }
-        $bytes = [Text.Encoding]::UTF8.GetBytes(($bundle | ConvertTo-Json -Depth 5 -Compress))
-        if ($bytes.Length -gt 16MB) { throw 'Bundle exceeds 16 MiB.' }
-        Write-NewSettingsFile ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)) $bytes
-        [pscustomobject]@{ SchemaVersion = 1; Result = 'exported'; Files = @($entries).Count; Bytes = $bytes.Length }
+        [ordered]@{ SchemaVersion = 1; PolicyVersion = 3; Files = @($entries) }
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-PolicyStage $id }
     }
 }
 
-function Expand-PolicyBundle([string] $Path, [string] $Stage) {
+function Export-PolicyBundle($Active, [string] $Path) {
+    $total = 0
+    if ($BackupGeneration) {
+        $seen = @{}
+        $encoded = 0L
+        $items = foreach ($number in $BackupGeneration) {
+            if ($seen[$number]) { throw 'Choose distinct generations.' }
+            $seen[$number] = $true
+            $source = if ($number -ceq [Convert]::ToUInt64($Active.Generation,16).ToString()) { $Active }
+                      else { Get-RestoreTarget $Active ([uint64]$number) }
+            if ($source.Format -ne 3) { throw 'Only native v3 generations can be backed up.' }
+            $item = New-PolicyBundle $Active $source.PolicyId
+            foreach ($entry in $item.Files) { $encoded += $entry.Content.Length }
+            if ($encoded -gt 16MB) { throw 'Bundle exceeds 16 MiB.' }
+            $total += $item.Files.Count
+            $item.Generation = $number
+            $item
+        }
+        $bundle = [ordered]@{ SchemaVersion = 1; Type = 'PolicySet'; Policies = @($items) }
+    } else {
+        $bundle = New-PolicyBundle $Active $Active.PolicyId
+        $total = $bundle.Files.Count
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($bundle | ConvertTo-Json -Depth 7 -Compress))
+    if ($bytes.Length -gt 16MB) { throw 'Bundle exceeds 16 MiB.' }
+    Write-NewSettingsFile ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)) $bytes
+    [pscustomobject]@{ SchemaVersion = 1; Result = 'exported'; Files = $total; Bytes = $bytes.Length }
+}
+
+function Get-BackupGenerations($Document) {
+    if ($Document.Type -cne 'PolicySet' -or $Document.Policies -isnot [array] -or
+        $Document.Policies.Count -notin 1..32 -or $Document.PSObject.Properties['Files']) { throw 'Invalid backup set.' }
+    $seen = @{}
+    foreach ($item in $Document.Policies) {
+        $number = $item.Generation
+        if ($number -isnot [string] -or $number -cnotmatch '\A[1-9][0-9]{0,19}\z' -or $seen[$number] -or
+            $item.SchemaVersion -ne 1 -or $item.PolicyVersion -ne 3 -or $item.Files -isnot [array]) {
+            throw 'Invalid or duplicate backup generation.'
+        }
+        $seen[$number] = $true
+        $number
+    }
+}
+
+function Expand-PolicyBundle([string] $Path, [string] $Stage, [string] $Selected) {
     $document = Read-SettingsDocument $Path
+    if ($document.PSObject.Properties['Policies']) {
+        $numbers = @(Get-BackupGenerations $document)
+        if (!$Selected -or $Selected -cnotin $numbers) { throw 'Select one backup generation with -Generation.' }
+        $document = $document.Policies | Where-Object { $_.Generation -ceq $Selected }
+    } elseif ($Selected) { throw 'Single bundles do not accept -Generation.' }
     if ($document.PolicyVersion -ne 3 -or $document.Files -isnot [array] -or
         !$document.Files.Count -or $document.Files.Count -gt 513) { throw 'Invalid native policy bundle.' }
     $seen = @{}
@@ -72,9 +117,18 @@ function Invoke-BundleAction($Service) {
     $SettingsDirectory = Get-PolicyDirectory $id
     New-Item -ItemType Directory -Path $SettingsDirectory | Out-Null
     try {
-        Expand-PolicyBundle $BundlePath $SettingsDirectory
+        Expand-PolicyBundle $BundlePath $SettingsDirectory $Generation
         $preview = Invoke-DeploymentAction $Service PreviewPolicy
         if ($preview.Policy.imported_profile) { throw 'Only native policies can be imported.' }
+        if ($Generation) {
+            $token = Get-ReviewDigest ([ordered]@{ SourceGeneration = $Generation; Review = $preview.ReviewToken })
+            if ($Action -eq 'ImportBundle' -and $ExpectedReview -cne $token) {
+                Throw-ManagementError 'stale_review' 'Selected backup or current deployment changed.'
+            }
+            $ExpectedReview = $preview.ReviewToken
+            $preview | Add-Member -NotePropertyName BackupGeneration -NotePropertyValue $Generation
+            if ($Action -eq 'PreviewImport') { $preview.ReviewToken = $token }
+        }
         if ($Action -eq 'PreviewImport') { $preview; return }
         if ($ExpectedReview -cne $preview.ReviewToken) {
             Throw-ManagementError 'stale_review' 'Bundle or active policy changed. Review the import again.'
