@@ -1,0 +1,99 @@
+function Write-ManagementResult($Result) {
+    if ($Json) { ConvertTo-Json -InputObject $Result -Depth 12 }
+    else { $Result }
+}
+
+function Confirm-PolicyChange($Review) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $effect = if ($Review.LiveActivation) { 'Apply without restarting the service.' }
+              elseif ($Review.RestartRequired) { 'The service will restart to apply this change.' }
+              else { 'The service will remain stopped.' }
+    $lines = @("Current generation: $($Review.ActiveGeneration)", "Current build: $($Review.CurrentBuild)", $effect)
+    if ($Review.TemporarySeconds) {
+        $lines += "Revert automatically after $($Review.TemporarySeconds) seconds unless you choose Keep temporary policy."
+    }
+    $title = 'Review GoodbyeDPI policy'
+    if ($Review.Target) {
+        $title = 'Review GoodbyeDPI rollback'
+        $lines += @('', "Target build: $($Review.Target.Build)", "Version: $($Review.Target.Version)")
+        if ($Review.Target.Policy) { $lines += "Target policy: $($Review.Target.Policy)" }
+        else { $lines += "Target profile: $($Review.Target.Profile)" }
+    }
+    if ($Review.PolicyChangesAvailable) {
+        $lines += @('', "Policy changes: $($Review.PolicyChanges.Count)")
+        foreach ($change in $Review.PolicyChanges | Select-Object -First 8) {
+            $before = if ($null -eq $change.Current) { '(none)' } else { $change.Current }
+            $after = if ($null -eq $change.Candidate) { '(none)' } else { $change.Candidate }
+            if ($change.Current -is [pscustomobject]) { $before = "$($before.protocol) / $($before.mode) (priority $($before.priority), $($before.include_count) included, $($before.exclude_count) excluded)" }
+            if ($change.Candidate -is [pscustomobject]) { $after = "$($after.protocol) / $($after.mode) (priority $($after.priority), $($after.include_count) included, $($after.exclude_count) excluded)" }
+            $lines += "$($change.Name): $before -> $after"
+        }
+        if ($Review.PolicyChanges.Count -gt 8) { $lines += 'See the preview command for the remaining changes.' }
+    } else {
+        $lines += @('', 'Effective policy comparison is unavailable.')
+    }
+    if ($Review.SettingsFileChanges.Count) {
+        $files = $Review.SettingsFileChanges | Select-Object -First 5
+        $lines += @('', "Changed settings files ($($Review.SettingsFileChanges.Count)): $($files -join ', ')")
+    }
+    [Windows.Forms.MessageBox]::Show(($lines -join [Environment]::NewLine), $title,
+        'OKCancel', 'Question', 'Button2') -eq 'OK'
+}
+
+function Show-PolicyResult($Receipt, [string] $Message) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $lines = @("Result: $($Receipt.Result) ($($Receipt.Code))")
+    if ($Message) { $lines += $Message }
+    foreach ($field in 'RequestedGeneration','ConfiguredGeneration','AppliedGeneration') {
+        $value = if ($Receipt.$field) { $Receipt.$field } else { 'Unavailable' }
+        $lines += "$($field -creplace 'Generation$', ' generation'): $value"
+    }
+    if ($Receipt.ExpiresAtUnixMs) {
+        $expires = [DateTimeOffset]::FromUnixTimeMilliseconds($Receipt.ExpiresAtUnixMs).LocalDateTime
+        $lines += "Trial expires: $($expires.ToString('G'))"
+    }
+    if ($Receipt.Recovery -ne 'none') { $lines += "Recovery: $($Receipt.Recovery)" }
+    $icon = if ($Receipt.Result -eq 'failed') { 'Error' } else { 'Information' }
+    [Windows.Forms.MessageBox]::Show(($lines -join [Environment]::NewLine), 'GoodbyeDPI policy result',
+        'OK', $icon) | Out-Null
+}
+
+function Write-OperationResult([string] $Result, [string] $Code, [string] $Message) {
+    $configured = $null
+    $applied = $null
+    $converged = $false
+    $expires = $null
+    if ($lock) {
+        try {
+            $service = Get-ManagedService
+            $deployment = Get-Deployment $service
+            if ($deployment.Format -in 2,3) {
+                $configured = [Convert]::ToUInt64($deployment.Generation, 16).ToString()
+                if ($service.State -ceq 'Running') {
+                    $status = Get-DeploymentStatus $deployment
+                    if ($status.schema_version -eq $Deployment.Format -and $status.service_state -ceq 'running' -and
+                        $status.service_pid -eq $service.ProcessId -and $status.engine.phase -ceq 'ready' -and
+                        $status.engine.process_identity_verified -and
+                        $status.configured_deployment.generation -ceq $configured -and
+                        $status.configured_deployment.build_id -ceq $deployment.BuildId -and
+                        $status.configured_deployment.policy_id -ceq $deployment.PolicyId) {
+                        $applied = $status.engine.policy_generation
+                        $converged = $status.policy.converged -eq $true -and $applied -ceq $configured
+                        $expires = $status.policy.expires_at_unix_ms
+                    }
+                }
+            }
+        } catch {
+            # An unavailable status query must not replace the operation's outcome.
+        }
+    }
+    $receipt = [pscustomobject]@{
+        SchemaVersion = 1; Action = $Action; Result = $Result; Code = $Code
+        RequestedGeneration = $operation.RequestedGeneration
+        ConfiguredGeneration = $configured; AppliedGeneration = $applied
+        LiveActivation = $operation.LiveActivation; Recovery = $operation.Recovery
+        Converged = $converged; ExpiresAtUnixMs = $expires
+    }
+    if ($policyDialog) { Show-PolicyResult $receipt $Message }
+    else { Write-ManagementResult $receipt }
+}

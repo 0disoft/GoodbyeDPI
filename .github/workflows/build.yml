@@ -135,6 +135,7 @@ jobs:
           ./tests/managed-publisher.ps1
           ./tests/managed-access.ps1
           ./tests/managed-recovery.ps1
+          ./tests/managed-history.ps1
       - name: Run the Windows regression suite
         run: |
           python tests/smoke.py smoke/smoke-x64/goodbyedpi-test.exe --control smoke/smoke-x64/goodbyedpi-control.exe

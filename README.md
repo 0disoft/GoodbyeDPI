@@ -267,6 +267,25 @@ $trial = .\manage.ps1 -Action ExtendPolicy -ExpectedGeneration $trial.AppliedGen
 
 The service watches the deployment registry key and schedules a check for the trial deadline. It rechecks at least every five seconds while idle and falls back to 250 ms polling when notifications are unavailable.
 
+#### Deployment snapshots (v2.3)
+
+Use an elevated PowerShell session. Replace 42 with an older generation from History. A restore compares the selected build and policy with the active deployment, then publishes a fresh generation. A build change can restart the service. History lists stored snapshots, including recovery snapshots, and is not an audit log of successful activations.
+
+```powershell
+.\manage.ps1 -Action History -Json
+$review = .\manage.ps1 -Action PreviewRestore -Generation 42 -Json | ConvertFrom-Json
+# Inspect $review before restoring
+.\manage.ps1 -Action Restore -Generation 42 -ExpectedGeneration $review.ActiveGeneration -ExpectedReview $review.ReviewToken -Json
+
+$plan = .\manage.ps1 -Action PreviewPrune -KeepLast 10 -KeepGeneration 42 -Json | ConvertFrom-Json
+# Inspect $plan before deleting snapshots and unreferenced files
+.\manage.ps1 -Action Prune -KeepLast 10 -KeepGeneration 42 -ExpectedReview $plan.ReviewToken -Json
+```
+
+Cleanup is manual and irreversible. It requires a matching preview token, retains the newest ten snapshots by default, and protects the active deployment, its rollback target and files referenced by retained snapshots. Repeat any additional pins (`-KeepGeneration 42,53`) on each preview and cleanup. Finish a trial or recover a pending change before restoring or pruning. Older profile-only installs do not support history.
+
+Development uses private scripts in `packaging/management`. Packaging inlines them into one `manage.ps1` before hashing and signing.
+
 In v1.4.0, the native policy preview includes `reload_contract.comparison_key`.
 The manager and running engine compare the same preset, TLS observer setting
 and compiled capture filters. A running engine whose preview omits the

@@ -1,0 +1,29 @@
+# Model shared revisions and policies without accessing a machine installation.
+$ErrorActionPreference = 'Stop'
+foreach ($part in 'Policy','History','Recovery') {
+    . "$PSScriptRoot\..\packaging\management\$part.ps1"
+}
+function Get-HistoryRecords($Active) { $script:records }
+$previous = $null
+$records = @()
+foreach ($i in 1..7) {
+    $active = [pscustomobject]@{
+        Format = 3; Generation = $i.ToString('x16')
+        BuildId = $(if ($i -eq 3) { '3' * 32 } else { 'a' * 32 })
+        PolicyId = $(if ($i -eq 7) { (2).ToString('x32') } else { $i.ToString('x32') })
+    }
+    $records = @([pscustomobject]@{ Candidate = $active; Previous = $previous }) + $records
+    $previous = $active
+}
+$KeepLast = 1
+$KeepGeneration = @('1')
+$plan = Get-PrunePlan $active
+if (($plan.Generations -join ',') -cne '5,4,3,2' -or $plan.Builds.Count -ne 1 -or
+    $plan.Builds[0] -cne ('3' * 32) -or ($plan.Policies -join ',') -cne ('{0:x32},{1:x32}' -f 3,4)) {
+    throw 'Active, pinned, shared or rollback resources were not protected.'
+}
+$ExpectedReview = $plan.ReviewToken
+$KeepLast = 5
+try { Invoke-HistoryPrune (Get-PrunePlan $active); throw 'Accepted a stale review.' }
+catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'stale_review') { throw } }
+Write-Output 'History retention, review binding and shared resources passed.'

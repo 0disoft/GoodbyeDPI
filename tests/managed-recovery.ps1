@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $manager = Join-Path $PSScriptRoot '..\packaging\manage.ps1'
 $tokens = $null
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile($manager, [ref] $tokens, [ref] $errors)
+$sources = @($manager) + @(Get-ChildItem "$PSScriptRoot\..\packaging\management" -Filter '*.ps1' | ForEach-Object FullName)
+$ast = [Management.Automation.Language.Parser]::ParseInput(((Get-Content -LiteralPath $sources -Raw) -join [Environment]::NewLine), [ref] $tokens, [ref] $errors)
 if ($errors) { throw ($errors | Out-String) }
 $functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-ManagedService','Start-ManagedService',
     'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Throw-ManagementError',

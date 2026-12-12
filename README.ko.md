@@ -265,6 +265,25 @@ $trial = .\manage.ps1 -Action ExtendPolicy -ExpectedGeneration $trial.AppliedGen
 
 서비스는 레지스트리 변경 알림과 임시 정책의 만료 시각을 기준으로 설정을 확인합니다. 유휴 상태에서는 5초마다 재확인하며 알림을 사용할 수 없을 때는 250ms 간격으로 확인합니다.
 
+#### 배포 이력과 지정 복원 (v2.3)
+
+관리자 PowerShell에서 실행하세요. 예시의 42는 History에 표시된 과거 세대 번호로 바꾸세요. 복원 시 선택한 빌드와 정책을 현재 배포와 비교한 뒤 새 세대를 발급합니다. 빌드가 바뀌면 서비스가 재시작될 수 있습니다. 이력은 복구용 스냅샷을 포함하므로 실제 적용 횟수와 다를 수 있습니다.
+
+```powershell
+.\manage.ps1 -Action History -Json
+$review = .\manage.ps1 -Action PreviewRestore -Generation 42 -Json | ConvertFrom-Json
+# 복원 전 $review 확인
+.\manage.ps1 -Action Restore -Generation 42 -ExpectedGeneration $review.ActiveGeneration -ExpectedReview $review.ReviewToken -Json
+
+$plan = .\manage.ps1 -Action PreviewPrune -KeepLast 10 -KeepGeneration 42 -Json | ConvertFrom-Json
+# 삭제 전 $plan의 세대 및 파일 목록 확인
+.\manage.ps1 -Action Prune -KeepLast 10 -KeepGeneration 42 -ExpectedReview $plan.ReviewToken -Json
+```
+
+정리는 수동 실행하며 삭제 후에는 되돌릴 수 없습니다. 미리보기 토큰이 일치해야 실행됩니다. 기본적으로 최근 10개를 보존하고 현재 배포와 직전 복귀 대상, 보존된 스냅샷이 참조하는 파일을 보호합니다. 추가로 남길 세대는 매번 미리보기와 정리 양쪽에 `-KeepGeneration 42,53`처럼 지정하세요. 임시 정책이나 복구 대기 중인 변경을 먼저 처리해야 복원과 정리를 할 수 있습니다. 프로필 전용 구버전 설치는 지원하지 않습니다.
+
+개발용 스크립트는 `packaging/management`에 분리되어 있으며 배포 시 해시 계산과 서명 전에 `manage.ps1` 하나로 합칩니다.
+
 v1.4.0부터 네이티브 정책 미리보기에 `reload_contract.comparison_key`가 포함됩니다.
 관리 스크립트와 엔진은 프리셋, TLS 관찰 설정, 캡처 필터를 같은 기준으로 비교합니다.
 실행 중인 구형 엔진이 비교 키를 제공하지 않으면 서비스를 재시작해 정책을 적용합니다.

@@ -128,6 +128,18 @@ def write_zip(destination, files):
             archive.writestr(entry, content, compresslevel=9)
 
 
+def bundled_manager():
+    """Inline the same private scripts loaded by the source entry point before signing."""
+    root = ROOT / "packaging"
+    source = (root / "manage.ps1").read_text(encoding="utf-8")
+    includes = re.compile(r'(?m)^\. "\$PSScriptRoot\\management\\([A-Za-z]+\.ps1)"$')
+    names = includes.findall(source)
+    if not names or sorted(names) != sorted(p.name for p in (root / "management").glob("*.ps1")):
+        raise ValueError("Missing or duplicate management script include")
+    script = includes.sub(lambda m: (root / "management" / m[1]).read_text(encoding="utf-8"), source)
+    return script.replace("\n", "\r\n").encode("utf-8")
+
+
 def package(cache, executable, arch, output, source_commit, management_script=None, manifest_seal=None):
     if not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise ValueError("Expected a full Git commit SHA")
@@ -162,7 +174,7 @@ def package(cache, executable, arch, output, source_commit, management_script=No
         files = {
             "goodbyedpi.exe": compiled,
             control.name: controller,
-            "manage.ps1": (management_script or ROOT / "packaging/manage.ps1").read_bytes(),
+            "manage.ps1": management_script.read_bytes() if management_script else bundled_manager(),
             "WinDivert.dll": library,
             **drivers,
             "start.cmd": (ROOT / "packaging/start.cmd").read_text().replace("\n", "\r\n").encode("ascii"),

@@ -63,6 +63,39 @@ function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $Expect
     } finally { $process.Dispose() }
 }
 
+function Test-History {
+    $original = Read-Status
+    $source = $original.engine.policy_generation
+    $first = & $manager ActivatePolicy -SettingsDirectory $before.FullName -Json | ConvertFrom-Json
+    $second = & $manager ActivatePolicy -SettingsDirectory $after.FullName -Json | ConvertFrom-Json
+    $list = & $manager History -Json | ConvertFrom-Json
+    if (!$list.Snapshots[0].Active -or $list.Snapshots[0].Generation -cne $second.AppliedGeneration -or
+        $source -notin $list.Snapshots.Generation) { throw 'History did not identify the active or original snapshot.' }
+    $preview = & $manager PreviewRestore -Generation $source -Json | ConvertFrom-Json
+    if ($preview.Action -cne 'Restore' -or !$preview.LiveActivation -or
+        $preview.Target.Policy -cne $original.configured_deployment.policy_id) { throw 'Incorrect restore preview.' }
+    $result = & $manager Restore -Generation $source -ExpectedGeneration $preview.ActiveGeneration -ExpectedReview $preview.ReviewToken -Json |
+        ConvertFrom-Json
+    $current = Read-Status
+    Assert-SameProcess $original $current
+    if (!$result.Converged -or [uint64]$result.AppliedGeneration -le [uint64]$second.AppliedGeneration -or
+        $current.configured_deployment.policy_id -cne $original.configured_deployment.policy_id) {
+        throw 'Restore did not publish the selected policy under a new generation.'
+    }
+    $options = @{ KeepLast = 1; KeepGeneration = @($source); Json = $true }
+    $plan = & $manager PreviewPrune @options | ConvertFrom-Json
+    if ($first.AppliedGeneration -notin $plan.Generations -or $source -in $plan.Generations -or
+        $second.AppliedGeneration -in $plan.Generations -or !$plan.Policies.Count) { throw 'Unexpected prune plan.' }
+    $null = & $manager Prune @options -ExpectedReview $plan.ReviewToken -ExpectedGeneration $plan.ActiveGeneration
+    $remaining = & $manager History -Json | ConvertFrom-Json
+    if ($source -notin $remaining.Snapshots.Generation -or $first.AppliedGeneration -in $remaining.Snapshots.Generation -or
+        (& $manager PreviewPrune @options | ConvertFrom-Json).Generations.Count) { throw 'Prune was not idempotent.' }
+    $next = & $manager PreviewRollback -Json | ConvertFrom-Json
+    if ($next.Target.Policy -cne $list.Snapshots[0].PolicyId) { throw 'Prune broke rollback.' }
+    $null = & $manager PreviewRestore -Generation $source -Json
+    Write-Output 'History, selected restore, retained snapshots and reviewed cleanup passed.'
+}
+
 function Test-TemporaryPolicy {
     $initial = Read-Status
     if (!$initial.policy.converged -or $initial.policy.state -cne 'converged') { throw 'Missing initial convergence.' }
@@ -432,6 +465,7 @@ try {
         Assert-ActivationRejected 'restart_required' (@('version = 3','activation = next-evaluation','preset = default','unmatched = pass') -join [Environment]::NewLine)
     }
 
+    if ($version -ge [version]'2.3') { Test-History }
     $review = & $manager PreviewPolicy -SettingsDirectory $cold.FullName -Json | ConvertFrom-Json
     if (!$review.RestartRequired -or $review.LiveActivation) { throw 'A global change must use the restart path.' }
     & $manager ActivatePolicy -SettingsDirectory $cold.FullName -ExpectedReview $review.ReviewToken

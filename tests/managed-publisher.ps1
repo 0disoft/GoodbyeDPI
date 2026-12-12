@@ -4,7 +4,8 @@ $manifestName = 'package-manifest.json'
 $sealName = 'package-integrity.psd1'
 $manager = Join-Path $PSScriptRoot '..\packaging\manage.ps1'
 $tokens = $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile($manager, [ref] $tokens, [ref] $errors)
+$sources = @($manager) + @(Get-ChildItem "$PSScriptRoot\..\packaging\management" -Filter '*.ps1' | ForEach-Object FullName)
+$ast = [Management.Automation.Language.Parser]::ParseInput(((Get-Content -LiteralPath $sources -Raw) -join [Environment]::NewLine), [ref] $tokens, [ref] $errors)
 if ($errors) { throw ($errors | Out-String) }
 foreach ($name in 'Assert-RegularFile','Get-ReleasePublisher','Test-PackagePublisher') {
     $definition = $ast.Find({ param($node)
