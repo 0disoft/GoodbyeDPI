@@ -72,14 +72,15 @@ function Get-SupportComparison($Document) {
 function Get-SupportReceipt($Receipt) {
     if ($Receipt.schema_version -ne 2 -and $Receipt.SchemaVersion -ne 1) { throw 'Unsupported management receipt.' }
     $actions = Get-ManagementContracts
-    if ($Receipt.Action -isnot [string] -or $Receipt.Action -cnotin $actions.Keys -or
+    $canonical = $actions.Keys | Where-Object { [string]::Equals($_, $Receipt.Action, [StringComparison]::OrdinalIgnoreCase) }
+    if ($Receipt.Action -isnot [string] -or !$canonical -or
         $Receipt.Code -isnot [string] -or $Receipt.Result -isnot [string]) { throw 'Invalid management receipt.' }
     $codes = @('ok','invalid_options','not_installed','stale_generation','stale_review','stale_expiry','stale_revision',
         'service_changed','trial_pending','no_trial','trial_limit','trial_expired','activation_timeout','no_rollback',
         'restart_required','policy_load_failed','network_changed','busy','recovery_failed','recovery_pending',
         'inspection_failed','timeout','access_denied','operation_failed','unknown_generation','unsupported_activation')
     [ordered]@{
-        action = $Receipt.Action
+        action = $canonical
         code = if ($Receipt.Code -cin $codes) { $Receipt.Code } else { 'other' }
         failed = $Receipt.Result -eq 'failed'
     }

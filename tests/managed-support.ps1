@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-foreach ($part in 'Contracts','Package','Bundles','Support') { . "$PSScriptRoot\..\packaging\management\$part.ps1" }
+foreach ($part in 'Contracts','Package','Bundles','Support','Presentation') { . "$PSScriptRoot\..\packaging\management\$part.ps1" }
 function Get-InstallationDiagnosis {
     @{ State='running'; ServiceState='Running'; Version='v2.11.0'; Architecture='x64'
        Generation='3'; Files=@(); Detail='private.example' }
@@ -38,6 +38,22 @@ try {
         $connection.results[0].http_status -ne 204 -or $connection.results[1].windows_error -ne 12029 -or
         $connection.results[1].stages.tcp -ne 'failed' -or $raw -match 'private|explanation|profile') {
         throw 'Saved batch did not retain ordered connection results.'
+    }
+    & {
+        $Action = 'recover'
+        $operation = @{ Recovery='none' }
+        $Json = $true
+        $receipt = Write-OperationResult 'no_change' 'ok' | ConvertFrom-Json
+        $envelope = Write-ManagementEnvelope 'rEcOvEr' @{} $receipt | ConvertFrom-Json
+        foreach ($value in $receipt,$envelope) {
+            $summary = Get-SupportReceipt $value
+            if ($summary.action -cne 'Recover' -or $summary.code -cne 'ok' -or $summary.failed) {
+                throw 'Valid case variant of management action lost.'
+            }
+        }
+        $receipt.Action = 'UnknownAction'
+        try { Get-SupportReceipt $receipt; throw 'Accepted unknown action.' }
+        catch { if ($_.Exception.Message -notmatch 'Invalid management receipt') { throw } }
     }
     $single = @{SchemaVersion=1;Action='ComparePolicy';Results=@(@{Baseline=$sample;Trial=$sample})}
     if ((Get-SupportComparison $single).results[0].Trial[0].elapsed_ms -ne 12) { throw 'Legacy comparison failed.' }
