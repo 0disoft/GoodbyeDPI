@@ -188,7 +188,7 @@ goodbyedpi.exe --config profiles.ini --profile default
 
 | 命令 | 用途 |
 | --- | --- |
-| `goodbyedpi-control.exe --status [--json]` | 服务状态、当前 `policy_generation`、驱动就绪状态、数据包计数器（托管 v1.x 为 schema 2；旧版使用 `--json-v1`） |
+| `goodbyedpi-control.exe --status [--json]` | 服务状态、当前 `policy_generation`、驱动就绪状态、数据包计数器（托管 v2.x 为 schema 3；旧版使用 `--json-v1`） |
 | `goodbyedpi-control.exe --diagnose [--json]` | 检查提权状态、架构、捆绑文件、BFE、WinDivert 与托管服务就绪情况（无需管理员权限） |
 | `goodbyedpi-control.exe --probe URL [--json]` | 通过 TCP 直接执行 WinHTTP 检测，显示 DNS/TCP/TLS/HTTP 阶段（收到 HTTP 响应退出码 `0`，失败 `1`，参数无效 `87`） |
 | `goodbyedpi-control.exe --compat-report URL` | 保存匿名化的本地兼容性 JSON（省略 URL、地址、路径和配置名称） |
@@ -198,7 +198,8 @@ goodbyedpi.exe --config profiles.ini --profile default
 通过 `-SettingsDirectory PATH` 指定包含 `policy.ini` 和相对路径 `.txt` 列表的策略目录，并使用 `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini` 进行离线验证：
 
 ```ini
-version = 2
+version = 3
+activation = next-evaluation
 preset = keep-http3
 unmatched = pass
 observe-tls = true
@@ -217,14 +218,14 @@ mode = pass
 ```
 
 - 出站 TCP 负载优先匹配 `priority` 数值最小的规则（`inherit`、`pass` 或 `http-host-case`）；未匹配的流量应用 `unmatched`。
-- 通过热激活预览并应用仅限策略的更新（最多支持 16,384 个跟踪连接和 4 个策略槽位；当 `preset`、`observe-tls` 和捕获过滤器未变更时无需重启服务）：
+- 通过热激活预览并应用仅限策略的更新（当 `preset`、`observe-tls` 和捕获过滤器未变更时无需重启服务）：
 
 ```powershell
 .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-如果所有策略槽位均被活动连接占用，可添加 `-Restart` 强制重启服务。`--status --json` 会在 `policy_activation` 字段下报告结果。
+实时更改从下一次策略评估开始生效，包括已有连接。
 
 ### 手动注册服务
 

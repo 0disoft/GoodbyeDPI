@@ -464,111 +464,49 @@ static int verify_managed_policy(const char *path) {
 
 
 static int verify_policy_flows(void) {
-    static const char ids[][33] = {
-        "00000000000000000000000000000000", "11111111111111111111111111111111",
-        "22222222222222222222222222222222", "33333333333333333333333333333333",
-        "44444444444444444444444444444444", "55555555555555555555555555555555"
-    };
-    struct policy_set startup = {0};
+    struct policy_set startup = {0}, next = {.unmatched = POLICY_PASS};
     struct policy_flows flows;
+    if (!policy_flows_init(&flows, &startup))
+        return 1;
+    policy_flows_enable_cache(&flows);
     const uint8_t address[] = {192, 0, 2, 1};
     struct endpoint server = endpoint_make(address, htons(443), false);
     struct endpoint client = endpoint_make(address, htons(55000), false);
-    bool pass = policy_flows_init(&flows, &startup, ids[0]);
-    if (!pass)
-        return 1;
-    const struct policy_set *retained[4] = {&startup};
-    pass = policy_flows_select(&flows, &server, &client, false, true, true, false, 900, 10, NULL) == &startup;
-    uint16_t initial_port = client.port;
-    for (size_t i = 1; i < 5 && pass; ++i) {
-        struct policy_set *candidate = calloc(1, sizeof(*candidate)), *release = NULL;
-        if (!candidate) {
-            pass = false;
+    struct policy_decision *cache = NULL;
+    bool pass = policy_flows_select(&flows, &server, &client, false, true, true, false, 900, 10, &cache) == &startup && cache;
+    for (unsigned i = 0; pass && i < 12; ++i) {
+        const struct policy_set *candidate = i % 2 ? &startup : &next;
+        cache->length = 7;
+        policy_flows_activate(&flows, candidate);
+        pass = policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 20 + i, &cache) == candidate &&
+            cache && !cache->length;
+    }
+    policy_flows_activate(&flows, &next);
+    pass = pass && policy_flows_select(&flows, &server, &client, false, true, true, false, 901, 50, &cache) == &next &&
+        cache && !cache->length;
+    pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, true, 0, 51, &cache) == &next && !cache;
+    pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 52, &cache) == &next && !cache;
+    bool full = false;
+    for (size_t i = 0; pass && i <= flows.bindings.capacity; ++i) {
+        client.port = htons((uint16_t)(1000 + i));
+        pass = policy_flows_select(&flows, &client, &server, false, true, false, false, 102, 60, &cache) == &next;
+        if (!cache) {
+            full = true;
             break;
         }
-        bool applied = policy_flows_activate(&flows, candidate, ids[i], 20 + i, &release);
-        if (i < 4) {
-            pass = applied && !release && !flows.last_scan_entries;
-            client.port = htons((uint16_t)(55000 + i));
-            retained[i] = policy_flows_select(&flows, &client, &server, false, true, false, false, 100, 20 + i, NULL);
-            pass = pass && retained[i] == candidate;
-            if (i == 2) {
-                client.port = htons(55102);
-                pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 200,
-                                                   20 + i, NULL) == candidate;
-            }
-        } else {
-            pass = !applied && release == candidate && flows.last_scan_entries &&
-                flows.last_scan_entries <= flows.bindings.capacity;
-        }
-        free(release);
-    }
-    client.port = initial_port;
-    pass = pass && policy_flows_select(&flows, &server, &client, false, true, true, false, 900, 42, NULL) == &startup;
-    pass = pass && policy_flows_select(&flows, &server, &client, false, true, true, false, 901, 43, NULL) == retained[3];
-    struct policy_set *release = NULL;
-    pass = pass && policy_flows_activate(&flows, NULL, ids[1], 44, &release) && !release;
-    pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 45, NULL) == retained[3];
-    client.port = htons(55003);
-    pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 100, 46, NULL) == retained[3];
-    struct policy_set *early = calloc(1, sizeof(*early));
-    if (early && pass) {
-        client.port = htons(55002);
-        pass = policy_flows_select(&flows, &client, &server, false, false, true, true, 0, 47, NULL) == retained[2];
-        bool applied = policy_flows_activate(&flows, early, ids[5], 48, &release);
-        pass = pass && !applied && release == early;
-        if (!applied) {
-            client.port = htons(55102);
-            pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, true, 0, 49, NULL) == retained[2];
-            applied = policy_flows_activate(&flows, early, ids[5], 50, &release);
-            pass = pass && applied && release == retained[2] && flows.last_scan_entries == flows.bindings.capacity;
-        }
-        free(release);
-        client.port = htons(55003);
-        pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 51, NULL) == retained[3];
-    } else {
-        pass = false;
-        free(early);
-    }
-    struct policy_set *candidate = calloc(1, sizeof(*candidate));
-    uint64_t after_idle = POLICY_FLOW_IDLE_MS + UINT64_C(52);
-    if (candidate && pass) {
-        pass = policy_flows_activate(&flows, candidate, ids[4], after_idle, &release);
-        free(release);
-        pass = pass && policy_flows_select(&flows, &client, &server, false, false, true, false, 0, after_idle, NULL) == &startup;
-        pass = pass && policy_flows_select(&flows, &client, &server, false, true, false, false, 101, after_idle, NULL) == candidate;
-        bool rejected = false;
-        for (size_t i = 0; pass && i <= flows.bindings.capacity; ++i) {
-            client.port = htons((uint16_t)(1000 + i));
-            uint64_t failures = flows.store_failures;
-            const struct policy_set *selected = policy_flows_select(&flows, &client, &server, false, true, false,
-                                                                   false, 102, after_idle, NULL);
-            if (selected == &startup) {
-                pass = flows.store_failures == failures + 1;
-                rejected = true;
-                break;
-            }
-            pass = selected == candidate && flows.store_failures == failures;
-        }
-        pass = pass && rejected;
-    } else {
-        pass = false;
-        free(candidate);
     }
     policy_flows_release(&flows);
-    if (pass)
-        puts("TCP policy pinning, rollback, capacity, reset and idle retirement passed.");
-    return pass ? 0 : 1;
+    return pass && full ? 0 : 1;
 }
 
 static int verify_policy_sharing(const char *before, const char *after) {
     struct policy_set first = {0}, *second = calloc(1, sizeof(*second));
     struct policy_flows flows = {0};
     struct domain_pool pool = {0};
-    bool active = false, passed = false;
+    bool passed = false;
     if (!second || policy_load(&first, before) || policy_load(second, after) ||
         first.count != 1 || second->count != 1 ||
-        !policy_flows_init(&flows, &first, "00000000000000000000000000000000"))
+        !policy_flows_init(&flows, &first))
         goto finished;
     policy_share_domains(&first, &pool);
     policy_share_domains(second, &pool);
@@ -598,13 +536,10 @@ static int verify_policy_sharing(const char *before, const char *after) {
     if (policy_decide(policy, POLICY_HTTP, host, cache) != POLICY_HTTP_HOST_CASE)
         goto finished;
 
-    struct policy_set *retired = NULL;
-    active = policy_flows_activate(&flows, second, "11111111111111111111111111111111", 2, &retired);
-    if (!active || retired)
-        goto finished;
+    policy_flows_activate(&flows, second);
     policy = policy_flows_select(&flows, &client, &server, false, false, true, false, 0, 3, &cache);
-    if (policy != &first || !cache || cache->length != host.length ||
-        policy_decide(policy, POLICY_HTTP, host, cache) != POLICY_HTTP_HOST_CASE)
+    if (policy != second || !cache || cache->length ||
+        policy_decide(policy, POLICY_HTTP, host, cache) != POLICY_PASS)
         goto finished;
     policy = policy_flows_select(&flows, &client, &server, false, true, false, false, 2, 4, &cache);
     if (policy != second || !cache || cache->length || policy_decide(policy, POLICY_HTTP, host, cache) != POLICY_PASS)
@@ -617,14 +552,14 @@ static int verify_policy_sharing(const char *before, const char *after) {
         goto finished;
     uint64_t expired = POLICY_FLOW_IDLE_MS + UINT64_C(6);
     policy = policy_flows_select(&flows, &client, &server, false, false, true, false, 0, expired, &cache);
-    if (policy != &first || cache)
+    if (policy != second || cache)
         goto finished;
     policy = policy_flows_select(&flows, &client, &server, false, true, false, false, 3, expired, &cache);
     if (policy != second || !cache || cache->length)
         goto finished;
     passed = true;
 finished:
-    if (!active && second) {
+    if (second) {
         policy_release(second);
         free(second);
     }
@@ -698,94 +633,50 @@ static int benchmark_policy_generations(bool optimized, bool transition) {
     struct packet_engine engine = {0};
     struct fixture fixtures[FIXTURE_COUNT] = {0};
     struct fixture alternate[FIXTURE_COUNT];
-    char ids[POLICY_GENERATION_SLOTS][33];
+    struct policy_set *next = calloc(1, sizeof(*next));
     struct replay_output output = {0};
-    struct policy_set *overflow = NULL;
     int result = 1;
-    if (!prepare_generation(&startup, 0) || !policy_flows_init(&flows, &startup, "00000000000000000000000000000000") ||
-        !packet_engine_init(&engine, &startup.base))
+    if (!next || !prepare_generation(&startup, 0) || !prepare_generation(next, 1) ||
+        !policy_flows_init(&flows, &startup) || !packet_engine_init(&engine, &startup.base))
         goto finished;
     if (optimized) {
         policy_share_domains(&startup, &pool);
+        policy_share_domains(next, &pool);
         policy_flows_enable_cache(&flows);
         if (!flows.decisions)
             goto finished;
     }
-    engine.policy_flows = &flows;
-    for (unsigned int generation = 0; generation < POLICY_GENERATION_SLOTS; ++generation) {
-        snprintf(ids[generation], sizeof(ids[generation]), "%032u", generation);
-        if (generation) {
-            struct policy_set *policy = calloc(1, sizeof(*policy));
-            if (!policy)
-                goto finished;
-            if (!prepare_generation(policy, generation)) {
-                policy_release(policy);
-                free(policy);
-                goto finished;
-            }
-            if (optimized)
-                policy_share_domains(policy, &pool);
-            struct policy_set *retired;
-            if (!policy_flows_activate(&flows, policy, ids[generation], 1, &retired) || retired) {
-                if (retired) {
-                    policy_release(retired);
-                    free(retired);
-                }
-                goto finished;
-            }
-            if ((policy->rules[6].domains.include.names == startup.rules[6].domains.include.names) != optimized ||
-                (policy->rules[6].domains.exclude.names == startup.rules[6].domains.exclude.names) != optimized)
-                goto finished;
-        }
-        unsigned int group = FIXTURE_COUNT / POLICY_GENERATION_SLOTS;
-        for (unsigned int j = 0; j < group; ++j) {
-            unsigned int index = generation * group + j;
-            bool ipv6 = index % 2 != 0;
-            unsigned int port = 49152 + index;
-            flow_boundary(&engine, ipv6, port, 2, 1, &output);
-            generation_request(&fixtures[index], ipv6, port, index % 4 != 2, generation % 2 == 0);
-            if (transition)
-                generation_request(&alternate[index], ipv6, port, index % 4 == 2, generation % 2 == 0);
-        }
-    }
-
-    struct replay_output verified;
-    if (!verify_fixtures(&engine, fixtures, 2, "concurrent policies", &verified))
+    if ((next->rules[6].domains.include.names == startup.rules[6].domains.include.names) != optimized ||
+        (next->rules[6].domains.exclude.names == startup.rules[6].domains.exclude.names) != optimized)
         goto finished;
-    if (transition) {
-        overflow = calloc(1, sizeof(*overflow));
-        if (!overflow)
-            goto finished;
+    engine.policy_flows = &flows;
+    for (unsigned index = 0; index < FIXTURE_COUNT; ++index) {
+        bool ipv6 = index % 2 != 0;
+        unsigned port = 49152 + index;
+        flow_boundary(&engine, ipv6, port, 2, 1, &output);
+        generation_request(&fixtures[index], ipv6, port, index % 4 != 2, true);
+        generation_request(&alternate[index], ipv6, port, index % 4 == 2, false);
     }
+    struct replay_output verified, checked_switch;
+    if (!verify_fixtures(&engine, fixtures, 2, "initial policy", &verified))
+        goto finished;
     LARGE_INTEGER frequency, first, last;
     QueryPerformanceFrequency(&frequency);
     LONGLONG samples[GENERATION_BATCHES];
     LONGLONG pressure[SWITCH_SAMPLES];
     unsigned char packet[160];
-    size_t current = POLICY_GENERATION_SLOTS - 1;
+    size_t current = 0;
     uint64_t start = process_cpu_ticks();
     for (unsigned int batch = 0; batch < GENERATION_BATCHES; ++batch) {
         uint64_t now = UINT64_C(3) + batch;
         if (transition) {
             if (batch % SWITCH_INTERVAL == 0) {
-                struct policy_set *retired = NULL;
+                current ^= 1;
                 QueryPerformanceCounter(&first);
-                bool allocated = policy_flows_activate(&flows, overflow, "ffffffffffffffffffffffffffffffff", now, &retired);
+                policy_flows_activate(&flows, current ? next : &startup);
                 QueryPerformanceCounter(&last);
-                if (allocated) {
-                    overflow = NULL;
-                    if (retired) {
-                        policy_release(retired);
-                        free(retired);
-                    }
-                    goto finished;
-                }
-                if (retired != overflow)
-                    goto finished;
                 pressure[batch / SWITCH_INTERVAL] = last.QuadPart - first.QuadPart;
-
-                current = (current + 1) % POLICY_GENERATION_SLOTS;
-                if (!policy_flows_activate(&flows, NULL, ids[current], now, &retired) || retired)
+                if (!verify_fixtures(&engine, current ? alternate : fixtures, now, "next evaluation", &checked_switch))
                     goto finished;
             }
             if (!replay_short_connection(&engine, batch, now, current, &output))
@@ -793,7 +684,7 @@ static int benchmark_policy_generations(bool optimized, bool transition) {
         }
         unsigned int sample = batch % FIXTURE_COUNT;
         for (unsigned int i = 0; i < BATCH; ++i) {
-            const struct fixture *fixture = transition && (batch + i / FIXTURE_COUNT) % 3
+            const struct fixture *fixture = current
                 ? &alternate[i % FIXTURE_COUNT] : &fixtures[i % FIXTURE_COUNT];
             if (i == sample)
                 QueryPerformanceCounter(&first);
@@ -811,10 +702,12 @@ static int benchmark_policy_generations(bool optimized, bool transition) {
     if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&memory, sizeof(memory)))
         goto finished;
     struct replay_output checked;
-    if (!verify_fixtures(&engine, fixtures, 3 + GENERATION_BATCHES, "concurrent policies", &checked) ||
+    if (!verify_fixtures(&engine, fixtures, 3 + GENERATION_BATCHES, "restored policy", &checked) ||
         checked.signature != verified.signature || output.emitted)
         goto finished;
     struct replay_output alternate_result = {0};
+    if (transition)
+        policy_flows_activate(&flows, next);
     if (transition && !verify_fixtures(&engine, alternate, 3 + GENERATION_BATCHES, "changing hosts", &alternate_result))
         goto finished;
     qsort(samples, GENERATION_BATCHES, sizeof(*samples), compare_ticks);
@@ -828,12 +721,15 @@ static int benchmark_policy_generations(bool optimized, bool transition) {
     if (transition) {
         qsort(pressure, SWITCH_SAMPLES, sizeof(*pressure), compare_ticks);
         LONGLONG pressure_p95 = pressure[(SWITCH_SAMPLES * 95 + 99) / 100 - 1];
-        printf(" p95_full_slots_us=%.4f", (double)pressure_p95 * 1000000.0 / (double)frequency.QuadPart);
+        printf(" p95_switch_us=%.4f", (double)pressure_p95 * 1000000.0 / (double)frequency.QuadPart);
     }
     putchar('\n');
     result = 0;
 finished:
-    free(overflow);
+    if (next) {
+        policy_release(next);
+        free(next);
+    }
     packet_engine_release(&engine);
     policy_flows_release(&flows);
     policy_release(&startup);

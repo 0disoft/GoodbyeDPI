@@ -188,7 +188,7 @@ Exécutez `goodbyedpi-control.exe` pour ouvrir l'icône de notification, ou inte
 
 | Commande | Usage |
 | --- | --- |
-| `goodbyedpi-control.exe --status [--json]` | État du service, `policy_generation` active, disponibilité du pilote et compteurs de paquets (schéma 2 sur v1.x gérée ; `--json-v1` pour l'ancien format) |
+| `goodbyedpi-control.exe --status [--json]` | État du service, `policy_generation` active, disponibilité du pilote et compteurs de paquets (schéma 3 sur v2.x gérée ; `--json-v1` pour l'ancien format) |
 | `goodbyedpi-control.exe --diagnose [--json]` | Élévation, architecture, fichiers intégrés, BFE, WinDivert et disponibilité du service géré (sans élévation requise) |
 | `goodbyedpi-control.exe --probe URL [--json]` | Test WinHTTP direct sur TCP affichant les étapes DNS/TCP/TLS/HTTP (code de sortie `0` sur réponse HTTP, `1` en cas d'échec, `87` si arguments invalides) |
 | `goodbyedpi-control.exe --compat-report URL` | Enregistre un JSON local anonymisé de compatibilité (omet l'URL, les adresses, les chemins et les noms de profil) |
@@ -198,7 +198,8 @@ Exécutez `goodbyedpi-control.exe` pour ouvrir l'icône de notification, ou inte
 Fournissez un répertoire contenant `policy.ini` et des listes `.txt` relatives via `-SettingsDirectory PATH`, et validez-le hors ligne avec `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini` :
 
 ```ini
-version = 2
+version = 3
+activation = next-evaluation
 preset = keep-http3
 unmatched = pass
 observe-tls = true
@@ -217,14 +218,14 @@ mode = pass
 ```
 
 - Les charges utiles TCP sortantes correspondent d'abord à la règle ayant la plus faible valeur `priority` (`inherit`, `pass` ou `http-host-case`) ; le trafic sans correspondance utilise `unmatched`.
-- Prévisualisez et appliquez les mises à jour de stratégie uniquement avec activation à chaud (jusqu'à 16 384 connexions suivies et 4 emplacements de stratégie ; aucun redémarrage du service requis si `preset`, `observe-tls` et les filtres de capture restent inchangés) :
+- Prévisualisez et appliquez les mises à jour de stratégie uniquement avec activation à chaud (aucun redémarrage du service requis si `preset`, `observe-tls` et les filtres de capture restent inchangés) :
 
 ```powershell
 .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-Ajoutez `-Restart` pour forcer le redémarrage du service si tous les emplacements de stratégie sont occupés par des connexions actives. `--status --json` rapporte le résultat sous `policy_activation`.
+Les modifications à chaud prennent effet à la prochaine évaluation, y compris sur les connexions existantes.
 
 ### Enregistrement manuel du service
 

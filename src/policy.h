@@ -7,7 +7,7 @@ enum { POLICY_LIMIT = 32 };
 #define POLICY_CHECK_OPTION "--check-policy"
 #define POLICY_PREVIEW_OPTION "--preview-policy-json"
 #define POLICY_EXPLAIN_OPTION "--explain-policy-json"
-#define MANAGED_SERVICE_OPTION "--managed-service-v2"
+#define MANAGED_SERVICE_OPTION "--managed-service-v3"
 
 enum policy_mode { POLICY_INHERIT, POLICY_PASS, POLICY_HTTP_HOST_CASE };
 enum policy_protocol { POLICY_HTTP = 1, POLICY_TLS = 2, POLICY_BOTH = 3 };

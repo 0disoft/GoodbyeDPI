@@ -25,7 +25,7 @@ public sealed class PolicyLoadLane : IDisposable {
     private static readonly byte[] Renamed = Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nhoSt: example.test\r\n\r\n");
     private readonly TcpClient client, server;
     private readonly Thread worker;
-    private readonly byte[] expected;
+    private volatile byte[] expected;
     private volatile Exception failure;
     private volatile bool stopping;
     private long verified;
@@ -59,19 +59,29 @@ public sealed class PolicyLoadLane : IDisposable {
         }
     }
 
+    public void BeginSwitch() { expected = null; }
+    public void ConfirmSwitch(bool renamed) { expected = renamed ? Renamed : Request; }
+
     private void Run() {
         var received = new byte[Request.Length];
         try {
             NetworkStream upstream = client.GetStream(), downstream = server.GetStream();
             while (!stopping) {
+                byte[] initial = expected;
                 upstream.Write(Request, 0, Request.Length);
                 for (int offset = 0; offset < received.Length; ) {
                     int read = downstream.Read(received, offset, received.Length - offset);
                     if (read == 0) throw new InvalidOperationException("TCP stream ended early.");
                     offset += read;
                 }
-                for (int i = 0; i < received.Length; ++i)
-                    if (received[i] != expected[i]) throw new InvalidOperationException("The stream changed policy or bytes.");
+                byte[] required = initial == expected ? initial : null;
+                bool original = true, renamed = true;
+                for (int i = 0; i < received.Length; ++i) {
+                    original &= received[i] == Request[i];
+                    renamed &= received[i] == Renamed[i];
+                }
+                if ((!original && !renamed) || (required == Request && !original) || (required == Renamed && !renamed))
+                    throw new InvalidOperationException("Unexpected policy result on established TCP stream.");
                 downstream.WriteByte(0x5a);
                 if (upstream.ReadByte() != 0x5a) throw new InvalidOperationException("TCP return traffic changed.");
                 Interlocked.Increment(ref verified);
@@ -107,21 +117,9 @@ $manifest.files.'goodbyedpi.exe' = (Get-FileHash -LiteralPath $testExe).Hash.ToL
 [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 8))
 $manager = Join-Path $bundle 'manage.ps1'
 $control = Join-Path $bundle 'goodbyedpi-control.exe'
-$source = Get-Content -LiteralPath $manager -Raw
-$anchor = 'function Restore-FailedChange($Failure) {'
-if ([regex]::Matches($source,[regex]::Escape($anchor)).Count -ne 1) { throw 'Missing failure observation point.' }
-$observe = @'
-    $pending = Get-Deployment (Get-ManagedService)
-    $result = Get-DeploymentStatus $pending
-    $result.policy_activation | ConvertTo-Json -Depth 8 |
-        Set-Content -LiteralPath (Join-Path $PSScriptRoot 'rejected.json') -Encoding Ascii
-'@
-$observingManager = Join-Path $workspace.FullName 'observe-rejection.ps1'
-[IO.File]::WriteAllText($observingManager, $source.Replace($anchor, $anchor + [Environment]::NewLine + $observe))
-
 $settings = @('http-host-case','pass' | ForEach-Object {
     $directory = New-Item -ItemType Directory -Path (Join-Path $workspace.FullName $_)
-    @('version = 2','preset = keep-http3','unmatched = pass','[policy load]', 'priority = 1',
+    @('version = 3','activation = next-evaluation','preset = keep-http3','unmatched = pass','[policy load]', 'priority = 1',
       'protocol = http', "mode = $_", 'include = hosts.txt') |
         Set-Content -LiteralPath (Join-Path $directory.FullName 'policy.ini') -Encoding Ascii
     'example.test' | Set-Content -LiteralPath (Join-Path $directory.FullName 'hosts.txt') -Encoding Ascii
@@ -157,11 +155,11 @@ function Add-Lanes([bool] $Renamed) {
     }
 }
 
-function Record-Activation($Activation, [string] $Expected, [int] $Slots, [double] $WallMs, [long] $Traffic) {
+function Record-Activation($Activation, [string] $Expected, [double] $WallMs, [long] $Traffic) {
     $metrics = $Activation.metrics
     if ($Activation.result -cne $Expected -or ($Activation.generation -notmatch '^[1-9][0-9]*$') -or
-        !$metrics -or $metrics.slots_in_use -ne $Slots -or $metrics.slot_capacity -ne 4 -or
-        $metrics.tracker_capacity -ne 16384 -or $metrics.tracker_scan_entries -gt $metrics.tracker_capacity -or
+        !$metrics -or $metrics.PSObject.Properties['slot_capacity'] -or
+        $metrics.PSObject.Properties['tracker_scan_entries'] -or
         $metrics.processing_us -lt ($metrics.prepare_us + $metrics.lock_wait_us + $metrics.lock_held_us) -or !$Traffic) {
         throw "Invalid $Expected measurement: $($Activation | ConvertTo-Json -Compress -Depth 6)"
     }
@@ -181,48 +179,32 @@ try {
     for ($step = 1; $step -le 4; ++$step) {
         $traffic = @($lanes | ForEach-Object Verified)
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        if ($step -lt 4) {
-            $receipt = & $manager ActivatePolicy -SettingsDirectory $settings[$step % 2] -Json | ConvertFrom-Json
-            if ($receipt.Code -cne 'ok' -or !$receipt.LiveActivation -or
-                $receipt.RequestedGeneration -cne $receipt.AppliedGeneration) { throw 'The service rejected a compatible policy.' }
-            $deadline = [DateTime]::UtcNow.AddSeconds(5)
-            do {
-                $current = Read-Status
-                $activation = $current.policy_activation
-                if ($activation.generation -ceq $receipt.AppliedGeneration -and $activation.metrics) { break }
-                Start-Sleep -Milliseconds 20
-            } while ([DateTime]::UtcNow -lt $deadline)
-            if ($activation.generation -cne $receipt.AppliedGeneration) { throw 'Activation generation did not reach diagnostics.' }
-            $expected = 'applied'
-        } else {
-            $expected = 'policy_slots_full'
-            try {
-                & $observingManager ActivatePolicy -SettingsDirectory $settings[0] | Out-Null
-                throw 'All four generations were pinned and the service accepted another policy.'
-            } catch {
-                if ($_.Exception.Data['GoodbyeDPICode'] -cne $expected) { throw }
-            }
-            $activation = Get-Content -LiteralPath (Join-Path $workspace.FullName 'rejected.json') -Raw | ConvertFrom-Json
-            if (!$activation.metrics.tracker_scan_entries) { throw 'Slot pressure did not inspect flow bindings.' }
+        foreach ($lane in $lanes) { $lane.BeginSwitch() }
+        $receipt = & $manager ActivatePolicy -SettingsDirectory $settings[$step % 2] -Json | ConvertFrom-Json
+        if ($receipt.Code -cne 'ok' -or !$receipt.LiveActivation -or
+            $receipt.RequestedGeneration -cne $receipt.AppliedGeneration) { throw 'The service rejected a compatible policy.' }
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        do {
             $current = Read-Status
-            if ($current.configured_deployment.policy_id -cne $beforeRejected.configured_deployment.policy_id -or
-                $current.engine.policy_generation -cne $current.configured_deployment.generation) {
-                throw 'The rejected policy did not restore the current policy.'
-            }
-        }
+            $activation = $current.policy_activation
+            if ($activation.generation -ceq $receipt.AppliedGeneration -and $activation.metrics) { break }
+            Start-Sleep -Milliseconds 20
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($activation.generation -cne $receipt.AppliedGeneration) { throw 'Activation generation did not reach diagnostics.' }
+        $expected = 'applied'
+        foreach ($lane in $lanes) { $lane.ConfirmSwitch($step % 2 -eq 0) }
         $timer.Stop()
         $verified = 0L
         for ($i = 0; $i -lt $lanes.Count; ++$i) {
             $verified += $lanes[$i].Verified - $traffic[$i]
-            Wait-Verified $lanes[$i] ($traffic[$i] + 5)
+            Wait-Verified $lanes[$i] ($lanes[$i].Verified + 6)
         }
         if ($current.engine.run_id -cne $runId -or !$current.engine.process_identity_verified -or
             $current.engine.send_failures -or $current.engine.packets_consumed -or !$current.engine.packets_sent) {
             throw 'The live switch restarted the service or changed pass-through accounting.'
         }
-        Record-Activation $activation $expected $step $timer.Elapsed.TotalMilliseconds $verified
+        Record-Activation $activation $expected $timer.Elapsed.TotalMilliseconds $verified
         if ($step -lt 4) { Add-Lanes ($step % 2 -eq 0) }
-        if ($step -eq 3) { $beforeRejected = $current }
     }
     foreach ($lane in $lanes) { $lane.Dispose() }
     $lanes.Clear()

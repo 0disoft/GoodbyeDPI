@@ -179,7 +179,7 @@ goodbyedpi.exe --config profiles.ini --profile default
 - **0.x에서 마이그레이션**: `.\manage.ps1 -Action PreviewUpdate -Json`(미서명 시 `-AllowUnsigned` 추가)을 실행하면 기존 INI 프로필을 관리형 `imported-profile` 리비전으로 복사할 수 있습니다.
 - **복구, 롤백 및 제거**:
   - `.\manage.ps1 -Action Recover -Json` — 중단된 서비스 변경 사항을 확인하고 해결합니다(`none`, `restored`, `committed`).
-  - `.\manage.ps1 -Action PreviewRollback -Json` — 이전 빌드와 정책, 관리형 v2 서비스의 재시작 여부를 확인합니다.
+  - `.\manage.ps1 -Action PreviewRollback -Json` — 이전 빌드와 정책, 관리형 v3 서비스의 재시작 여부를 확인합니다.
   - `.\manage.ps1 -Action Rollback` — 이전 빌드와 정책을 복원합니다.
   - `.\manage.ps1 -Action Uninstall` — Windows 서비스 등록을 제거합니다(파일은 `Program Files\GoodbyeDPI`에 유지됩니다).
 
@@ -193,7 +193,7 @@ goodbyedpi.exe --config profiles.ini --profile default
 
 | 명령 | 용도 |
 | --- | --- |
-| `goodbyedpi-control.exe --status [--json]` | 서비스 상태, 활성 `policy_generation`, 드라이버 준비 상태, 패킷 카운터(관리형 v1.x에서는 schema 2, 레거시용 `--json-v1`) |
+| `goodbyedpi-control.exe --status [--json]` | 서비스 상태, 활성 `policy_generation`, 드라이버 준비 상태, 패킷 카운터(관리형 v2.x에서는 schema 3, 레거시용 `--json-v1`) |
 | `goodbyedpi-control.exe --diagnose [--json]` | 관리자 권한, 아키텍처, 번들 파일, BFE, WinDivert 및 관리형 서비스 준비 상태 확인(관리자 권한 불필요) |
 | `goodbyedpi-control.exe --probe URL [--json]` | TCP 기반 직접 WinHTTP 검사로 DNS/TCP/TLS/HTTP 단계 표시(HTTP 응답 시 종료 코드 `0`, 실패 시 `1`, 잘못된 인수는 `87`) |
 | `goodbyedpi-control.exe --compat-report URL` | 익명화된 로컬 호환성 JSON 저장(URL, 주소, 경로, 프로필 이름 제외) |
@@ -213,7 +213,8 @@ goodbyedpi.exe --config profiles.ini --profile default
 `-SettingsDirectory PATH`로 `policy.ini`와 상대 경로 `.txt` 목록이 들어 있는 정책 디렉터리를 지정하고, `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`로 오프라인 검증을 수행하세요.
 
 ```ini
-version = 2
+version = 3
+activation = next-evaluation
 preset = keep-http3
 unmatched = pass
 observe-tls = true
@@ -232,14 +233,14 @@ mode = pass
 ```
 
 - 아웃바운드 TCP 페이로드는 `priority` 값이 가장 낮은 규칙부터 일치시킵니다(`inherit`, `pass`, 또는 `http-host-case`). 일치하는 규칙이 없는 트래픽은 `unmatched`를 따릅니다.
-- 라이브 활성화로 정책 전용 업데이트를 미리 보고 적용할 수 있습니다(최대 16,384개 추적 연결 및 4개 정책 슬롯 지원; `preset`, `observe-tls`, 캡처 필터가 변경되지 않으면 서비스 재시작 불필요).
+- 라이브 활성화로 정책 전용 업데이트를 미리 보고 적용할 수 있습니다(`preset`, `observe-tls`, 캡처 필터가 변경되지 않으면 서비스 재시작 불필요).
 
 ```powershell
 .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-모든 정책 슬롯이 활성 연결로 차 있는 경우 서비스 재시작을 강제하려면 `-Restart`를 추가하세요. `--status --json`은 `policy_activation` 항목 아래에 결과를 보고합니다.
+실시간 변경은 기존 연결을 포함해 다음 정책 평가부터 적용됩니다. 이미 처리된 패킷은 소급 변경되지 않습니다. 강제로 재시작하려면 -Restart를 사용하세요. v2.0 관리자로 PreviewUpdate와 Update를 실행하세요. 기존 v2 정책의 복사본을 변환하고 유효 설정과 규칙 순서를 대조한 뒤 실행 중인 서비스를 재시작합니다. Rollback은 이전 빌드와 원본 정책을 복원합니다. 가져온 프로필은 변경 시 재시작이 필요합니다.
 
 v1.4.0부터 네이티브 정책 미리보기에 `reload_contract.comparison_key`가 포함됩니다.
 관리 스크립트와 엔진은 프리셋, TLS 관찰 설정, 캡처 필터를 같은 기준으로 비교합니다.
@@ -259,8 +260,8 @@ TLS 서버 이름을 확인하려면 `tls`를 사용하고, 호스트 이름을 
 실패 시에도 JSON을 출력하며 프로세스 종료 코드는 0이 아닙니다.
 
 v1.6.0부터 라이브 전환 결과를 기록한 서비스는 `--status --json`의
-`policy_activation.metrics`에 준비 시간, 잠금 대기·점유 시간과 전환 전 슬롯 점유를 표시합니다.
-시간은 마이크로초 단위입니다. 트래커 탐색량과 서비스 시작 이후 연결 기록 실패 누계도 확인할 수 있습니다.
+`policy_activation.metrics`에 준비 시간과 잠금 대기·점유 시간를 표시합니다.
+시간은 마이크로초 단위입니다. schema 3에서 policy.active_generation은 실행 중인 엔진을 확인할 수 없으면 null입니다.
 
 ### 수동 서비스 등록
 

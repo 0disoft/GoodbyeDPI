@@ -8,7 +8,7 @@ if ($errors) { throw ($errors | Out-String) }
 $functions = 'Assert-Directory','Assert-RegularFile','Wait-ServiceState','Stop-ManagedService','Start-ManagedService',
     'Clear-Diagnostics','Write-ChangeJournal','Get-ChangeImages','Resolve-ServiceChange','Throw-ManagementError',
     'Restore-FailedChange','Switch-Revision','Test-LivePolicyChange','Convert-Activation','Get-DeploymentImage',
-    'Get-Deployment','Resolve-DeploymentChange','Invoke-DeploymentAction','Invoke-ProfileCommand',
+    'Get-Deployment','Set-DeploymentRecord','Resolve-DeploymentChange','Invoke-DeploymentAction','Invoke-ProfileCommand',
     'Get-DeploymentStatus','Wait-DeploymentReady','Remove-StagedFiles'
 foreach ($name in $functions) {
     $definition = $ast.Find({ param($node)
@@ -131,8 +131,12 @@ function Remove-ManagedService {
     $script:image = $null
     ++$script:removals
 }
-function Get-ActivationValue { $script:activation }
+function Get-PolicyFormat { 3 }
+function Get-ActivationValue($Name) {
+    if ($Name -ceq 'ActiveDeploymentV2') { $script:activation }
+}
 function Set-ActivationValue([string] $Name, [string] $Value) {
+    if ($Name -ceq 'ActiveDeploymentV3' -and !$Value) { return }
     if ($Name -cne 'ActiveDeploymentV2' -or $Value) { throw 'Unexpected activation write.' }
     if ($script:fault -eq 'activation-clear') {
         $script:fault = $null

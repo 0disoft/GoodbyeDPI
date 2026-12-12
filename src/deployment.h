@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <windows.h>
 
-#define GOODBYEDPI_DEPLOYMENT_VALUE "ActiveDeploymentV2"
+#define GOODBYEDPI_DEPLOYMENT_VALUE "ActiveDeploymentV3"
 
 struct deployment {
     uint64_t generation;

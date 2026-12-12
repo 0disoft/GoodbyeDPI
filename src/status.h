@@ -14,9 +14,9 @@
 #define GOODBYEDPI_STATUS_RECORD_VALUE "ServiceStatusV2"
 #define GOODBYEDPI_TLS_RECORD_VALUE "TlsObservationV1"
 #define GOODBYEDPI_COMPATIBILITY_VALUE "ServiceCompatibilityV1"
-#define GOODBYEDPI_MANAGED_STATUS_VALUE "ManagedStatusV2"
-#define GOODBYEDPI_ACTIVATION_STATUS_VALUE "PolicyActivationResultV1"
-#define GOODBYEDPI_ACTIVATION_REPORT_VALUE "PolicyActivationReportV1"
+#define GOODBYEDPI_MANAGED_STATUS_VALUE "ManagedStatusV3"
+#define GOODBYEDPI_ACTIVATION_STATUS_VALUE "PolicyActivationResultV2"
+#define GOODBYEDPI_ACTIVATION_REPORT_VALUE "PolicyActivationReportV2"
 
 enum { GOODBYEDPI_STATUS_TEXT_CAPACITY = 640 };
 
@@ -96,8 +96,6 @@ _Static_assert(offsetof(struct activation_status, started_at) == 80 &&
 
 struct activation_metrics {
     uint64_t processing_us, prepare_us, lock_wait_us, lock_held_us;
-    uint64_t tracker_store_failures;
-    uint32_t slots_in_use, slot_capacity, tracker_capacity, tracker_scan_entries;
 };
 
 struct activation_report {
@@ -106,7 +104,7 @@ struct activation_report {
 };
 
 _Static_assert(offsetof(struct activation_report, metrics) == 96 &&
-               sizeof(struct activation_report) == 152, "Stable activation report layout");
+               sizeof(struct activation_report) == 128, "Stable activation report layout");
 
 const char *activation_result_name(uint32_t result);
 

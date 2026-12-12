@@ -35,7 +35,8 @@ static uint64_t elapsed_us(LARGE_INTEGER start, LARGE_INTEGER end, LARGE_INTEGER
 static unsigned __stdcall monitor_deployment(void *context) {
     struct policy_reload *reload = context;
     struct runtime *runtime = reload->runtime;
-    const struct policy_set *startup = reload->flows.generations[0].policy;
+    const struct policy_set *startup = reload->flows.active;
+    struct policy_set *owned = NULL;
     uint64_t observed = runtime->deployment.generation;
     LARGE_INTEGER frequency = {0};
     QueryPerformanceFrequency(&frequency);
@@ -57,28 +58,19 @@ static unsigned __stdcall monitor_deployment(void *context) {
         }
         struct deployment latest;
         struct policy_set *release = candidate;
-        struct activation_metrics metrics = {.slot_capacity = POLICY_GENERATION_SLOTS};
+        struct activation_metrics metrics = {0};
         QueryPerformanceCounter(&prepared);
         AcquireSRWLockExclusive(&reload->lock);
         QueryPerformanceCounter(&locked);
         bool current = !runtime_stopping(runtime) && deployment_read(&latest) && deployment_matches(&proposed, &latest);
-        if (current) {
-            struct policy_flows *flows = &reload->flows;
-            metrics.tracker_capacity = (uint32_t)flows->bindings.capacity;
-            metrics.tracker_store_failures = flows->store_failures;
-            for (size_t slot = 0; slot < POLICY_GENERATION_SLOTS; ++slot)
-                metrics.slots_in_use += flows->generations[slot].policy != NULL;
-            if (result == ACTIVATION_APPLIED) {
-                if (policy_flows_activate(flows, candidate, proposed.policy, GetTickCount64(), &release)) {
-                    runtime->deployment = proposed;
-                    runtime->policy_settings = settings;
-                    runtime->policy_rules = rule_count;
-                    status_writer_offer(runtime);
-                } else {
-                    result = ACTIVATION_SLOTS_FULL;
-                }
-                metrics.tracker_scan_entries = (uint32_t)flows->last_scan_entries;
-            }
+        if (current && result == ACTIVATION_APPLIED) {
+            release = owned;
+            owned = candidate;
+            policy_flows_activate(&reload->flows, candidate);
+            runtime->deployment = proposed;
+            runtime->policy_settings = settings;
+            runtime->policy_rules = rule_count;
+            status_writer_offer(runtime);
         }
         QueryPerformanceCounter(&finished);
         ReleaseSRWLockExclusive(&reload->lock);
@@ -91,13 +83,14 @@ static unsigned __stdcall monitor_deployment(void *context) {
         }
         release_policy(release);
     }
+    release_policy(owned);
     return 0;
 }
 
 bool policy_reload_start(struct policy_reload *reload, struct runtime *runtime, struct policy_set *startup,
                          struct domain_pool *domains) {
     *reload = (struct policy_reload){.runtime = runtime, .domains = domains, .lock = SRWLOCK_INIT};
-    if (!policy_flows_init(&reload->flows, startup, runtime->deployment.policy))
+    if (!policy_flows_init(&reload->flows, startup))
         return false;
     policy_share_domains(startup, domains);
     policy_flows_enable_cache(&reload->flows);

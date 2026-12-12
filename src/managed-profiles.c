@@ -261,7 +261,7 @@ DWORD managed_policy_read(struct managed_policy *policy) {
     wchar_t root[MAX_PATH], revisions[MAX_PATH], directory[MAX_PATH], expected[MAX_PATH + 32];
     if (!revision_root(root, revisions) ||
         FAILED(StringCchPrintfW(directory, MAX_PATH, L"%ls\\%hs", revisions, policy->deployment.build)) ||
-        FAILED(StringCchPrintfW(expected, _countof(expected), L"\"%ls\\goodbyedpi.exe\" --managed-service-v2", directory)) ||
+        FAILED(StringCchPrintfW(expected, _countof(expected), L"\"%ls\\goodbyedpi.exe\" --managed-service-v3", directory)) ||
         FAILED(StringCchPrintfW(policy->manager, MAX_PATH, L"%ls\\manage.ps1", directory)))
         return ERROR_NOT_SUPPORTED;
 

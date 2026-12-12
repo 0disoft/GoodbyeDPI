@@ -13,7 +13,7 @@ bool deployment_read(struct deployment *state) {
     DWORD size = sizeof(data);
     if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY "\\Deployment", GOODBYEDPI_DEPLOYMENT_VALUE,
         RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, data, &size) != ERROR_SUCCESS ||
-        size != sizeof(data) || data[0] != '2' || data[1] != '|' || data[18] != '|' ||
+        size != sizeof(data) || data[0] != '3' || data[1] != '|' || data[18] != '|' ||
         data[51] != '|' || data[84] || !hex_field(data + 2, 16) ||
         !hex_field(data + 19, 32) || !hex_field(data + 52, 32))
         return false;

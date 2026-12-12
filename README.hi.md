@@ -188,7 +188,7 @@ goodbyedpi.exe --config profiles.ini --profile default
 
 | कमांड | उद्देश्य |
 | --- | --- |
-| `goodbyedpi-control.exe --status [--json]` | सेवा स्थिति, सक्रिय `policy_generation`, ड्राइवर तैयारी, पैकेट काउंटर (प्रबंधित v1.x पर schema 2; पुराने प्रारूप के लिए `--json-v1`) |
+| `goodbyedpi-control.exe --status [--json]` | सेवा स्थिति, सक्रिय `policy_generation`, ड्राइवर तैयारी, पैकेट काउंटर (प्रबंधित v2.x पर schema 3; पुराने प्रारूप के लिए `--json-v1`) |
 | `goodbyedpi-control.exe --diagnose [--json]` | एलिवेशन, आर्किटेक्चर, बंडल की गई फ़ाइलें, BFE, WinDivert, और प्रबंधित सेवा तैयारी (एलिवेशन आवश्यक नहीं) |
 | `goodbyedpi-control.exe --probe URL [--json]` | TCP पर सीधी WinHTTP जांच जो DNS/TCP/TLS/HTTP चरण दिखाती है (HTTP प्रतिक्रिया पर निकास कोड `0`, विफलता पर `1`, अमान्य तर्कों पर `87`) |
 | `goodbyedpi-control.exe --compat-report URL` | गुमनाम स्थानीय संगतता JSON सहेजता है (URL, पते, पथ और प्रोफ़ाइल नाम हटा दिए जाते हैं) |
@@ -198,7 +198,8 @@ goodbyedpi.exe --config profiles.ini --profile default
 `-SettingsDirectory PATH` के माध्यम से `policy.ini` और सापेक्ष `.txt` सूचियों वाली नीति निर्देशिका प्रदान करें, और इसे `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini` से ऑफ़लाइन सत्यापित करें:
 
 ```ini
-version = 2
+version = 3
+activation = next-evaluation
 preset = keep-http3
 unmatched = pass
 observe-tls = true
@@ -217,14 +218,14 @@ mode = pass
 ```
 
 - आउटबाउंड TCP पेलोड सबसे कम `priority` वाले नियम से पहले मेल खाते हैं (`inherit`, `pass`, या `http-host-case`); बिना मिलान वाला ट्रैफ़िक `unmatched` का उपयोग करता है।
-- लाइव सक्रियण के साथ केवल-नीति अपडेट का पूर्वावलोकन करें और लागू करें (अधिकतम 16,384 ट्रैक किए गए कनेक्शन और 4 नीति स्लॉट; यदि `preset`, `observe-tls` और कैप्चर फ़िल्टर अपरिवर्तित हैं तो सेवा पुनरारंभ की आवश्यकता नहीं):
+- लाइव सक्रियण के साथ केवल-नीति अपडेट का पूर्वावलोकन करें और लागू करें (यदि `preset`, `observe-tls` और कैप्चर फ़िल्टर अपरिवर्तित हैं तो सेवा पुनरारंभ की आवश्यकता नहीं):
 
 ```powershell
 .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-यदि सभी नीति स्लॉट सक्रिय कनेक्शनों से भरे हैं तो सेवा पुनरारंभ बाध्य करने के लिए `-Restart` जोड़ें। `--status --json` परिणाम को `policy_activation` के अंतर्गत रिपोर्ट करता है।
+लाइव बदलाव अगली नीति जाँच से लागू होते हैं, मौजूदा कनेक्शन पर भी।
 
 ### मैन्युअल सेवा पंजीकरण
 

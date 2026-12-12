@@ -188,7 +188,7 @@ Ejecuta `goodbyedpi-control.exe` para abrir la bandeja, o consulta el estado y l
 
 | Comando | Propósito |
 | --- | --- |
-| `goodbyedpi-control.exe --status [--json]` | Estado del servicio, `policy_generation` activa, disponibilidad del controlador y contadores de paquetes (esquema 2 en v1.x administrada; `--json-v1` para formato heredado) |
+| `goodbyedpi-control.exe --status [--json]` | Estado del servicio, `policy_generation` activa, disponibilidad del controlador y contadores de paquetes (esquema 3 en v2.x administrada; `--json-v1` para formato heredado) |
 | `goodbyedpi-control.exe --diagnose [--json]` | Privilegios, arquitectura, archivos incluidos, BFE, WinDivert y disponibilidad del servicio administrado (no requiere elevación) |
 | `goodbyedpi-control.exe --probe URL [--json]` | Comprobación directa con WinHTTP sobre TCP que muestra las etapas DNS/TCP/TLS/HTTP (código de salida `0` en respuesta HTTP, `1` en fallo, `87` en argumentos no válidos) |
 | `goodbyedpi-control.exe --compat-report URL` | Guarda un archivo JSON local anonimizado de compatibilidad (omite la URL, direcciones, rutas y nombres de perfil) |
@@ -198,7 +198,8 @@ Ejecuta `goodbyedpi-control.exe` para abrir la bandeja, o consulta el estado y l
 Proporciona un directorio de directivas que contenga `policy.ini` y listas `.txt` relativas mediante `-SettingsDirectory PATH`, y valídalo sin conexión con `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`:
 
 ```ini
-version = 2
+version = 3
+activation = next-evaluation
 preset = keep-http3
 unmatched = pass
 observe-tls = true
@@ -217,14 +218,14 @@ mode = pass
 ```
 
 - Las cargas útiles TCP salientes coinciden primero con la regla de menor `priority` (`inherit`, `pass` o `http-host-case`); el tráfico sin coincidencias usa `unmatched`.
-- Previsualiza y aplica actualizaciones solo de directiva con activación en vivo (hasta 16.384 conexiones rastreadas y 4 ranuras de directiva; no requiere reiniciar el servicio si `preset`, `observe-tls` y los filtros de captura no cambian):
+- Previsualiza y aplica actualizaciones solo de directiva con activación en vivo (no requiere reiniciar el servicio si `preset`, `observe-tls` y los filtros de captura no cambian):
 
 ```powershell
 .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-Agrega `-Restart` para forzar el reinicio del servicio si todas las ranuras de directiva están ocupadas por conexiones activas. `--status --json` informa el resultado bajo `policy_activation`.
+Los cambios en vivo se aplican en la siguiente evaluación, incluso en conexiones existentes.
 
 ### Registro manual del servicio
 

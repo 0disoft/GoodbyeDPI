@@ -124,7 +124,7 @@ function Confirm-Rejected([scriptblock] $Command, [string] $Message) {
 
 function Confirm-StandardAccess($Status) {
     $image = (Read-Service).PathName
-    if ($image -cnotmatch '^"([^"]+)" --managed-service-v2$') { throw 'Unexpected controlled service image.' }
+    if ($image -cnotmatch '^"([^"]+)" --managed-service-v3$') { throw 'Unexpected controlled service image.' }
     $installedControl = Join-Path (Split-Path -Parent $Matches[1]) 'goodbyedpi-control.exe'
     $name = 'gdpi_policy_reader'
     $password = ConvertTo-SecureString ([Guid]::NewGuid().ToString('N') + 'Z2!') -AsPlainText -Force
@@ -149,7 +149,7 @@ try {
     $statusKey = $base.OpenSubKey('SOFTWARE\0disoft\GoodbyeDPI')
     if (!$statusKey) { exit 14 }
     try {
-        if ($statusKey.GetValue('ManagedStatusV2') -isnot [byte[]]) { exit 15 }
+        if ($statusKey.GetValue('ManagedStatusV3') -isnot [byte[]]) { exit 15 }
     } finally { $statusKey.Dispose() }
     try {
         $write = $base.OpenSubKey($leaf, $true)
@@ -161,7 +161,7 @@ $json = Join-Path (Get-Location) 'status.json'
 $process = Start-Process -FilePath $Control -ArgumentList '--status --json' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $json
 if ($process.ExitCode) { exit 12 }
 $report = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
-if ($report.schema_version -ne 2 -or $report.engine.policy_generation -cne $Generation -or
+if ($report.schema_version -ne 3 -or $report.engine.policy_generation -cne $Generation -or
     $report.engine.process_identity_verified -isnot [bool]) { exit 13 }
 exit 0
 '@ | Set-Content -LiteralPath $test -Encoding ASCII
@@ -220,10 +220,12 @@ $newVersion = [version](Get-Item -LiteralPath (Join-Path $CurrentPackage 'goodby
 try {
     & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $legacy.FullName -Profile local @previousPolicy
     $oldImage = (Read-Service).PathName
+    $control = Join-Path $PreviousPackage 'goodbyedpi-control.exe'
     $old = Read-Status
     $oldProfile = if ($old.schema_version -eq 2) {
         (Invoke-Control '--status --json-v1' | ConvertFrom-Json).engine.profile
     } else { $old.engine.profile }
+    $control = Join-Path $CurrentPackage 'goodbyedpi-control.exe'
     if ($old.service_state -cne 'running' -or $oldProfile -cne 'local') {
         throw ('Legacy baseline did not start with the requested profile. ' + ($old | ConvertTo-Json -Compress -Depth 6))
     }
@@ -250,9 +252,9 @@ try {
         throw 'Update did not return a receipt for the running generation.'
     }
     $first = Read-Report
-    $v2Image = (Read-Service).PathName
-    if ($migrated.schema_version -ne 2 -or $migrated.engine.phase -cne 'ready' -or !$migrated.engine.process_identity_verified -or
-        $migrated.engine.policy_rule_count -ne 1 -or $v2Image -cnotlike '* --managed-service-v2' -or
+    $v3Image = (Read-Service).PathName
+    if ($migrated.schema_version -ne 3 -or $migrated.engine.phase -cne 'ready' -or !$migrated.engine.process_identity_verified -or
+        $migrated.engine.policy_rule_count -ne 1 -or $v3Image -cnotlike '* --managed-service-v3' -or
         $first.engine.policy_generation -cne $migrated.engine.policy_generation -or
         !$first.engine.effective_settings.rewrite_host_name -or $first.engine.effective_settings.include_count -ne 1) {
         throw 'Migrated policy did not preserve the live effective settings.'
@@ -284,7 +286,7 @@ try {
     if ($active.engine.policy_rule_count -ne 2 -or $active.engine.policy_generation -eq $generation -or
         $active.configured_deployment.build_id -cne $migrated.configured_deployment.build_id -or
         $active.configured_deployment.policy_id -ceq $migrated.configured_deployment.policy_id -or
-        (Read-Service).PathName -cne $v2Image -or !$current.engine.effective_settings.observe_tls) {
+        (Read-Service).PathName -cne $v3Image -or !$current.engine.effective_settings.observe_tls) {
         throw 'Policy-only activation did not keep the build and acknowledge the new policy.'
     }
     Confirm-StandardAccess $active
@@ -310,7 +312,7 @@ try {
     $oldImage = (Read-Service).PathName
     Stop-Service -Name GoodbyeDPI
     & $manager Update -PackageDirectory $CurrentPackage @candidatePolicy
-    if ((Read-Service).State -cne 'Stopped' -or (Read-Status).schema_version -ne 2) {
+    if ((Read-Service).State -cne 'Stopped' -or (Read-Status).schema_version -ne 3) {
         throw 'Migration changed a stopped service into a running service.'
     }
     & $manager Rollback
@@ -321,13 +323,38 @@ try {
     & $manager Install -PackageDirectory $CurrentPackage -Profile keep-http3 @candidatePolicy
     $fresh = Read-Report
     if ($fresh.engine.effective_settings.quic_block -or (Read-Status).engine.phase -cne 'ready') {
-        throw 'Fresh v2 installation did not load its selected preset.'
+        throw 'Fresh v3 installation did not load its selected preset.'
     }
-    Write-Output 'Policy rollback, downgrade of a stopped service and fresh v2 installation passed.'
+    Write-Output 'Policy rollback, downgrade of a stopped service and fresh v3 installation passed.'
 
+    if ($newVersion.Major -ge 2 -and $oldVersion.Major -eq 1) {
+        & $manager Uninstall
+        & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $native.FullName @previousPolicy
+        $priorImage = (Read-Service).PathName
+        $priorControl = Join-Path $PreviousPackage 'goodbyedpi-control.exe'
+        $prior = & $priorControl --status --json | ConvertFrom-Json
+        $migration = & $manager PreviewUpdate -PackageDirectory $CurrentPackage -Json @candidatePolicy | ConvertFrom-Json
+        if (!$migration.PolicyMigration -or !$migration.RestartRequired -or $migration.LiveActivation -or
+            $migration.Policy.activation -cne 'next-evaluation' -or $migration.Policy.rules.Count -ne 2) {
+            throw 'Native migration did not disclose the activation change.'
+        }
+        & $manager Update -PackageDirectory $CurrentPackage -ExpectedReview $migration.ReviewToken @candidatePolicy
+        $upgraded = Read-Status
+        if ($upgraded.schema_version -ne 3 -or !$upgraded.policy.active_generation -or
+            $upgraded.policy.active_generation -cne $upgraded.policy.configured_generation -or
+            $upgraded.configured_deployment.policy_id -ceq $prior.configured_deployment.policy_id) {
+            throw 'Native migration did not activate a distinct v3 policy.'
+        }
+        & $manager Rollback
+        $restored = & $priorControl --status --json | ConvertFrom-Json
+        if ($restored.schema_version -ne 2 -or $restored.engine.phase -cne 'ready' -or
+            $restored.configured_deployment.policy_id -cne $prior.configured_deployment.policy_id -or
+            (Read-Service).PathName -cne $priorImage) { throw 'Native policy downgrade failed.' }
+    }
     if ($newVersion -ge [version]'1.4' -and $oldVersion -ge [version]'1.1' -and $oldVersion -lt [version]'1.4') {
         & $manager Uninstall
         & $manager Install -PackageDirectory $PreviousPackage -SettingsDirectory $native.FullName @previousPolicy
+        $control = Join-Path $PreviousPackage 'goodbyedpi-control.exe'
         $previous = Read-Status
         $legacyReview = & $manager PreviewPolicy -SettingsDirectory $native.FullName -Json | ConvertFrom-Json
         if ($legacyReview.LiveActivation -or !$legacyReview.RestartRequired -or !$legacyReview.Policy.reload_contract -or

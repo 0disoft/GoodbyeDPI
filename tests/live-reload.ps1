@@ -16,7 +16,7 @@ $after = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'after'
 $cold = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'cold')
 $reject = New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'rejected')
 foreach ($entry in @(@($before,'keep-http3','http-host-case'),@($after,'keep-http3','pass'),@($cold,'default','pass'))) {
-    @('version = 2', "preset = $($entry[1])", 'unmatched = pass', '[policy fixture]', 'priority = 1',
+    @('version = 3','activation = next-evaluation', "preset = $($entry[1])", 'unmatched = pass', '[policy fixture]', 'priority = 1',
       'protocol = http', "mode = $($entry[2])", 'include = hosts.txt') |
         Set-Content -LiteralPath (Join-Path $entry[0].FullName 'policy.ini') -Encoding ASCII
     'example.test' | Set-Content -LiteralPath (Join-Path $entry[0].FullName 'hosts.txt') -Encoding ASCII
@@ -119,7 +119,7 @@ function Assert-SameProcess($Previous, $Current) {
 function Start-PausedActivation($Review) {
     $script = Join-Path $fixture.FullName 'paused.ps1'
     $source = Get-Content -LiteralPath $manager -Raw
-    $point = [regex]'if \(\$Live\) \{\s+Set-ActivationValue ''ActiveDeploymentV2'' \$value'
+    $point = [regex]'if \(\$Live\) \{\s+Set-ActivationValue "ActiveDeploymentV\$\(\$Candidate\.Format\)" \$value'
     if ($point.Matches($source).Count -ne 1) { throw 'Missing live activation point.' }
     $pause = @'
 if ($Live) {
@@ -129,7 +129,7 @@ if ($Live) {
                 if ([DateTime]::UtcNow -ge $until) { throw 'Probe handshake timed out.' }
                 Start-Sleep -Milliseconds 20
             }
-            Set-ActivationValue 'ActiveDeploymentV2' $value
+            Set-ActivationValue 'ActiveDeploymentV3' $value
 '@
     [IO.File]::WriteAllText($script, $point.Replace($source, { $pause }, 1))
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action ActivatePolicy -SettingsDirectory "{1}" -ExpectedGeneration {2} -ExpectedReview {3}' -f
@@ -156,13 +156,13 @@ function Assert-ActivationRejected([string] $Kind, [string] $InvalidPolicy) {
     $old = Read-Status
     $fault = Join-Path $fixture.FullName "$Kind.ps1"
     $source = Get-Content -LiteralPath $manager -Raw
-    $point = [regex]'if \(\$Live\) \{\s+Set-ActivationValue ''ActiveDeploymentV2'' \$value'
+    $point = [regex]'if \(\$Live\) \{\s+Set-ActivationValue "ActiveDeploymentV\$\(\$Candidate\.Format\)" \$value'
     if ($point.Matches($source).Count -ne 1) { throw 'Missing activation rejection test point.' }
     $replacement = @'
 if ($Live) {
             [IO.File]::Copy((Join-Path $PSScriptRoot 'invalid-policy.ini'),
                 (Join-Path (Get-PolicyDirectory $Candidate.PolicyId) 'policy.ini'), $true)
-            Set-ActivationValue 'ActiveDeploymentV2' $value
+            Set-ActivationValue 'ActiveDeploymentV3' $value
 '@
     Set-Content -LiteralPath (Join-Path $fixture.FullName 'invalid-policy.ini') -Value $InvalidPolicy -Encoding Ascii
     [IO.File]::WriteAllText($fault, $point.Replace($source, { $replacement }, 1))
@@ -351,7 +351,7 @@ try {
 
     if ($version -ge [version]'1.3') {
         Assert-ActivationRejected 'policy_load_failed' 'version = invalid'
-        Assert-ActivationRejected 'restart_required' (@('version = 2','preset = default','unmatched = pass') -join [Environment]::NewLine)
+        Assert-ActivationRejected 'restart_required' (@('version = 3','activation = next-evaluation','preset = default','unmatched = pass') -join [Environment]::NewLine)
     }
 
     $review = & $manager PreviewPolicy -SettingsDirectory $cold.FullName -Json | ConvertFrom-Json

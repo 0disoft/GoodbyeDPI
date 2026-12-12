@@ -470,8 +470,6 @@ static void close_pair(struct socket_pair *pair) {
 }
 
 int live_policy_benchmark(const char *before, const char *after) {
-    static const char original_id[] = "00000000000000000000000000000000";
-    static const char candidate_id[] = "11111111111111111111111111111111";
     struct policy_set startup = {0};
     struct domain_pool pool = {0};
     struct policy_set *candidate = calloc(1, sizeof(*candidate));
@@ -487,7 +485,7 @@ int live_policy_benchmark(const char *before, const char *after) {
     const char *stage = "setup";
     bool passed = false;
     if (!winsock || !candidate || policy_load(&startup, before) || policy_load(candidate, after) ||
-        !policy_reload_compatible(&startup, candidate) || !policy_flows_init(&flows, &startup, original_id) ||
+        !policy_reload_compatible(&startup, candidate) || !policy_flows_init(&flows, &startup) ||
         !packet_engine_init(&job.engine, &startup.base) ||
         !open_listener(&listeners[0], AF_INET) || !open_listener(&listeners[1], AF_INET6))
         goto done;
@@ -514,25 +512,19 @@ int live_policy_benchmark(const char *before, const char *after) {
             goto done;
     stage = "apply";
     AcquireSRWLockExclusive(&job.lock);
-    struct policy_set *release;
-    bool activated = policy_flows_activate(&flows, candidate, candidate_id, GetTickCount64(), &release);
+    policy_flows_activate(&flows, candidate);
     ReleaseSRWLockExclusive(&job.lock);
-    candidate = release;
-    if (!activated)
-        goto done;
     stage = "existing and new flows";
     for (size_t i = 0; i < 2; ++i)
-        if (!check_http_policy(&existing[i], true) || !open_pair(&listeners[i], &replacement[i]) ||
+        if (!check_http_policy(&existing[i], false) || !open_pair(&listeners[i], &replacement[i]) ||
             !check_http_policy(&replacement[i], false))
             goto done;
     stage = "rollback";
     AcquireSRWLockExclusive(&job.lock);
-    activated = policy_flows_activate(&flows, NULL, original_id, GetTickCount64(), &release);
+    policy_flows_activate(&flows, &startup);
     ReleaseSRWLockExclusive(&job.lock);
-    if (!activated || release)
-        goto done;
     for (size_t i = 0; i < 2; ++i)
-        if (!check_http_policy(&existing[i], true) || !check_http_policy(&replacement[i], false) ||
+        if (!check_http_policy(&existing[i], true) || !check_http_policy(&replacement[i], true) ||
             !open_pair(&listeners[i], &restored[i]) || !check_http_policy(&restored[i], true))
             goto done;
     passed = true;
@@ -565,6 +557,6 @@ done:
                 stage, (unsigned long)job.error, (unsigned long)GetLastError(), WSAGetLastError());
         return 1;
     }
-    puts("Live WinDivert IPv4 and IPv6 connections kept their policy across apply and rollback.");
+    puts("Live WinDivert IPv4 and IPv6 connections switched policy across apply and rollback.");
     return 0;
 }

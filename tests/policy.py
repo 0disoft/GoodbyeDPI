@@ -45,7 +45,8 @@ def main():
         (directory / "include.txt").write_text("example.test\n", encoding="ascii")
         (directory / "pass.txt").write_text("pass.example.test\n", encoding="ascii")
         (directory / "exclude.txt").write_text("excluded.example.test\n", encoding="ascii")
-        native = """version = 2
+        native = """version = 3
+activation = next-evaluation
 preset = keep-http3
 unmatched = pass
 observe-tls = true
@@ -66,7 +67,7 @@ include = pass.txt
         path = directory / "policy.ini"
         path.write_text(native, encoding="utf-8-sig")
         report = json.loads(run(control, "--preview-policy-json", path))
-        assert report["schema_version"] == 2 and report["unmatched"] == "pass", report
+        assert report["schema_version"] == 3 and report["activation"] == "next-evaluation" and report["unmatched"] == "pass", report
         assert [rule["id"] for rule in report["rules"]] == ["bypass", "change"], report
         assert report["base_settings"]["observe_tls"] and not report["base_settings"]["quic_block"], report
         contract = report["reload_contract"]
@@ -101,7 +102,7 @@ include = pass.txt
             f"include = {'include.txt' if index == 32 else 'pass.txt'}\n"
             for index in range(1, 34)
         ]
-        header = "version = 2\npreset = default\nunmatched = pass\n"
+        header = "version = 3\nactivation = next-evaluation\npreset = default\nunmatched = pass\n"
         path.write_text(header + "".join(reversed(sections[:32])), encoding="ascii")
         check_explanation(control, path, "http", "example.test", "valid", "rule", "http-host-case",
                           {"id": "rule-32", "priority": 32})
@@ -127,13 +128,17 @@ include = pass.txt
                     native.replace("protocol = http", "protocol = tls"),
                     native.replace("mode = pass", "mode = unknown"),
                     native.replace("observe-tls = true", "observe-tls = true\nobserve-tls = false"),
-                    native.replace("version = 2", "version = 1")):
+                    native.replace("version = 3", "version = 1"),
+                    native.replace("version = 3", "version = 2"),
+                    native.replace("activation = next-evaluation", ""),
+                    native.replace("next-evaluation", "pinned"),
+                    native.replace("next-evaluation", "next-evaluation\nactivation = next-evaluation")):
             path.write_text(bad, encoding="ascii")
             assert not run(control, "--preview-policy-json", path, expected=11)
 
         (directory / "profiles.ini").write_text(
             "version = 1\n[profile original]\narg = -r\ninclude = include.txt\nexclude = exclude.txt\n", encoding="ascii")
-        path.write_text("version = 2\nimported-profile = original\n", encoding="ascii")
+        path.write_text("version = 3\nactivation = next-evaluation\nimported-profile = original\n", encoding="ascii")
         report = json.loads(run(control, "--preview-policy-json", path))
         assert report["imported_profile"] == "original" and report["base_settings"]["include_count"] == 1, report
         assert report["reload_contract"] is None, report

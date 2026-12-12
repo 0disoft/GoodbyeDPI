@@ -8,7 +8,7 @@
 #include "version.h"
 #include <windows.h>
 
-enum { FIELD_PRESET = 1, FIELD_UNMATCHED = 2, FIELD_IMPORT = 4, FIELD_OBSERVE = 8 };
+enum { FIELD_PRESET = 1, FIELD_UNMATCHED = 2, FIELD_IMPORT = 4, FIELD_OBSERVE = 8, FIELD_ACTIVATION = 16 };
 enum { RULE_PRIORITY = 1, RULE_PROTOCOL = 2, RULE_MODE = 4, RULE_REQUIRED = 7 };
 
 static char *trim(char *s) {
@@ -188,9 +188,11 @@ int policy_load(struct policy_set *policy, const char *file) {
         *equal = '\0';
         const char *key = trim(entry), *value = trim(equal + 1);
         if (!version) {
-            valid = version = !strcmp(key, "version") && !strcmp(value, "2");
+            valid = version = !strcmp(key, "version") && !strcmp(value, "3");
         } else if (rule) {
             valid = read_rule(rule, key, value, file);
+        } else if (!strcmp(key, "activation")) {
+            valid = once(&fields, FIELD_ACTIVATION) && !strcmp(value, "next-evaluation");
         } else if (!strcmp(key, "preset")) {
             keep_http3 = !strcmp(value, "keep-http3");
             valid = once(&fields, FIELD_PRESET) && (keep_http3 || !strcmp(value, "default"));
@@ -213,7 +215,8 @@ int policy_load(struct policy_set *policy, const char *file) {
     fclose(input);
 
     bool imported = fields & FIELD_IMPORT;
-    if (!valid || !version || (imported ? fields != FIELD_IMPORT || policy->count :
+    if (!valid || !version || !(fields & FIELD_ACTIVATION) ||
+        (imported ? fields != (FIELD_IMPORT | FIELD_ACTIVATION) || policy->count :
         (fields & (FIELD_PRESET | FIELD_UNMATCHED)) != (FIELD_PRESET | FIELD_UNMATCHED) || !finish_rules(policy))) {
         fprintf(stderr, "Invalid policy schema or rule at %s:%zu.\n", file, line ? line : 1);
         return ERROR_CONFIG;
@@ -329,7 +332,7 @@ enum policy_mode policy_decide(const struct policy_set *policy, enum policy_prot
 }
 
 void policy_write_preview(const struct policy_set *policy) {
-    fputs("{\"schema_version\":2,\"version\":\"" GOODBYEDPI_VERSION "\",\"imported_profile\":", stdout);
+    fputs("{\"schema_version\":3,\"activation\":\"next-evaluation\",\"version\":\"" GOODBYEDPI_VERSION "\",\"imported_profile\":", stdout);
     json_write_string(policy->imported_profile[0] ? policy->imported_profile : NULL);
     fputs(",\"unmatched\":", stdout);
     json_write_string(mode_name(policy->unmatched));

@@ -179,7 +179,7 @@ Run from an elevated Windows PowerShell 5.1 session inside the extracted, checks
 - **Migration from 0.x**: Run `.\manage.ps1 -Action PreviewUpdate -Json` (add `-AllowUnsigned` if unsigned) to copy legacy INI profiles into a managed `imported-profile` revision.
 - **Recovery, rollback & removal**:
   - `.\manage.ps1 -Action Recover -Json` — checks and resolves any interrupted service change (`none`, `restored`, `committed`).
-  - `.\manage.ps1 -Action PreviewRollback -Json` — shows the previous build and policy and whether restoring them restarts a managed v2 service.
+  - `.\manage.ps1 -Action PreviewRollback -Json` — shows the previous build and policy and whether restoring them restarts a managed v3 service.
   - `.\manage.ps1 -Action Rollback` — restores the previous build and policy.
   - `.\manage.ps1 -Action Uninstall` — removes the Windows service registration (files remain in `Program Files\GoodbyeDPI`).
 
@@ -193,7 +193,7 @@ The controller also provides command-line status and connectivity checks.
 
 | Command | Purpose |
 | --- | --- |
-| `goodbyedpi-control.exe --status [--json]` | Service state, active `policy_generation`, driver readiness, packet counters (schema 2 on managed v1.x; `--json-v1` for legacy) |
+| `goodbyedpi-control.exe --status [--json]` | Service state, active `policy_generation`, driver readiness, packet counters (schema 3 on managed v2.x; `--json-v1` for legacy) |
 | `goodbyedpi-control.exe --diagnose [--json]` | Elevation, architecture, bundled files, BFE, WinDivert, and managed service readiness (no elevation required) |
 | `goodbyedpi-control.exe --probe URL [--json]` | Direct WinHTTP check over TCP showing DNS/TCP/TLS/HTTP stages (exit `0` on HTTP response, `1` on failure, `87` on invalid args) |
 | `goodbyedpi-control.exe --compat-report URL` | Saves an anonymized local compatibility JSON (omits URL, addresses, paths, and profile names) |
@@ -215,7 +215,8 @@ process identifiers.
 Supply a policy directory containing `policy.ini` and relative `.txt` lists via `-SettingsDirectory PATH`, and validate it offline with `goodbyedpi-control.exe --preview-policy-json PATH\policy.ini`:
 
 ```ini
-version = 2
+version = 3
+activation = next-evaluation
 preset = keep-http3
 unmatched = pass
 observe-tls = true
@@ -234,14 +235,14 @@ mode = pass
 ```
 
 - Outbound TCP payloads match the lowest `priority` rule first (`inherit`, `pass`, or `http-host-case`); unmatched traffic uses `unmatched`.
-- Preview and apply policy-only updates with live activation (up to 16,384 tracked connections and 4 policy slots; no service restart needed when `preset`, `observe-tls`, and capture filters are unchanged):
+- Preview and apply policy-only updates with live activation (no service restart needed when `preset`, `observe-tls`, and capture filters are unchanged):
 
 ```powershell
 .\manage.ps1 -Action PreviewPolicy -SettingsDirectory PATH -Json
 .\manage.ps1 -Action ActivatePolicy -SettingsDirectory PATH -ExpectedReview TOKEN -ExpectedGeneration GENERATION
 ```
 
-Add `-Restart` to force a service restart if all policy slots are occupied by active connections. `--status --json` reports the outcome under `policy_activation`.
+A live change takes effect at the next policy evaluation, including on existing connections. It cannot change packets already processed. Use `-Restart` to force a restart. Use the v2.0 manager for PreviewUpdate and Update. It converts a copy of the installed v2 policy, compares effective settings and ordered rules, and restarts a running service. Rollback restores the previous build and original policy. Imported profiles still require a restart.
 
 In v1.4.0, the native policy preview includes `reload_contract.comparison_key`.
 The manager and running engine compare the same preset, TLS observer setting
@@ -271,9 +272,8 @@ Since v1.6.0, `goodbyedpi-control.exe --status --json` includes
 `policy_activation.metrics` when the running engine reports a live activation.
 Timings are in microseconds. `processing_us` starts when the worker sees the
 request, then covers preparation, lock wait, and work under the lock.
-`slots_in_use` counts loaded policy generations before the attempt.
-`tracker_scan_entries` counts entries examined during slot reclamation, and
-`tracker_store_failures` counts binding insertions that failed since startup.
+Schema 3 reports policy.configured_generation and policy.active_generation separately.
+The latter is null until a running engine is verified. Slot and tracker metrics were retired.
 
 ### Manual service registration
 
@@ -320,7 +320,7 @@ python3 tools/release.py package .windivert src/goodbyedpi.exe x64 dist
   `tests/measure-live-reload.ps1 -PackageDirectory PATH -LoadTestEngine PATH\goodbyedpi-load-test.exe`
   in an elevated disposable VM with an extracted unsigned build for the same architecture.
   The fixture captures TCP on loopback port 17616 and keeps IPv4 and IPv6 streams active
-  across three changes and a fourth request that runs out of policy slots.
+  across four consecutive changes on established and new connections.
   The report includes verified exchanges, worker timings and end-to-end management time.
 - **Regular releases**: run **Verify and publish a GoodbyeDPI release** on the tag matching `src/version.h`. It tests the x64 and x86 ZIPs on separate Windows VMs against the latest published release and attests the exact ZIPs and `.verification.json` reports. The reports record Windows build and OS architecture, package architecture, the baseline ZIP digest, and checks including service start/stop, upgrade/rollback and IPv4/IPv6 loopback HTTP. Selecting `publish` also publishes these files with the checksums and build metadata.
 - Verify the provenance of a regular release ZIP or its verification report, using the release tag in place of `TAG`:

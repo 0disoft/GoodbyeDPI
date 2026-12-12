@@ -50,7 +50,7 @@ static void read_managed_status(struct control_status *view) {
     DWORD size = sizeof(*snapshot);
     if (RegGetValueA(HKEY_LOCAL_MACHINE, GOODBYEDPI_STATUS_KEY, GOODBYEDPI_MANAGED_STATUS_VALUE,
         RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, NULL, snapshot, &size) != ERROR_SUCCESS ||
-        size != sizeof(*snapshot) || snapshot->schema != 2 ||
+        size != sizeof(*snapshot) || snapshot->schema != 3 ||
         !snapshot->deployment.generation || snapshot->deployment.generation > view->configured.generation ||
         memcmp(snapshot->deployment.build, view->configured.build, sizeof(snapshot->deployment.build)) ||
         !status_record_valid(&snapshot->status))
@@ -180,12 +180,9 @@ void control_status_write_tls_json(const struct tls_observation *counts) {
 
 static void write_activation_metrics(const struct activation_metrics *metrics) {
     printf(",\"metrics\":{\"processing_us\":%llu,\"prepare_us\":%llu,"
-           "\"lock_wait_us\":%llu,\"lock_held_us\":%llu,\"slots_in_use\":%u,\"slot_capacity\":%u,"
-           "\"tracker_capacity\":%u,\"tracker_scan_entries\":%u,\"tracker_store_failures\":%llu}",
+           "\"lock_wait_us\":%llu,\"lock_held_us\":%llu}",
            (unsigned long long)metrics->processing_us, (unsigned long long)metrics->prepare_us,
-           (unsigned long long)metrics->lock_wait_us, (unsigned long long)metrics->lock_held_us,
-           metrics->slots_in_use, metrics->slot_capacity, metrics->tracker_capacity, metrics->tracker_scan_entries,
-           (unsigned long long)metrics->tracker_store_failures);
+           (unsigned long long)metrics->lock_wait_us, (unsigned long long)metrics->lock_held_us);
 }
 
 static void write_status_json(const struct control_status *view, bool managed) {
@@ -194,10 +191,10 @@ static void write_status_json(const struct control_status *view, bool managed) {
     printf("{\"schema_version\":%u,\"service_state\":\"%s\",\"query_error\":%lu,"
            "\"service_pid\":%lu,\"service_windows_exit_code\":%lu,\"service_application_exit_code\":%lu,"
            "\"diagnostics_scope\":\"%s\",\"diagnostics_source\":\"%s\",\"engine\":",
-           managed ? 2u : 1u, state, (unsigned long)view->error, (unsigned long)service->dwProcessId,
+           managed ? 3u : 1u, state, (unsigned long)view->error, (unsigned long)service->dwProcessId,
            (unsigned long)service->dwWin32ExitCode, (unsigned long)service->dwServiceSpecificExitCode,
            !view->has_record && !view->has_legacy ? "none" : service->dwCurrentState == SERVICE_STOPPED ? "last_run" : "current",
-           view->has_record ? (managed ? "managed_v2" : "v2") : view->has_legacy ? "v1" : "none");
+           view->has_record ? (managed ? "managed_v3" : "v2") : view->has_legacy ? "v1" : "none");
     if (view->has_record) {
         const struct status_record *record = &view->record;
         printf("{\"run_id\":\"%lu-%016llx\",\"pid\":%lu,\"phase\":\"%s\",\"version\":",
@@ -227,7 +224,14 @@ static void write_status_json(const struct control_status *view, bool managed) {
         fputs("null", stdout);
     }
     if (managed) {
-        printf(",\"configured_deployment\":{\"generation\":\"%llu\",\"build_id\":",
+        printf(",\"policy\":{\"activation_model\":\"next-evaluation\",\"configured_generation\":\"%llu\","
+               "\"active_generation\":", (unsigned long long)view->configured.generation);
+        if (view->has_record && view->managed_identity_verified && service->dwCurrentState == SERVICE_RUNNING &&
+            view->record.phase == STATUS_READY)
+            printf("\"%llu\"", (unsigned long long)view->managed.deployment.generation);
+        else
+            fputs("null", stdout);
+        printf("},\"configured_deployment\":{\"generation\":\"%llu\",\"build_id\":",
                (unsigned long long)view->configured.generation);
         json_write_string(view->configured.build);
         fputs(",\"policy_id\":", stdout);
