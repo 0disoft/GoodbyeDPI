@@ -37,6 +37,11 @@
 #define D_NETWORK 334
 #define D_MAINTAIN 335
 #define D_DIAGNOSE 336
+#define D_TRACE 337
+#define IDD_TRACE 338
+#define T_HOST 339
+#define T_PROTOCOL 340
+#define T_RESULT 341
 #ifndef RC_INVOKED
 void dashboard_show(HWND parent, probe_read_context read_context);
 bool open_tray_networks(HWND window);

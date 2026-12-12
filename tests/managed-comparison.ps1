@@ -46,3 +46,28 @@ try {
     if ($_.Exception.Message -notlike '*Comparison unavailable*') { throw }
 }
 Write-Output 'Comparison rejects changed service, policy, expiry and incomplete batches.'
+
+$rounds = @(foreach ($n in 7,1,5,3) {
+    @{ results = @(@{index=1;elapsed_ms=$n;http_status=403;outcome='http_4xx'}) }
+})
+$summary = Get-SampleSummary $rounds 0 403
+if ($summary.Matched -ne 4 -or $summary.MedianMs -ne 4 -or $summary.P95Ms -ne 7 -or
+    $summary.Rate -ne 1 -or $summary.Samples.Count -ne 4 -or (Get-SampleSummary $rounds 0 $null).Matched -ne 0) {
+    throw 'Unexpected status matching or percentile calculation.'
+}
+if ((Compare-SampleCounts 2 3 5) -ne 'inconclusive' -or (Compare-SampleCounts 0 2 2) -ne 'inconclusive' -or
+    (Compare-SampleCounts 5 5 5) -ne 'unchanged' -or (Compare-SampleCounts 2 5 5) -ne 'improved' -or
+    (Compare-SampleCounts 5 2 5) -ne 'worsened') { throw 'Incorrect repeated comparison decision.' }
+. "$PSScriptRoot\..\packaging\management\Recovery.ps1"
+function Get-ConnectedNetworks { [pscustomobject]@{ Id='lab' } }
+$guard = @{ Key='lab'; Event=[guid]::NewGuid().ToString('N') }
+Assert-ComparisonNetwork $guard
+try {
+    $null = New-Event -SourceIdentifier $guard.Event
+    try { Assert-ComparisonNetwork $guard; throw 'Missed transient address change.' }
+    catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'network_changed') { throw } }
+} finally { Remove-Event -SourceIdentifier $guard.Event }
+$guard.Key='different'
+try { Assert-ComparisonNetwork $guard; throw 'Missed changed network profile.' }
+catch { if ($_.Exception.Data['GoodbyeDPICode'] -ne 'network_changed') { throw } }
+Write-Output 'Repeated comparisons, expected status, distributions and network changes passed.'

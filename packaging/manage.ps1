@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet('Install', 'PreviewUpdate', 'Update', 'PreviewProfile', 'SwitchProfile', 'PreviewPolicy', 'ActivatePolicy', 'ComparePolicy', 'ConfirmPolicy','ExtendPolicy', 'Recover', 'PreviewRollback', 'Rollback', 'History', 'PreviewRestore', 'Restore', 'PreviewPrune', 'Prune', 'Uninstall',
         'Networks','BindNetwork','UnbindNetwork','WatchNetwork','CheckNetwork','ApplyNetwork','ExportBundle','PreviewImport','ImportBundle','BuildPolicy',
-        'Maintenance','CheckUpdate','PreviewRepair','Repair','Diagnose')]
+        'Maintenance','CheckUpdate','PreviewRepair','Repair','Diagnose','SupportReport')]
     [string] $Action,
     [ValidatePattern('^[a-f0-9]{32}$')]
     [string] $NetworkId,
@@ -48,7 +48,13 @@ param(
     [ValidatePattern('^[a-fA-F0-9]{40}$')]
     [string] $ExpectedPublisher,
     [switch] $Json,
-    [switch] $JsonV2
+    [switch] $JsonV2,
+    [ValidateRange(1,9)]
+    [int] $Samples = 1,
+    [string] $ReportPath,
+    [string] $ComparisonPath,
+    [string] $ReceiptPath,
+    [switch] $IncludeRuntime
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +82,7 @@ $sealName = 'package-integrity.psd1'
 . "$PSScriptRoot\management\History.ps1"
 . "$PSScriptRoot\management\Actions.ps1"
 . "$PSScriptRoot\management\Comparison.ps1"
+. "$PSScriptRoot\management\Support.ps1"
 . "$PSScriptRoot\management\Presentation.ps1"
 
 . "$PSScriptRoot\management\Contracts.ps1"
@@ -119,6 +126,10 @@ function Invoke-ManagementCommand {
         $history = Join-Path $root 'deployments'
         $journal = Join-Path $root 'service-change.json'
         if ($contract.Access -eq 'Inspect') {
+            if ($contract.Group -eq 'Support') {
+                Write-ManagementResult (Export-SupportReport $PSScriptRoot)
+                return
+            }
             $diagnosis = Get-InstallationDiagnosis
             if ($JsonV2 -and $diagnosis.State -in 'busy','inspection_failed') {
                 $commandState.Receipt = $diagnosis

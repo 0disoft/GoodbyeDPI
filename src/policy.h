@@ -6,6 +6,7 @@
 enum { POLICY_LIMIT = 32 };
 #define POLICY_CHECK_OPTION "--check-policy"
 #define POLICY_PREVIEW_OPTION "--preview-policy-json"
+#define POLICY_TRACE_OPTION "--trace-policy-json"
 #define POLICY_EXPLAIN_OPTION "--explain-policy-json"
 #define MANAGED_SERVICE_OPTION "--managed-service-v3"
 
@@ -37,6 +38,15 @@ struct policy_set {
     char imported_profile[PROFILE_NAME_MAX + 1];
 };
 
+struct policy_trace {
+    const char *host_status;
+    const struct policy_rule *selected;
+    const char *reasons[POLICY_LIMIT];
+    size_t count;
+};
+
+struct policy_trace policy_trace_host(const struct policy_set *policy, enum policy_protocol protocol,
+                                      struct text_span host);
 bool policy_valid_id(const char *s);
 const char *mode_name(enum policy_mode mode);
 int policy_load(struct policy_set *policy, const char *file);

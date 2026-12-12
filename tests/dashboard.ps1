@@ -123,6 +123,20 @@ try {
         Wait-Condition { ![DashboardTest]::IsWindow($dialog) -and [DashboardTest]::IsWindowEnabled($main) }
     }
     Wait-Condition { (Read-Field $main 324) -like '*narrow: fully shadowed*general*' }
+    if ([version](Get-Item -LiteralPath $Control).VersionInfo.ProductVersion -ge [version]'2.11') {
+        Send-Command $main 337
+        Wait-Condition { [DashboardTest]::GetLastActivePopup($main) -ne $main }
+        $trace = [DashboardTest]::GetLastActivePopup($main)
+        Wait-Condition { [DashboardTest]::GetDlgItem($trace,339) -ne [IntPtr]::Zero }
+        Write-Field $trace 339 'child.example.test'
+        Send-Command $trace 1
+        Wait-Condition { (Read-Field $trace 341) -like '*Decision: general*First matching rule*' }
+        Write-Field $trace 339 'outside.test'
+        Send-Command $trace 1
+        Wait-Condition { (Read-Field $trace 341) -like '*Unmatched default*Outside include list*' }
+        Send-Command $trace 2
+        Wait-Condition { ![DashboardTest]::IsWindow($trace) }
+    }
     Send-Command $main 322
     Wait-Condition { (Read-Field $main 324) -like '*general: overlaps narrow*' }
     if ([DashboardTest]::IsWindowEnabled([DashboardTest]::GetDlgItem($main,326))) { throw 'Unsaved draft may be applied.' }

@@ -21,6 +21,7 @@ BEGIN
     GROUPBOX "Policy workspace", -1, 182, 6, 337, 286
     PUSHBUTTON "&New", D_NEW, 191, 19, 52, 17
     PUSHBUTTON "&Open policy...", D_OPEN, 248, 19, 78, 17
+    PUSHBUTTON "E&xplain...", D_TRACE, 348, 19, 77, 17
     PUSHBUTTON "Save &copy...", D_SAVE, 431, 19, 79, 17
     LTEXT "New draft", D_PATH, 192, 41, 317, 12, SS_PATHELLIPSIS | SS_NOPREFIX
     LTEXT "Preset", -1, 192, 59, 34, 11
@@ -42,6 +43,19 @@ BEGIN
     PUSHBUTTON "&Update / repair...", D_MAINTAIN, 181, 300, 112, 18
     PUSHBUTTON "Try for 5 minutes...", D_TRY, 300, 300, 104, 18
     DEFPUSHBUTTON "Review and apply...", D_APPLY, 409, 300, 110, 18
+END
+
+IDD_TRACE DIALOGEX 0, 0, 386, 235
+STYLE DS_MODALFRAME | DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Explain draft policy"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Enter a host to evaluate the current draft offline. No connection is made.", -1, 10, 10, 365, 12
+    EDITTEXT T_HOST, 10, 28, 215, 16, ES_AUTOHSCROLL | WS_TABSTOP
+    COMBOBOX T_PROTOCOL, 231, 28, 62, 56, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "Evaluate", IDOK, 299, 27, 77, 18
+    EDITTEXT T_RESULT, 10, 53, 366, 147, ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "Close", IDCANCEL, 299, 208, 77, 18
 END
 
 IDD_RULE DIALOGEX 0, 0, 378, 242

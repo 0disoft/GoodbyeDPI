@@ -303,6 +303,21 @@ $r | ConvertTo-Json -Depth 12
 .\manage.ps1 PreviewPolicy -SettingsDirectory .\home-policy -Json
 ```
 
+### 편집 중인 정책 설명과 반복 비교 (v2.11)
+
+편집기의 **Explain...**에서 저장 전 정책을 오프라인으로 확인합니다. 저장한 정책은 `goodbyedpi-control.exe --trace-policy-json PATH\policy.ini tls example.org`로 검사합니다. 실제 연결 없이 규칙을 건너뛴 이유부터 첫 일치까지 순서대로 표시합니다.
+
+관리자 PowerShell에서 아래 절차에 따라 후보 정책을 먼저 미리 봅니다. 반복 GET이 안전한 주소만 사용하세요. 5회 설정은 한 번의 임시 전환 전후로 주소당 총 10번 요청합니다.
+
+```powershell
+.\manage.ps1 -Action ComparePolicy -SettingsDirectory .\candidate -TemporarySeconds 300 -Targets 'https://example.com/' -ExpectedStatus 200 -Samples 5 -Json | Set-Content .\comparison.json -Encoding UTF8
+.\manage.ps1 -Action SupportReport -ReportPath .\support.json -IncludeRuntime -ComparisonPath .\comparison.json -Json
+```
+
+기본 1회는 스키마 1을 유지합니다. 2~9회는 스키마 2로 양쪽의 기대 응답 일치율과 실패를 포함한 전체 시도의 중앙값·p95를 제공합니다. 이 표본 수에서 순위 기반 p95는 최댓값입니다. 각 3회 이상일 때 양쪽 모두 100%면 동일, 차이가 50%p 이상이면 개선 또는 악화로 표시합니다. 나머지는 판단을 보류합니다. 이 기준만으로 원인을 확정할 수 없습니다. 주소 또는 연결 프로필 변경을 감지하면 비교를 무효화합니다. 활성화 후 Ctrl+C로 취소해도 임시 정책 만료 시각은 유지됩니다.
+
+SupportReport는 설치 요약을 새 로컬 파일에 저장합니다. 실행 지표, 저장된 일괄 검사 또는 비교 결과(`-ComparisonPath`), 관리 작업 영수증(`-ReceiptPath`)을 각각 선택할 수 있습니다. URL·경로·자유 형식 메시지를 복사하지 않으며 자동 전송하지 않습니다. 공유 전 내용을 확인하세요.
+
 ### 여러 주소 검사와 임시 정책 비교 (v2.4)
 
 `--probe-batch`에 HTTP(S) 주소를 1~12개 지정하세요. 목록 전체를 검증한 뒤 WinHTTP로 직접 GET 요청을 보냅니다. 최대 3개씩 검사하며 요청별 제한은 10초입니다. 리디렉션은 따라가지 않습니다. 개별 연결이 실패해도 일괄 검사 완료 시 종료 코드는 0입니다. 입력 순서대로 JSON의 outcome과 explanation을 확인하세요. 잘못된 입력은 87로 종료하며 콘솔에서 Ctrl+C로 취소할 수 있습니다.

@@ -77,6 +77,18 @@ include = pass.txt
         run(benchmark, "verify-managed-policy", path)
         run(benchmark, "verify-policy-evaluator", path)
 
+        for protocol, host, reasons in (
+            ("http", "example.test:80", ["not_included", "selected"]),
+            ("http", "excluded.example.test", ["not_included", "excluded"]),
+            ("tls", "example.test", ["not_included", "protocol_mismatch"]),
+            ("tls", "pass.example.test", ["selected"]),
+            ("tls", "not a hostname", []),
+        ):
+            trace = json.loads(run(control, "--trace-policy-json", path, protocol, host))
+            original = json.loads(run(control, "--explain-policy-json", path, protocol, host))
+            steps = trace.pop("steps")
+            assert trace == original and [s["reason"] for s in steps] == reasons, (trace, steps)
+            assert [s["priority"] for s in steps] == [10, 20][:len(reasons)]
         change = {"id": "change", "priority": 20}
         bypass = {"id": "bypass", "priority": 10}
         check_explanation(control, path, "http", " Child.EXAMPLE.test.:443 ", "valid", "rule", "http-host-case", change)

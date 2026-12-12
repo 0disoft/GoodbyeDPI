@@ -35,6 +35,50 @@ static int selection(HWND window, int id) {
     return (int)SendDlgItemMessageA(window, id, id == D_RULES ? LB_GETCURSEL : CB_GETCURSEL, 0, 0);
 }
 
+static INT_PTR CALLBACK trace_proc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
+    if (message == WM_INITDIALOG) {
+        SetWindowLongPtrW(window, DWLP_USER, lp);
+        const char *protocols[] = {"HTTP", "TLS"};
+        combo(window, T_PROTOCOL, protocols, 2, 0);
+        SendDlgItemMessageW(window, T_HOST, EM_SETLIMITTEXT, 512, 0);
+        return TRUE;
+    }
+    if (message != WM_COMMAND)
+        return FALSE;
+    if (LOWORD(wp) == IDCANCEL) {
+        EndDialog(window, IDCANCEL);
+        return TRUE;
+    }
+    if (LOWORD(wp) == T_HOST || LOWORD(wp) == T_PROTOCOL) {
+        SetDlgItemTextA(window, T_RESULT, "");
+        return TRUE;
+    }
+    if (LOWORD(wp) != IDOK)
+        return FALSE;
+    const struct policy_set *draft = (const struct policy_set *)GetWindowLongPtrW(window, DWLP_USER);
+    char host[513], output[8192];
+    int size = GetDlgItemTextA(window, T_HOST, host, sizeof(host));
+    enum policy_protocol protocol = selection(window, T_PROTOCOL) ? POLICY_TLS : POLICY_HTTP;
+    struct policy_trace trace = policy_trace_host(draft, protocol, (struct text_span){host, (size_t)size});
+    if (strcmp(trace.host_status, "valid")) {
+        SetDlgItemTextA(window, T_RESULT, "Enter a valid ASCII host name.");
+        return TRUE;
+    }
+    snprintf(output, sizeof(output), "Decision: %s   /   %s\r\n\r\n",
+        trace.selected ? trace.selected->id : "Unmatched default",
+        mode_name(trace.selected ? trace.selected->mode : draft->unmatched));
+    for (size_t i = 0; i < trace.count; ++i) {
+        const struct policy_rule *rule = &draft->rules[i];
+        const char *why = trace.reasons[i];
+        size_t used = strlen(output);
+        snprintf(output + used, sizeof(output) - used, "%u   %s   -   %s\r\n", rule->priority, rule->id,
+            !strcmp(why, "selected") ? "First matching rule" : !strcmp(why, "excluded") ? "Excluded" :
+            !strcmp(why, "protocol_mismatch") ? "Different protocol" : "Outside include list");
+    }
+    SetDlgItemTextA(window, T_RESULT, output);
+    return TRUE;
+}
+
 static bool fill_list(HWND window, int id, const struct domain_list *list) {
     SendDlgItemMessageA(window, id, EM_SETLIMITTEXT, 18000000, 0);
     size_t size = 1;
@@ -430,6 +474,9 @@ static INT_PTR CALLBACK dashboard_proc(HWND window, UINT message, WPARAM wp, LPA
                             L"Installation diagnostics", MB_ICONERROR);
             break;
         }
+        case D_TRACE:
+            DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_TRACE), window, trace_proc, (LPARAM)&ws->draft);
+            break;
         case D_SETUP: setup_show(window); break;
         case D_START: case D_STOP: control_from_tray(window, id == D_START, true); break;
         case D_CHECK: probe_show(window, ws->read_context); break;

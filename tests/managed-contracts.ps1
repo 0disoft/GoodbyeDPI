@@ -14,7 +14,7 @@ function Assert-Rejected($Name,$Options) {
 $legacyJson = 'Install','PreviewUpdate','Update','PreviewProfile','PreviewPolicy','ActivatePolicy','ComparePolicy',
     'ConfirmPolicy','ExtendPolicy','Recover','PreviewRollback','Rollback','History','PreviewRestore','Restore',
     'PreviewPrune','Prune','Networks','BindNetwork','UnbindNetwork','CheckNetwork','ApplyNetwork','ExportBundle',
-    'PreviewImport','ImportBundle','BuildPolicy','CheckUpdate','PreviewRepair','Repair','Diagnose'
+    'PreviewImport','ImportBundle','BuildPolicy','CheckUpdate','PreviewRepair','Repair','Diagnose','SupportReport'
 foreach ($name in $actions) {
     $spec = $table[$name]
     if ($spec.Access -notin 'Review','Change','Guarded','Independent','Inspect' -or

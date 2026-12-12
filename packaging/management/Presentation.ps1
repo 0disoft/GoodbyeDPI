@@ -104,6 +104,13 @@ function Show-Comparison($Comparison) {
     $expires = [DateTimeOffset]::FromUnixTimeMilliseconds($Comparison.ExpiresAtUnixMs).LocalDateTime
     Write-Output "Generation $($Comparison.BaselineGeneration) -> $number. Trial expires at $expires."
     foreach ($row in $Comparison.Results) {
+        if ($Comparison.Samples -gt 1) {
+            Write-Output ("#{0}  expected responses {1}/{2} -> {3}/{2}  ({4})" -f $row.Index,
+                $row.Baseline.Matched,$Comparison.Samples,$row.Trial.Matched,$row.Change)
+            Write-Output ("    Median / p95 (ms): {0} / {1} -> {2} / {3}" -f $row.Baseline.MedianMs,
+                $row.Baseline.P95Ms,$row.Trial.MedianMs,$row.Trial.P95Ms)
+            continue
+        }
         Write-Output ("#{0}  {1} {2} -> {3} {4}  ({5})" -f $row.Index,$row.Baseline.outcome,
             $row.Baseline.http_status,$row.Trial.outcome,$row.Trial.http_status,$row.Change)
         Write-Output "    $($row.Trial.explanation)"

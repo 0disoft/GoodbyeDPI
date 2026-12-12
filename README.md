@@ -305,6 +305,21 @@ To reuse lists and ordered rules across variants, save this as `recipe.json`. A 
 .\manage.ps1 PreviewPolicy -SettingsDirectory .\home-policy -Json
 ```
 
+### Explain a draft and compare repeated checks (v2.11)
+
+Use **Explain...** in the editor to check an unsaved policy offline. For a saved policy run `goodbyedpi-control.exe --trace-policy-json PATH\policy.ini tls example.org`. Steps show why rules were skipped and stop at the first match. The query makes no connection.
+
+In elevated PowerShell, preview the candidate as described below. Use only repeatable GET targets. Five samples make ten requests per target across one temporary switch.
+
+```powershell
+.\manage.ps1 -Action ComparePolicy -SettingsDirectory .\candidate -TemporarySeconds 300 -Targets 'https://example.com/' -ExpectedStatus 200 -Samples 5 -Json | Set-Content .\comparison.json -Encoding UTF8
+.\manage.ps1 -Action SupportReport -ReportPath .\support.json -IncludeRuntime -ComparisonPath .\comparison.json -Json
+```
+
+One sample keeps schema 1. With 2–9 samples, schema 2 reports each side's match rate, median and nearest-rank p95 across all attempts including failures. At this size p95 is the maximum. With at least three samples per side, two perfect rates are unchanged and a gap of at least 50 percentage points indicates improvement or worsening. Other results are inconclusive. This heuristic cannot establish causation. Detected address or connected profile changes invalidate the comparison. Ctrl+C after activation leaves the trial expiry in force.
+
+SupportReport creates a new local file with an installation summary. Independently opt into runtime metrics, a saved batch or comparison (`-ComparisonPath`), or a management receipt (`-ReceiptPath`). It selects fields without copying URLs, paths or free-form messages. Review the file before sharing. Nothing is uploaded.
+
 ### Multi-target checks and trial comparison (v2.4)
 
 `--probe-batch` accepts 1–12 explicit HTTP(S) URLs. It validates the full list before making direct WinHTTP GET requests, with three concurrent checks and a ten-second request deadline. Redirects are not followed. A completed batch returns JSON in input order and exit code 0 even for failed targets. Inspect each outcome and explanation. Invalid input returns 87. Press Ctrl+C to cancel in a console.

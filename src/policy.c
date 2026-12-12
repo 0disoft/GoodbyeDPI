@@ -435,16 +435,37 @@ void policy_write_preview(const struct policy_set *policy) {
     puts("]}");
 }
 
+// Explain an explicit offline query only. No trace allocation or logging in packet evaluation.
+struct policy_trace policy_trace_host(const struct policy_set *policy, enum policy_protocol protocol,
+                                      struct text_span host) {
+    struct policy_match match = match_policy(policy, protocol, host);
+    struct policy_trace trace = {.selected = match.rule,
+        .host_status = match.host_status == POLICY_HOST_VALID ? "valid" :
+                       match.host_status == POLICY_HOST_MISSING ? "missing" : "invalid"};
+    char name[HOST_MAXLEN + 1];
+    if (match.host_status != POLICY_HOST_VALID || !domain_normalize_host(host, protocol == POLICY_HTTP, name))
+        return trace;
+    for (size_t i = 0; i < policy->count; ++i) {
+        const struct policy_rule *rule = &policy->rules[i];
+        if (rule == match.rule) {
+            trace.reasons[trace.count++] = "selected";
+            break;
+        }
+        trace.reasons[trace.count++] = !(rule->protocol & protocol) ? "protocol_mismatch" :
+            domain_policy_match_normalized(&rule->domains, name) == DOMAIN_EXCLUDED ? "excluded" : "not_included";
+    }
+    return trace;
+}
+
 static void policy_write_explanation(const struct policy_set *policy, enum policy_protocol protocol,
-                                     struct text_span host) {
-    const struct policy_match match = match_policy(policy, protocol, host);
-    const struct policy_rule *rule = match.rule;
+                                     struct text_span host, bool detailed) {
+    const struct policy_trace trace = policy_trace_host(policy, protocol, host);
+    const struct policy_rule *rule = trace.selected;
     bool imported = policy->imported_profile[0] != '\0';
     printf("{\"schema_version\":1,\"protocol\":\"%s\",\"host_status\":\"%s\","
            "\"source\":\"%s\",\"mode\":\"%s\",\"rule\":",
            protocol == POLICY_HTTP ? "http" : "tls",
-           match.host_status == POLICY_HOST_VALID ? "valid" :
-           match.host_status == POLICY_HOST_MISSING ? "missing" : "invalid",
+           trace.host_status,
            rule ? "rule" : imported ? "imported-profile" : "unmatched",
            mode_name(rule ? rule->mode : policy->unmatched));
     if (rule) {
@@ -456,21 +477,31 @@ static void policy_write_explanation(const struct policy_set *policy, enum polic
     }
     fputs(",\"imported_profile\":", stdout);
     json_write_string(imported ? policy->imported_profile : NULL);
+    if (detailed) {
+        fputs(",\"steps\":[", stdout);
+        for (size_t i = 0; i < trace.count; ++i) {
+            printf("%s{\"id\":", i ? "," : "");
+            json_write_string(policy->rules[i].id);
+            printf(",\"priority\":%u,\"reason\":\"%s\"}", policy->rules[i].priority, trace.reasons[i]);
+        }
+        putchar(']');
+    }
     puts("}");
 }
 
 bool policy_is_command(const char *option) {
     return !strcmp(option, POLICY_CHECK_OPTION) || !strcmp(option, POLICY_PREVIEW_OPTION) ||
-        !strcmp(option, POLICY_EXPLAIN_OPTION);
+        !strcmp(option, POLICY_EXPLAIN_OPTION) || !strcmp(option, POLICY_TRACE_OPTION);
 }
 
 int policy_check_command(int argc, char **argv) {
-    bool explain = !strcmp(argv[1], POLICY_EXPLAIN_OPTION);
+    bool detailed = !strcmp(argv[1], POLICY_TRACE_OPTION);
+    bool explain = detailed || !strcmp(argv[1], POLICY_EXPLAIN_OPTION);
     enum policy_protocol protocol = POLICY_HTTP;
     struct text_span host = {0};
     if (explain) {
         if ((argc != 4 && argc != 5) || (strcmp(argv[3], "http") && strcmp(argv[3], "tls"))) {
-            fputs("Usage: --explain-policy-json FILE http|tls [HOST]\n", stderr);
+            fputs("Usage: --explain-policy-json or --trace-policy-json FILE http|tls [HOST]\n", stderr);
             return ERROR_CONFIG;
         }
         if (!strcmp(argv[3], "tls"))
@@ -488,7 +519,7 @@ int policy_check_command(int argc, char **argv) {
     if (!result) {
         if (explain) {
             policy_build_index(policy);
-            policy_write_explanation(policy, protocol, host);
+            policy_write_explanation(policy, protocol, host, detailed);
         } else if (!strcmp(argv[1], POLICY_PREVIEW_OPTION))
             policy_write_preview(policy);
         else

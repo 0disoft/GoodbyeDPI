@@ -25,7 +25,7 @@ function Get-ManagementContracts {
         Recover        = New-ManagementContract Service Change Receipt
         PreviewPolicy  = New-ManagementContract Policy Review Data $trial 'SettingsDirectory'
         ActivatePolicy = New-ManagementContract Policy Change Receipt ($trial + @('ExpectedReview','ReviewInDialog','WaitForConvergence')) 'SettingsDirectory'
-        ComparePolicy  = New-ManagementContract Comparison Guarded Data @('ExpectedReview','ExpectedGeneration','ExpectedStatus') @('Targets','TemporarySeconds','SettingsDirectory')
+        ComparePolicy  = New-ManagementContract Comparison Guarded Data @('ExpectedReview','ExpectedGeneration','ExpectedStatus','Samples') @('Targets','TemporarySeconds','SettingsDirectory')
         ConfirmPolicy  = New-ManagementContract Policy Change Receipt 'ReviewInDialog' 'ExpectedGeneration'
         ExtendPolicy   = New-ManagementContract Policy Change Receipt 'ReviewInDialog' @('ExpectedGeneration','ExpectedExpiryMs','TemporarySeconds')
         PreviewRollback = New-ManagementContract Policy Review Data $policy
@@ -47,6 +47,7 @@ function Get-ManagementContracts {
         BuildPolicy    = New-ManagementContract Build Independent Data @() @('RecipePath','Profile','SettingsDirectory')
         Maintenance    = New-ManagementContract Maintenance Independent Dialog
         CheckUpdate    = New-ManagementContract Maintenance Independent Data
+        SupportReport  = New-ManagementContract Support Inspect Data @('IncludeRuntime','ComparisonPath','ReceiptPath') 'ReportPath'
         Diagnose       = New-ManagementContract Diagnostics Inspect Data 'ReviewInDialog'
         PreviewRepair  = New-ManagementContract Repair Review Data
         Repair         = New-ManagementContract Repair Guarded Data 'PackageDirectory' 'ExpectedReview'

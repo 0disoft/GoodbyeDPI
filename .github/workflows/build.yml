@@ -138,6 +138,7 @@ jobs:
           ./tests/managed-recovery.ps1
           ./tests/managed-history.ps1
           ./tests/managed-comparison.ps1
+          ./tests/managed-support.ps1
           ./tests/managed-contracts.ps1
           foreach ($arch in 'x64','x86') {
             ./tests/managed-settings.ps1 -Package (Resolve-Path "smoke/smoke-$arch").Path

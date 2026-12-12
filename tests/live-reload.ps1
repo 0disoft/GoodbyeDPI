@@ -64,7 +64,7 @@ function Invoke-JsonManager([string] $Script, [string] $Arguments, [int] $Expect
     } finally { $process.Dispose() }
 }
 
-function Test-Comparison {
+function Test-Comparison([int] $Repeat = 1) {
     $initial = Read-Status
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $server = [PowerShell]::Create()
@@ -72,9 +72,9 @@ function Test-Comparison {
         $listener.Start()
         $url = 'http://' + $listener.LocalEndpoint.ToString()
         $null = $server.AddScript({
-            param($Listener)
+            param($Listener, $Rounds)
             $ErrorActionPreference = 'Stop'
-            foreach ($index in 0..3) {
+            foreach ($index in 0..(4 * $Rounds - 1)) {
                 $accept = $Listener.AcceptTcpClientAsync()
                 if (!$accept.Wait(45000)) { throw 'Timed out waiting for comparison request.' }
                 $client = $accept.Result
@@ -84,19 +84,21 @@ function Test-Comparison {
                     $reader = [IO.StreamReader]::new($stream)
                     $line = $reader.ReadLine()
                     if ($line -notmatch '^GET /private-(a|b) HTTP/1\.1$') { throw 'Unexpected target.' }
-                    $code = if ($Matches[1] -eq 'a') { if ($index -lt 2) { 503 } else { 204 } }
-                            else { if ($index -lt 2) { 403 } else { 503 } }
+                    $code = if ($Matches[1] -eq 'a') { if ($index -lt (2 * $Rounds)) { 503 } else { 204 } }
+                            else { if ($index -lt (2 * $Rounds)) { 403 } else { 503 } }
                     while ($reader.ReadLine()) {}
                     $bytes = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $code Test" + [Environment]::NewLine +
                         'Content-Length: 0' + [Environment]::NewLine + 'Connection: close' + [Environment]::NewLine + [Environment]::NewLine)
                     $stream.Write($bytes,0,$bytes.Length)
                 } finally { $client.Dispose() }
             }
-        }).AddArgument($listener)
+        }).AddArgument($listener).AddArgument($Repeat)
         $pending = $server.BeginInvoke()
         $settings = $after.FullName
         $preview = & $manager PreviewPolicy -SettingsDirectory $settings -TemporarySeconds 90 -Json | ConvertFrom-Json
-        $raw = & $manager ComparePolicy -SettingsDirectory $settings -TemporarySeconds 90 -Targets "$url/private-a","$url/private-b" -ExpectedStatus 204,403 -ExpectedReview $preview.ReviewToken -ExpectedGeneration $preview.ActiveGeneration -Json
+        $options = @{}
+        if ($Repeat -gt 1) { $options.Samples = $Repeat }
+        $raw = & $manager ComparePolicy @options -SettingsDirectory $settings -TemporarySeconds 90 -Targets "$url/private-a","$url/private-b" -ExpectedStatus 204,403 -ExpectedReview $preview.ReviewToken -ExpectedGeneration $preview.ActiveGeneration -Json
         $null = $server.EndInvoke($pending)
         if ($server.HadErrors) { throw ($server.Streams.Error | Out-String) }
         if (($raw -join '') -match 'private-|127\.0\.0\.1|run_id|profile|pid') { throw 'Comparison exposed private fields.' }
@@ -104,16 +106,36 @@ function Test-Comparison {
         $trial = Read-Status
         Assert-SameProcess $initial $trial
         if (!$comparison.Comparable -or $comparison.Results.Count -ne 2 -or
-            $comparison.Results[0].Change -cne 'now_expected' -or $comparison.Results[1].Change -cne 'lost_expected' -or
+            ($Repeat -eq 1 -and ($comparison.SchemaVersion -ne 1 -or $comparison.Results[0].Change -cne 'now_expected' -or
+                                  $comparison.Results[1].Change -cne 'lost_expected')) -or
             $comparison.BaselineGeneration -cne $initial.engine.policy_generation -or
             $comparison.AppliedGeneration -ceq $comparison.BaselineGeneration -or !$comparison.ExpiresAtUnixMs -or
             $comparison.AppliedGeneration -cne $trial.engine.policy_generation -or
             $comparison.ExpiresAtUnixMs -ne $trial.policy.expires_at_unix_ms) { throw 'Incorrect policy comparison.' }
+        if ($Repeat -gt 1) {
+            if ($comparison.SchemaVersion -ne 2 -or $comparison.Samples -ne $Repeat -or
+                $comparison.Results[0].Change -ne 'improved' -or $comparison.Results[1].Change -ne 'worsened' -or
+                $comparison.Results[0].Trial.Matched -ne $Repeat -or $comparison.Results[1].Baseline.Matched -ne $Repeat) {
+                throw 'Repeated comparison failed.'
+            }
+            $saved = Join-Path $fixture.FullName 'compare.json'
+            $report = Join-Path $fixture.FullName 'support.json'
+            $raw | Set-Content -LiteralPath $saved -Encoding UTF8
+            $export = & $manager SupportReport -ReportPath $report -ComparisonPath $saved -IncludeRuntime -Json | ConvertFrom-Json
+            $text = Get-Content -LiteralPath $report -Raw
+            $support = $text | ConvertFrom-Json
+            if ($export.Result -ne 'exported' -or $support.runtime.active_generation -ne $comparison.AppliedGeneration -or
+                $support.connection.results[0].Trial.Count -ne $Repeat -or
+                $text -match 'private-|127\.0\.0\.1|run_id|profile|pid|policy_id|build_id|\\Users\\') {
+                throw 'Incorrect support report or private fields.'
+            }
+            Write-Output 'Repeated trial and redacted runtime support export passed.'
+        }
         $null = & $manager Rollback -ExpectedGeneration $comparison.AppliedGeneration -WaitForConvergence -Json
         if ((Read-Status).configured_deployment.policy_id -cne $initial.configured_deployment.policy_id) {
             throw 'Comparison trial did not preserve rollback.'
         }
-        $CompletedChecks.Add('policy_comparison')
+        if ($Repeat -eq 1) { $CompletedChecks.Add('policy_comparison') }
         Write-Output 'Paired multi-target policy comparison, status expectations, redaction and rollback passed.'
     } finally {
         $listener.Stop()
@@ -550,6 +572,7 @@ try {
     }
     if ($version -ge [version]'2.4') {
         Test-Comparison
+        if ($version -ge [version]'2.11') { Test-Comparison 3 }
         $baseline = Read-Status
     }
     if ($reviewedRollback) { Test-PolicyConfirmation $baseline }
