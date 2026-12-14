@@ -21,7 +21,7 @@ Windows x64 및 x86 빌드를 제공합니다. 패킷 엔진을 실행하거나 
    - 트레이 아이콘이나 `goodbyedpi-control.exe --setup` 명령으로 언제든지 Setup을 다시 열 수 있습니다(스크립트용은 `--setup --json` / `--setup-run`).
 
 > [!NOTE]
-> `v1.3.0` 릴리스에는 서명되지 않은 실행 파일이 포함되어 있습니다. 서명되지 않은 패키지로 서비스를 설치하려면 `.\manage.ps1 -Action Install -AllowUnsigned`를 사용하세요([Windows 서비스 및 트레이](#windows-서비스-및-트레이) 참고). 서명된 패키지는 Setup의 **Install service**를 사용하면 됩니다.
+> Authenticode 서명 릴리스 워크플로로 배포되지 않은 일반 릴리스에는 서명되지 않은 실행 파일이 포함되어 있습니다. 서명되지 않은 패키지로 서비스를 설치하려면 `.\manage.ps1 -Action Install -AllowUnsigned`를 사용하세요([Windows 서비스 및 트레이](#windows-서비스-및-트레이) 참고). 서명된 패키지는 Setup의 **Install service**를 사용하면 됩니다.
 
 관리자 권한 터미널에서 `start.cmd` 또는 `goodbyedpi.exe`를 직접 실행할 수도 있습니다. 기본적으로 DNS 리디렉션 플래그를 지정하지 않으면 DNS 설정은 변경되지 않습니다.
 
@@ -44,42 +44,40 @@ goodbyedpi.exe --preview-config-json -9 --keep-quic
 
 ```text
 Usage: goodbyedpi.exe [OPTION...]
- -h, --help               show usage
- --version                show the program version
- --check-config           validate settings without opening the driver
- --preview-config         put first to validate settings and explain their sources
- --preview-config-json    put first to validate and print effective settings as JSON
+ -h, --help                 show usage
+ --version                  show the program version
+ --check-config             validate and print settings without opening the driver
+ --preview-config           put first to validate settings and explain their sources
+ --preview-config-json      put first to validate and print effective settings as JSON
+ --explain-policy-json FILE http|tls [HOST]  evaluate a local policy for one host
+ --config FILE             read named profiles from a local file
+ --profile NAME            select a profile (default: default)
+ --print-builtin-profiles  print the built-in profiles in profiles.ini format
+ --list-profiles            show the names in --config FILE
+ --include-domains FILE    apply hostname-based changes to listed domains
+ --exclude-domains FILE    skip listed domains before checking includes
+ --keep-quic               disable the separate QUIC blocking rule
  -p          block passive DPI
  -q          block QUIC/HTTP3
  -r          replace Host with hoSt
  -s          remove space between host header and its value
+ -a          additional space between Method and Request-URI (enables -s, may break sites)
  -m          mix Host header case (test.com -> tEsT.cOm)
  -f <value>  set HTTP fragmentation to value
  -k <value>  enable HTTP persistent (keep-alive) fragmentation and set it to value
  -n          do not wait for first segment ACK when -k is enabled
  -e <value>  set HTTPS fragmentation to value
- -a          additional space between Method and Request-URI (enables -s, may break sites)
  -w          try to find and parse HTTP traffic on all processed ports (not only on port 80)
  --port        <value>    additional TCP port to perform fragmentation on (and HTTP tricks with -w)
  --ip-id       <value>    handle additional IP ID (decimal, drop redirects and TCP RSTs with this ID).
-                          This option can be supplied multiple times.
  --dns-addr    <value>    redirect UDPv4 DNS requests to the supplied IPv4 address (experimental)
  --dns-port    <value>    redirect UDPv4 DNS requests to the supplied port (53 by default)
  --dnsv6-addr  <value>    redirect UDPv6 DNS requests to the supplied IPv6 address (experimental)
  --dnsv6-port  <value>    redirect UDPv6 DNS requests to the supplied port (53 by default)
  --dns-verb               print verbose DNS redirection messages
- --blacklist   <txtfile>  perform circumvention tricks only to host names and subdomains from
-                          supplied text file (HTTP Host/TLS SNI).
-                          This option can be supplied multiple times.
- --config FILE            load a local versioned profile file.
- --profile NAME           choose a profile from that file (default: default).
- --print-builtin-profiles print the built-in profiles in profiles.ini format.
- --list-profiles          list names from the profile file without opening the driver.
- --include-domains FILE   apply HTTP Host/TLS SNI handling to listed domains.
- --exclude-domains FILE   skip listed domains before checking includes.
- --keep-quic              disable the separate QUIC blocking rule.
+ --blacklist FILE         alias for --include-domains (repeatable)
  --allow-no-sni           allow complete ClientHello messages without SNI when exclusions are empty.
- --observe-tls            report bounded ClientHello observation for captured TCP traffic.
+ --observe-tls            report bounded ClientHello observation without changing packet handling.
  --frag-by-sni            if SNI is detected in TLS packet, fragment the packet right before SNI value.
  --set-ttl     <value>    activate Fake Request Mode and send it with supplied TTL value.
                           DANGEROUS! May break websites in unexpected ways. Use with care (or --blacklist).
@@ -93,6 +91,7 @@ Usage: goodbyedpi.exe [OPTION...]
                           in --set-ttl and --auto-ttl modes.
  --wrong-chksum           activate Fake Request Mode and send it with incorrect TCP checksum.
                           May not work in a VM or with some routers, but is safer than set-ttl.
+                          Could be combined with --set-ttl
  --wrong-seq              activate Fake Request Mode and send it with TCP SEQ/ACK in the past.
  --native-frag            fragment (split) the packets by sending them in smaller packets, without
                           shrinking the Window Size. Works faster (does not slow down the connection)
@@ -130,7 +129,7 @@ Modern modesets (more stable, more compatible, faster):
  -8          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload
  -9          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload -q (this is the default)
 
- Note: combination of --wrong-seq and --wrong-chksum generates two different fake packets.
+Note: combination of --wrong-seq and --wrong-chksum generates two different fake packets.
 ```
 
 ## 로컬 프로필 (`profiles.ini`)
@@ -171,7 +170,7 @@ goodbyedpi.exe --config profiles.ini --profile default
 # 서명된 릴리스:
 .\manage.ps1 -Action Install
 
-# 서명되지 않은 릴리스(예: v1.3.0):
+# 서명되지 않은 릴리스:
 .\manage.ps1 -Action Install -AllowUnsigned
 ```
 

@@ -1,5 +1,7 @@
 *.o
 *.exe
+*.pyc
+__pycache__/
 .windivert/
 dist/
 src/goodbyedpi-core-test
