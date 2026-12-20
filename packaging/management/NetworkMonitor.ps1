@@ -194,6 +194,8 @@ function Show-NetworkMonitor {
                     $list.SelectedItems.Clear()
                 }
                 if ($due) {
+                    # Leave notifications received during the query queued for a fresh observation next tick.
+                    if (Get-Event | Where-Object { $_.SourceIdentifier -in $events }) { return }
                     $state.Reason = $null
                     Invoke-NetworkVisit $state
                     $state.Results[$state.Id] = $state.Phase
