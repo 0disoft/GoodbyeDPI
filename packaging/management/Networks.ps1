@@ -10,7 +10,8 @@ function Get-ConnectedNetworks {
 function Get-NetworkBindings {
     foreach ($file in Get-ChildItem -LiteralPath $root -Filter 'network-*.json' -Force) {
         Assert-RegularFile $file
-        $entry = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        $json = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8
+        $entry = $json | ConvertFrom-Json
         if ($entry.Schema -ne 1 -or $entry.NetworkId -cnotmatch '^[a-f0-9]{32}$' -or
             $file.Name -cne "network-$($entry.NetworkId).json" -or $entry.PolicyId -cnotmatch '^[a-f0-9]{32}$' -or
             $entry.Digest -cnotmatch '^[a-f0-9]{64}$' -or $entry.Automatic -isnot [bool]) {
@@ -18,6 +19,14 @@ function Get-NetworkBindings {
         }
         foreach ($key in 'Alias','PolicyLabel') {
             $value = $entry.$key
+            if ($value -is [datetime] -and $PSEdition -eq 'Core') {
+                # ConvertFrom-Json inferred a date. Recover the exact label, including its original offset.
+                $document = [System.Text.Json.JsonDocument]::Parse($json)
+                try {
+                    $value = $document.RootElement.GetProperty($key).GetString()
+                    $entry.$key = $value
+                } finally { $document.Dispose() }
+            }
             if ($null -ne $value -and ($value -isnot [string] -or $value -notmatch '\A[^\p{Cc}]{0,64}\z')) {
                 throw 'Invalid network binding label.'
             }

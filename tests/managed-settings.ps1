@@ -57,6 +57,24 @@ if ((Update-NetworkObservation $visit @() 18000 manual) -or
 
 $temp = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString('N')))
 try {
+    & {
+        . "$PSScriptRoot\..\packaging\management\Recovery.ps1"
+        $root = $temp.FullName
+        $binding = [pscustomobject]@{
+            Schema = 1; NetworkId = 'a' * 32; PolicyId = 'b' * 32; Digest = 'c' * 64
+            Automatic = $false; Phase = 'committed'
+            Alias = '2026-01-02T03:04:05Z'; PolicyLabel = '2026-01-02T03:04:05.120+09:00'
+        }
+        $journal = Join-Path $root "network-$($binding.NetworkId).json"
+        Write-ChangeJournal $binding 'committed'
+        $saved = Get-NetworkBindings
+        foreach ($key in 'Alias','PolicyLabel') {
+            if ($saved.$key -isnot [string] -or $saved.$key -cne $binding.$key) {
+                throw "Network binding did not preserve $key verbatim."
+            }
+        }
+        [IO.File]::Delete($journal)
+    }
     $doc = Join-Path $temp.FullName 'recipe.json'
     '{"SchemaVersion":1,"Defaults":{"preset":"keep-http3","unmatched":"pass"},"Lists":{"lab":["example.test"],"extra":["extra.test"]},"Rules":{"web":{"Protocol":"http","Mode":"pass","Include":["lab","extra"]}},"Policies":{"home":{"Rules":["web"]},"work":{"Rules":["web"],"preset":"default"}}}' |
         Set-Content -LiteralPath $doc -Encoding ASCII
