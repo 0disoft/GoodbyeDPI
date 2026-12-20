@@ -277,11 +277,16 @@ function Get-PolicyReview($Service, $Active, $Build, [string] $PolicyId, [switch
         CandidateFiles = $buildHashes; PolicyFiles = $settings
     }
     if ($IncludeChanges) {
-        $changes = @(Get-ReviewDifferences (Get-PolicyFields $current) (Get-PolicyFields $view))
+        $changes = @()
+        $fileChanges = @()
+        if ($current) {
+            $changes = @(Get-ReviewDifferences (Get-PolicyFields $current) (Get-PolicyFields $view))
+            $fileChanges = @(Get-ReviewDifferences $currentFiles $settings | ForEach-Object Name)
+        }
         $review | Add-Member -NotePropertyMembers @{
             PolicyChangesAvailable = [bool]$current
             PolicyChanges = $changes
-            SettingsFileChanges = @(Get-ReviewDifferences $currentFiles $settings | ForEach-Object Name)
+            SettingsFileChanges = $fileChanges
         }
     }
     $review

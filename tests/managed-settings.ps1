@@ -96,6 +96,43 @@ try {
             }
         }
     }
+    if ($Package) {
+        & {
+            . "$PSScriptRoot\..\packaging\management\Deployment.ps1"
+            $policies = $temp.FullName
+            $manifestName = 'package-manifest.json'
+            $sealName = 'package-integrity.psd1'
+            $packageFiles = @('goodbyedpi-control.exe')
+            function Get-Paths($Id) {
+                @{ Id = $Id; Directory = $Package; Engine = Join-Path $Package 'goodbyedpi-control.exe' }
+            }
+            $active = @{ Format = 3; Generation = '0000000000000001'; BuildId = 'a' * 32; PolicyId = 'b' * 32 }
+            $candidate = 'c' * 32
+            $service = @{ State = 'Running'; ProcessId = 123 }
+            $build = Get-Paths $active.BuildId
+            foreach ($id in $active.PolicyId,$candidate) {
+                $directory = Get-PolicyDirectory $id
+                [void][IO.Directory]::CreateDirectory($directory)
+                'example.test' | Set-Content (Join-Path $directory 'hosts.txt') -Encoding ASCII
+                @('version = 3','activation = next-evaluation','preset = default','unmatched = pass') |
+                    Set-Content (Join-Path $directory 'policy.ini') -Encoding ASCII
+            }
+            $ini = Join-Path (Get-PolicyDirectory $active.PolicyId) 'policy.ini'
+            (Get-Content $ini) -replace 'unmatched = pass','unmatched = inherit' | Set-Content $ini -Encoding ASCII
+            $review = Get-PolicyReview $service $active $build $candidate -IncludeChanges
+            if (!$review.PolicyChangesAvailable -or 'Unmatched traffic' -notin $review.PolicyChanges.Name -or
+                $review.SettingsFileChanges.Count -ne 1 -or $review.SettingsFileChanges[0] -cne 'policy.ini') {
+                throw 'Valid policy differences were lost.'
+            }
+            'invalid' | Set-Content $ini -Encoding ASCII
+            $review = Get-PolicyReview $service $active $build $candidate -IncludeChanges
+            if ($review.PolicyChangesAvailable -or $review.LiveActivation -or !$review.RestartRequired -or
+                $review.PolicyChanges -isnot [array] -or $review.PolicyChanges.Count -or
+                $review.SettingsFileChanges -isnot [array] -or $review.SettingsFileChanges.Count) {
+                throw 'Unavailable policy comparison reported changes.'
+            }
+        }
+    }
     $doc = Join-Path $temp.FullName 'recipe.json'
     '{"SchemaVersion":1,"Defaults":{"preset":"keep-http3","unmatched":"pass"},"Lists":{"lab":["example.test"],"extra":["extra.test"]},"Rules":{"web":{"Protocol":"http","Mode":"pass","Include":["lab","extra"]}},"Policies":{"home":{"Rules":["web"]},"work":{"Rules":["web"],"preset":"default"}}}' |
         Set-Content -LiteralPath $doc -Encoding ASCII
