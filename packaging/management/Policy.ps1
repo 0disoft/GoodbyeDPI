@@ -94,7 +94,7 @@ function Convert-PolicyFile([string] $Path) {
     # Round-trip arbitrary bytes, including the optional UTF-8 BOM.
     $encoding = [Text.Encoding]::GetEncoding(28591)
     $text = $encoding.GetString([IO.File]::ReadAllBytes($Path))
-    $header = [regex]'(?m)^(\xEF\xBB\xBF)?[ \t]*version[ \t]*=[ \t]*2[ \t]*\r?$'
+    $header = [regex]'(?m)^(\xEF\xBB\xBF)?[ \t\r]*version[ \t\r]*=[ \t\r]*2[ \t\r]*$'
     if (!$header.IsMatch($text)) { return }
     # At the parser limit, make room for activation in the staged copy only.
     $lines = $text.Length - $text.Replace("`n", '').Length + [int](!$text.EndsWith("`n"))

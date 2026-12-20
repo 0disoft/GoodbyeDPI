@@ -122,6 +122,16 @@ try {
         $policies = $temp.FullName
         $source = (New-Item -ItemType Directory -Path (Join-Path $policies 'v2')).FullName
         $original = Join-Path $source 'policy.ini'
+        foreach ($header in "version = 2`r`r", "`rversion`r = `r2`r ") {
+            $body = "`npreset = default`r`nunmatched = pass`r`n"
+            [IO.File]::WriteAllText($original, $header + $body, [Text.UTF8Encoding]::new($true))
+            $id = New-PolicyRevision $null '' $source 3
+            $copy = Join-Path (Get-PolicyDirectory $id) 'policy.ini'
+            if ([IO.File]::ReadAllText($copy) -cne ("version = 3`r`nactivation = next-evaluation" + $body) -or
+                [IO.File]::ReadAllText($original) -cne ($header + $body)) {
+                throw 'Migration did not handle carriage returns accepted by the v2 parser.'
+            }
+        }
         foreach ($padding in "`r`n", "# note`n") {
             $text = "version = 2`npreset = default`nunmatched = pass`n" + $padding * 4093
             [IO.File]::WriteAllText($original, $text, [Text.UTF8Encoding]::new($true))
