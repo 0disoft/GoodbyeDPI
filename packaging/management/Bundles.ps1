@@ -202,6 +202,8 @@ function Build-RecipePolicy([string] $Document, [string] $Name, [string] $Output
     $recipe = Read-SettingsDocument $Document
     $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
     if (Test-Path -LiteralPath $destination) { throw 'Choose a new output directory.' }
+    # A trailing backslash would escape the closing quote in the controller command line.
+    $destination = $destination.TrimEnd([char[]]'\/')
     $stage = Join-Path (Split-Path -Parent $destination) ('gdpi-build-' + [guid]::NewGuid().ToString('N'))
     $controller = @{ Engine = Join-Path $Package 'goodbyedpi-control.exe'; Directory = $Package }
     Assert-RegularFile (Get-Item -LiteralPath $controller.Engine)

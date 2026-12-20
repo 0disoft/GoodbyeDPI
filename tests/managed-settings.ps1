@@ -163,6 +163,14 @@ try {
     $content = Get-Content -LiteralPath $ini -Raw
     if ($content -notmatch 'preset = keep-http3' -or $content -notmatch 'include = list-extra.txt') { throw 'Missing recipe defaults or lists.' }
     if ($Package) {
+        foreach ($leaf in 'build one\', 'build two/') {
+            $target = [IO.Path]::Combine($temp.FullName, $leaf)
+            $result = Build-RecipePolicy $doc work $target $Package
+            if ($result.Result -cne 'built' -or !(Test-Path -LiteralPath (Join-Path $target 'policy.ini')) -or
+                (Get-Content -LiteralPath (Join-Path $result.Directory 'rule-01-include.txt')).Count -ne 2) {
+                throw "Failed to build a recipe with a trailing separator: $leaf"
+            }
+        }
         $outputDir = Join-Path $temp.FullName 'built'
         $null = Build-RecipePolicy $doc work $outputDir $Package
         if ((Get-Content "$outputDir\policy.ini" -Raw) -notmatch 'preset = default' -or
