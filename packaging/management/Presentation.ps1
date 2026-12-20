@@ -3,6 +3,19 @@ function Write-ManagementResult($Result) {
     else { $Result }
 }
 
+function Format-PolicyChange($Change) {
+    $before = if ($null -eq $Change.Current) { '(none)' } else { $Change.Current }
+    $after = if ($null -eq $Change.Candidate) { '(none)' } else { $Change.Candidate }
+    if ($Change.Current -is [pscustomobject]) { $before = "$($before.protocol) / $($before.mode) (priority $($before.priority), $($before.include_count) included, $($before.exclude_count) excluded)" }
+    if ($Change.Candidate -is [pscustomobject]) { $after = "$($after.protocol) / $($after.mode) (priority $($after.priority), $($after.include_count) included, $($after.exclude_count) excluded)" }
+    if ($Change.Current.id -and $Change.Candidate.id -and $Change.Current.id -cne $Change.Candidate.id) {
+        $rename = "Rule $($Change.Current.id) -> $($Change.Candidate.id)"
+        if ($before -ceq $after) { return $rename }
+        return "${rename}: $before -> $after"
+    }
+    "$($Change.Name): $before -> $after"
+}
+
 function Confirm-PolicyChange($Review) {
     Add-Type -AssemblyName System.Windows.Forms
     $effect = if ($Review.LiveActivation) { 'Apply without restarting the service.' }
@@ -24,11 +37,7 @@ function Confirm-PolicyChange($Review) {
     if ($Review.PolicyChangesAvailable) {
         $lines += @('', "Policy changes: $($Review.PolicyChanges.Count)")
         foreach ($change in $Review.PolicyChanges | Select-Object -First 8) {
-            $before = if ($null -eq $change.Current) { '(none)' } else { $change.Current }
-            $after = if ($null -eq $change.Candidate) { '(none)' } else { $change.Candidate }
-            if ($change.Current -is [pscustomobject]) { $before = "$($before.protocol) / $($before.mode) (priority $($before.priority), $($before.include_count) included, $($before.exclude_count) excluded)" }
-            if ($change.Candidate -is [pscustomobject]) { $after = "$($after.protocol) / $($after.mode) (priority $($after.priority), $($after.include_count) included, $($after.exclude_count) excluded)" }
-            $lines += "$($change.Name): $before -> $after"
+            $lines += Format-PolicyChange $change
         }
         if ($Review.PolicyChanges.Count -gt 8) { $lines += 'See the preview command for the remaining changes.' }
     } else {

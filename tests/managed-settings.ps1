@@ -1,6 +1,6 @@
 param([string] $Package)
 $ErrorActionPreference = 'Stop'
-foreach ($part in 'Service','Profiles','Package','Policy','Networks','Bundles') {
+foreach ($part in 'Service','Profiles','Package','Policy','Networks','Bundles','Presentation') {
     . "$PSScriptRoot\..\packaging\management\$part.ps1"
 }
 
@@ -14,6 +14,13 @@ foreach ($part in 'Service','Profiles','Package','Policy','Networks','Bundles') 
         $renamed[0].Current.priority -ne 1 -or $renamed[0].Candidate.priority -ne 2 -or
         'Rule removed' -cnotin $changes.Name -or 'Rule added' -cnotin $changes.Name) {
         throw 'Expected a single change for a case-renamed rule plus one removal and one addition.'
+    }
+    if ((Format-PolicyChange $renamed[0]) -cnotlike 'Rule alpha -> Alpha:*priority 1* -> *priority 2*') {
+        throw 'Review lost the original rule ID or the priority change.'
+    }
+    $renamed[0].Candidate.priority = 1
+    if ((Format-PolicyChange $renamed[0]) -cne 'Rule alpha -> Alpha') {
+        throw 'Case-only rule rename was displayed as identical values.'
     }
 }
 
