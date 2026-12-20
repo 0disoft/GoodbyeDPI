@@ -188,7 +188,7 @@ function Show-NetworkMonitor {
                 $connected = @(Get-ConnectedNetworks)
                 $activation = Get-ActivationValue 'ActiveDeploymentV3'
                 $prior = $state.Id
-                $due = Update-NetworkObservation $state $connected $now $activation -Changed:$changed
+                $due = Update-NetworkObservation $state $connected $clock.ElapsedMilliseconds $activation -Changed:$changed
                 if ($prior -cne $state.Id) {
                     $state.Editing = $null
                     $list.SelectedItems.Clear()
