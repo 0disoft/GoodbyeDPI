@@ -4,6 +4,19 @@ foreach ($part in 'Service','Profiles','Package','Policy','Networks','Bundles') 
     . "$PSScriptRoot\..\packaging\management\$part.ps1"
 }
 
+& {
+    $before = Get-PolicyFields ('{"rules":[{"id":"alpha","priority":1},{"id":"removed"}]}' | ConvertFrom-Json)
+    $after = Get-PolicyFields ('{"rules":[{"id":"Alpha","priority":2},{"id":"added"}]}' | ConvertFrom-Json)
+    $changes = @(Get-ReviewDifferences $before $after)
+    $renamed = @($changes | Where-Object Name -CEQ 'Rule Alpha')
+    if ($changes.Count -ne 3 -or $renamed.Count -ne 1 -or
+        $renamed[0].Current.id -cne 'alpha' -or $renamed[0].Candidate.id -cne 'Alpha' -or
+        $renamed[0].Current.priority -ne 1 -or $renamed[0].Candidate.priority -ne 2 -or
+        'Rule removed' -cnotin $changes.Name -or 'Rule added' -cnotin $changes.Name) {
+        throw 'Expected a single change for a case-renamed rule plus one removal and one addition.'
+    }
+}
+
 $state = @{}
 $a = @{ Id = 'a' * 32; Name = 'Lab' }
 $b = @{ Id = 'b' * 32; Name = 'Lab' }

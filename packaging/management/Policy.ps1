@@ -34,7 +34,8 @@ function Add-EffectiveFields($Object, [string] $Prefix, $Fields) {
 }
 
 function Get-ReviewDifferences($Before, $After) {
-    foreach ($name in @($Before.Keys) + @($After.Keys) | Sort-Object -CaseSensitive -Unique) {
+    $removed = @($Before.Keys | Where-Object { !$After.Contains($_) })
+    foreach ($name in @($After.Keys) + $removed | Sort-Object -CaseSensitive) {
         $had = $Before.Contains($name)
         $has = $After.Contains($name)
         $old = $Before[$name]
