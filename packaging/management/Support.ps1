@@ -79,7 +79,8 @@ function Get-SupportReceipt($Receipt) {
         $Receipt.Code -isnot [string] -or $Receipt.Result -isnot [string]) { throw 'Invalid management receipt.' }
     $codes = @('ok','invalid_options','not_installed','stale_generation','stale_review','stale_expiry','stale_revision',
         'service_changed','trial_pending','no_trial','trial_limit','trial_expired','activation_timeout','no_rollback',
-        'restart_required','policy_load_failed','network_changed','busy','recovery_failed','recovery_pending',
+        'restart_required','policy_load_failed','policy_slots_full','out_of_memory',
+        'network_changed','busy','recovery_failed','recovery_pending',
         'inspection_failed','timeout','access_denied','operation_failed','unknown_generation','unsupported_activation')
     [ordered]@{
         action = $canonical

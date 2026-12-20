@@ -79,6 +79,23 @@ try {
         try { Get-SupportReceipt $receipt; throw 'Accepted unknown action.' }
         catch { if ($_.Exception.Message -notmatch 'Invalid management receipt') { throw } }
     }
+    & {
+        . "$PSScriptRoot\..\packaging\management\Recovery.ps1"
+        $Action = 'ActivatePolicy'
+        $operation = @{ Recovery = 'restored' }
+        foreach ($code in 'out_of_memory','policy_slots_full','unknown_result') {
+            $expected = if ($code -eq 'unknown_result') { 'other' } else { $code }
+            $receipt = Write-OperationResult 'failed' $code
+            try { Throw-ManagementError $code 'Activation failed.' }
+            catch { $envelope = Write-ManagementEnvelope $Action @{ Stage = 'policy' } $receipt $_ | ConvertFrom-Json }
+            foreach ($value in $receipt,$envelope) {
+                $summary = Get-SupportReceipt $value
+                if (!$summary.failed -or $summary.code -cne $expected) {
+                    throw "Incorrect support summary for activation code $code."
+                }
+            }
+        }
+    }
     $single = @{SchemaVersion=1;Action='ComparePolicy';Results=@(@{Baseline=$sample;Trial=$sample})}
     if ((Get-SupportComparison $single).results[0].Trial[0].elapsed_ms -ne 12) { throw 'Legacy comparison failed.' }
     $sample.stages.http = 'private.example'
