@@ -130,9 +130,13 @@ function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [st
 function Update-NetworkObservation($State, $Connected, [long] $Now, [string] $Activation, [switch] $Changed) {
     # A second adapter appearing and disappearing does not end the first profile's visit.
     if ($State.Handled -and $State.Id) { $State.Hold = @($State.Id) }
-    $State.Hold = @($Connected | Where-Object { $_.Id -in $State.Hold } | ForEach-Object { $_.Id })
+    # Keep a manual change for profiles present on both sides of the change, even during overlap.
+    if ($Activation -cne $State.Arrival) { $State.Hold = $State.ConnectedIds }
+    $State.ConnectedIds = @($Connected | ForEach-Object { $_.Id })
+    $State.Hold = @($State.ConnectedIds | Where-Object { $_ -in $State.Hold })
     $id = if ($Connected.Count -eq 1) { $Connected[0].Id }
     if (!$id) {
+        $State.Arrival = $Activation
         $State.Id = $null
         $State.Handled = $false
         $State.Phase = if ($Connected.Count) { 'multiple' } else { 'disconnected' }

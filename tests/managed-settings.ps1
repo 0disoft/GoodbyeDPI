@@ -31,6 +31,27 @@ if ((Update-NetworkObservation $state @($a) 6000) -or
     !(Update-NetworkObservation $state @($b) 19000) -or
     (Update-NetworkObservation $state @() 20000)) { throw 'Incorrect profile transition.' }
 
+$overlap = @{}
+if ((Update-NetworkObservation $overlap @($a) 0 first) -or
+    (Update-NetworkObservation $overlap @($a,$b) 1000 first) -or
+    (Update-NetworkObservation $overlap @($a,$b) 61000 manual) -or
+    (Update-NetworkObservation $overlap @($a) 62000 manual) -or
+    (Update-NetworkObservation $overlap @($a) 67000 manual) -or $overlap.Phase -ne 'held') {
+    throw 'A second adapter erased a manual policy change during the first visit.'
+}
+if ((Update-NetworkObservation $overlap @() 68000 manual) -or
+    (Update-NetworkObservation $overlap @($a) 69000 manual) -or
+    !(Update-NetworkObservation $overlap @($a) 74000 manual)) {
+    throw 'A manual change during adapter overlap blocked a new visit.'
+}
+$newArrival = @{}
+if ((Update-NetworkObservation $newArrival @($a) 0 first) -or
+    (Update-NetworkObservation $newArrival @($a,$b) 1000 manual) -or
+    (Update-NetworkObservation $newArrival @($b) 2000 manual) -or
+    !(Update-NetworkObservation $newArrival @($b) 7000 manual)) {
+    throw 'A new profile inherited another visit''s hold.'
+}
+
 $visit = @{}
 if ((Update-NetworkObservation $visit @($a) 0 first) -or
     (Update-NetworkObservation $visit @($a) 4500 first -Changed) -or
