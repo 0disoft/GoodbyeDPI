@@ -101,7 +101,22 @@ try {
                 throw "Network binding did not preserve $key verbatim."
             }
         }
-        [IO.File]::Delete($journal)
+        $bindingPath = $journal
+        $journal = Join-Path $root 'service-change.json'
+        $policies = $history = $root
+        function Assert-ProtectedRoot($Path) {
+            if ($Path -cne $temp.FullName) { throw 'Expected the isolated binding fixture.' }
+        }
+        function Get-ConnectedNetworks { [pscustomobject]@{ Id = $binding.NetworkId } }
+        function Get-ManagedService { @{ State = 'Running' } }
+        function Get-Deployment { @{ Format = 3; PolicyId = $binding.PolicyId } }
+        function Get-TemporaryPolicy {}
+        $mixedId = 'Aa' * 16
+        $check = Invoke-NetworkOperation CheckNetwork $mixedId $false ''
+        if ($check.Result -cne 'current') { throw 'Mixed-case network ID did not match the active binding.' }
+        $removed = Invoke-NetworkOperation UnbindNetwork $mixedId $false ''
+        if ($removed.Result -cne 'unbound' -or $removed.NetworkId -cne $binding.NetworkId -or
+            (Test-Path -LiteralPath $bindingPath)) { throw 'Mixed-case network ID did not remove the binding.' }
     }
     & {
         $policies = $temp.FullName

@@ -57,6 +57,7 @@ function Invoke-NetworkOperation([string] $Mode, [string] $Id, [bool] $Auto, [st
         if ($Mode -eq 'Networks') {
             return [pscustomobject]@{ SchemaVersion = 1; Connected = @(Get-ConnectedNetworks); Bindings = $bindings }
         }
+        if ($Id) { $Id = $Id.ToLowerInvariant() }
         if ($Mode -eq 'UnbindNetwork') {
             if ($Id -cnotmatch '^[a-f0-9]{32}$') { throw 'Specify the local network ID.' }
             [IO.File]::Delete((Join-Path $root "network-$Id.json"))
