@@ -91,11 +91,23 @@ function Assert-PolicyDirectory([string] $Directory) {
 }
 
 function Convert-PolicyFile([string] $Path) {
-    # Preserve every byte outside the header, including the optional UTF-8 BOM.
+    # Round-trip arbitrary bytes, including the optional UTF-8 BOM.
     $encoding = [Text.Encoding]::GetEncoding(28591)
     $text = $encoding.GetString([IO.File]::ReadAllBytes($Path))
     $header = [regex]'(?m)^(\xEF\xBB\xBF)?[ \t]*version[ \t]*=[ \t]*2[ \t]*\r?$'
     if (!$header.IsMatch($text)) { return }
+    # At the parser limit, make room for activation in the staged copy only.
+    $lines = $text.Length - $text.Replace("`n", '').Length + [int](!$text.EndsWith("`n"))
+    if ($lines -eq 4096) {
+        $blank = [regex]'(?m)^(\A\xEF\xBB\xBF)?[ \t\r]*(?:\n|\z)'
+        $comment = [regex]'(?m)^(\A\xEF\xBB\xBF)?[ \t\r]*[;#][^\n]*(?:\n|\z)'
+        $space = $blank.Match($text)
+        if (!$space.Length) { $space = $comment.Match($text) }
+        if ($space.Success) {
+            $bom = $space.Groups[1].Length
+            $text = $text.Remove($space.Index + $bom, $space.Length - $bom)
+        }
+    }
     $replacement = '$1' + 'version = 3' + [Environment]::NewLine + 'activation = next-evaluation'
     [IO.File]::WriteAllBytes($Path, $encoding.GetBytes($header.Replace($text, $replacement, 1)))
 }

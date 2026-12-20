@@ -75,6 +75,27 @@ try {
         }
         [IO.File]::Delete($journal)
     }
+    & {
+        $policies = $temp.FullName
+        $source = (New-Item -ItemType Directory -Path (Join-Path $policies 'v2')).FullName
+        $original = Join-Path $source 'policy.ini'
+        foreach ($padding in "`r`n", "# note`n") {
+            $text = "version = 2`npreset = default`nunmatched = pass`n" + $padding * 4093
+            [IO.File]::WriteAllText($original, $text, [Text.UTF8Encoding]::new($true))
+            $digest = (Get-FileHash $original).Hash
+            $id = New-PolicyRevision $null '' $source 3
+            $copy = Join-Path (Get-PolicyDirectory $id) 'policy.ini'
+            $expected = "version = 3`r`nactivation = next-evaluation`npreset = default`nunmatched = pass`n" + $padding * 4092
+            if ((Get-FileHash $original).Hash -ne $digest -or [IO.File]::ReadAllText($copy) -cne $expected -or
+                [IO.File]::ReadAllBytes($copy)[0] -ne 0xef) { throw 'Incorrect migration at the policy line limit.' }
+            if ($Package) {
+                $view = & (Join-Path $Package 'goodbyedpi-control.exe') --preview-policy-json $copy | ConvertFrom-Json
+                if ($LASTEXITCODE -ne 0 -or $view.schema_version -ne 3 -or $view.unmatched -cne 'pass') {
+                    throw 'Migrated policy did not pass native preview.'
+                }
+            }
+        }
+    }
     $doc = Join-Path $temp.FullName 'recipe.json'
     '{"SchemaVersion":1,"Defaults":{"preset":"keep-http3","unmatched":"pass"},"Lists":{"lab":["example.test"],"extra":["extra.test"]},"Rules":{"web":{"Protocol":"http","Mode":"pass","Include":["lab","extra"]}},"Policies":{"home":{"Rules":["web"]},"work":{"Rules":["web"],"preset":"default"}}}' |
         Set-Content -LiteralPath $doc -Encoding ASCII
